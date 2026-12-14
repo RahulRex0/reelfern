@@ -2,16 +2,130 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0e1515" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="robots" content="noindex,nofollow" />
+    <title>ReelFern | Personal movie recommendations for Stremio and Nuvio</title>
+    <meta name="description" content="Turn IMDb ratings or watch history into personal movie rows for Stremio and Nuvio. Discover hidden gems, filter by language and skip films you’ve already seen." />
+    <link rel="canonical" href="https://reelfern.rahulrex551.workers.dev/" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <title>ReelFern · Personal Movie Rows</title>
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ReelFern" />
+    <meta property="og:url" content="https://reelfern.rahulrex551.workers.dev/" />
+    <meta property="og:title" content="ReelFern · Your ratings. Your next film." />
+    <meta property="og:description" content="Personal movie recommendations for Stremio and Nuvio, shaped by your ratings, watch history and favorite languages." />
+    <meta property="og:image" content="https://reelfern.rahulrex551.workers.dev/reelfern-og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="ReelFern for Stremio and Nuvio with three illustrated film posters." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="/src/ui/landing.css" />
   </head>
   <body>
-    <div id="root"></div>
-    <noscript>Enable JavaScript to import your ratings and manage your private movie catalog.</noscript>
-    <script type="module" src="/src/ui/main.tsx"></script>
+    <header class="wrap">
+      <a class="brand" href="/" aria-label="ReelFern home"><img src="/icon.svg" alt="" width="36" height="36" />ReelFern</a>
+      <nav aria-label="Main">
+        <a href="#setup">How it works</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/RahulRex0/reelfern">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+    <main class="wrap">
+      <section class="hero" aria-labelledby="headline">
+        <div>
+          <p class="kicker">Stremio &amp; Nuvio add-on</p>
+          <h1 id="headline">Your ratings.<br /><em>Your next film.</em></h1>
+          <p class="lead">Get personal movie recommendations on your TV from your IMDb ratings or watch history. Pick the languages you love and skip films you’ve already seen.</p>
+          <div class="actions">
+            <a class="button" href="/configure">Set up ReelFern <span aria-hidden="true">→</span></a>
+            <a class="more" href="#preview">See sample picks <span aria-hidden="true">↓</span></a>
+          </div>
+          <p class="note">Free and open source. No email or API key needed.</p>
+        </div>
+        <div class="posters" aria-hidden="true">
+          <img class="orbit" src="/orbit.svg" width="400" height="600" alt="" />
+          <img class="tide" src="/tide.svg" width="400" height="600" alt="" />
+          <img class="light" src="/poster.svg" width="400" height="600" alt="" fetchpriority="high" />
+        </div>
+      </section>
+
+      <section id="preview" aria-labelledby="preview-title">
+        <p class="kicker">Sample profile</p>
+        <h2 id="preview-title">A different pick for every mood.</h2>
+        <p>Say you loved <i>Zodiac</i> and <i>Se7en</i>. Here’s how three rows could look.</p>
+        <div class="grid picks">
+          <article>
+            <p class="row">For You</p>
+            <h3>Prisoners <small>2013</small></h3>
+            <p>Another slow-burning investigation where the search for answers starts to consume everyone involved.</p>
+          </article>
+          <article>
+            <p class="row">From Your Favourite Directors</p>
+            <h3>The Game <small>1997</small></h3>
+            <p>David Fincher directed both your favorites. This time, he turns a birthday gift into a paranoid thriller.</p>
+          </article>
+          <article>
+            <p class="row">Outside Your Comfort Zone</p>
+            <h3>Past Lives <small>2023</small></h3>
+            <p>A quieter kind of tension. Two childhood friends meet again and wonder what might have been.</p>
+          </article>
+        </div>
+        <p class="note">Read the reasons in your dashboard. Your TV shows the movie rows.</p>
+      </section>
+
+      <section id="setup" aria-labelledby="setup-title">
+        <p class="kicker">How it works</p>
+        <h2 id="setup-title">From your phone to your TV.</h2>
+        <ol class="grid steps">
+          <li>
+            <h3>Bring your ratings</h3>
+            <p>Save your recovery key. Import an IMDb ratings CSV, rate films manually or connect your Stremio or Nuvio watch history.</p>
+          </li>
+          <li>
+            <h3>Choose your rows</h3>
+            <p>Mix up to four languages and countries. Put Malayalam films next to South Korean cinema, or try Hidden Gems for a surprise.</p>
+          </li>
+          <li>
+            <h3>Install once</h3>
+            <p>Open the add-on in Stremio or Nuvio using your TV profile. Your movie rows keep updating through the same private link.</p>
+          </li>
+        </ol>
+        <a class="button" href="/configure">Open ReelFern <span aria-hidden="true">→</span></a>
+      </section>
+
+      <section id="faq" aria-labelledby="faq-title">
+        <div>
+          <p class="kicker">FAQ</p>
+          <h2 id="faq-title">Before you start</h2>
+        </div>
+        <div class="answers">
+          <details>
+            <summary>Does ReelFern play movies or support TV series?</summary>
+            <p>ReelFern recommends movies only. Your existing playback providers handle streaming.</p>
+          </details>
+          <details>
+            <summary>Can I use ReelFern without sharing my watch history?</summary>
+            <p>Yes. Start with manual ratings or an IMDb export. Your browser reads the CSV on your device and sends only validated IDs, ratings, dates and title types. Import a new export to update your IMDb scores.</p>
+          </details>
+          <details>
+            <summary>What happens if I connect a streaming app?</summary>
+            <p>History sync is optional. ReelFern stores an encrypted session to read your watched movies. The session can grant broader account access. Read the <a href="https://github.com/RahulRex0/reelfern/blob/main/docs/sources.md#permissions-and-stored-data">connection permissions</a> before connecting. Disconnect under Ratings to remove that session and its synced watches.</p>
+          </details>
+          <details>
+            <summary>What should I keep private?</summary>
+            <p>Keep your recovery key, TV link and QR code private. Anyone with the link or code can see your rows. You can hide the title of your recent watch under My rows and replace a shared link under Install.</p>
+          </details>
+          <details>
+            <summary>How do I get back to my profile?</summary>
+            <p>Open <a href="/configure">ReelFern settings</a> and select Recover profile if you’re signed out. Enter the recovery key you saved when you created your profile.</p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href="https://www.themoviedb.org/"><img src="/tmdb.svg" alt="TMDB" width="82" height="12" /></a>
+      <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      <a href="https://github.com/RahulRex0/reelfern#readme">Documentation ↗</a>
+    </footer>
   </body>
 </html>

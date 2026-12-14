@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /a/
+Disallow: /api/
+
+Sitemap: https://reelfern.rahulrex551.workers.dev/sitemap.xml

@@ -26,8 +26,8 @@ async function fetchWorker(request: Request, env: Env) {
     if (fixture(env) && !local(url)) throw new ApiError('Local fixtures only.', 403)
     if (addon) response = await tv(request, env, url)
     else if (url.pathname.startsWith('/api/')) response = await api(request, env, url)
-    else if (url.pathname === '/configure' || url.pathname === '/')
-      response = await env.ASSETS.fetch(new Request(new URL('/', url)))
+    else if (url.pathname === '/configure')
+      response = await env.ASSETS.fetch(new Request(new URL('/configure', url)))
     else response = await env.ASSETS.fetch(request)
   } catch (error) {
     if (fixture(env) && !(error instanceof ApiError))
@@ -41,6 +41,8 @@ async function fetchWorker(request: Request, env: Env) {
   result.headers.set('Cache-Control', 'private, no-store')
   result.headers.set('X-Content-Type-Options', 'nosniff')
   result.headers.set('Referrer-Policy', 'no-referrer')
+  if (addon || url.pathname.startsWith('/api/') || url.pathname === '/configure')
+    result.headers.set('X-Robots-Tag', 'noindex, nofollow')
   if (addon) {
     result.headers.set('Access-Control-Allow-Origin', '*')
     result.headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS')
