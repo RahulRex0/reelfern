@@ -505,6 +505,11 @@ button.cta {
   overflow: hidden;
   border: 1px solid var(--line);
 }
+.qr-box svg {
+  width: 156px;
+  height: 156px;
+  display: block;
+}
 .key-banner {
   border-color: #467859;
   background: linear-gradient(180deg, #172b23, #13221c);

@@ -103,6 +103,17 @@ it('serves a public configurable root manifest with CORS for Stremio directories
   expect(grid?.[0].slice(0, 7)).toEqual([true, true, true, true, true, true, true])
   expect(grid?.[3][3]).toBe(true)
   expect(grid?.[37 - 8][8]).toBe(true)
+  // Both format information copies must match around top-left and split edges
+  expect(grid?.[8][36]).toBe(grid?.[0][8])
+  expect(grid?.[36][8]).toBe(grid?.[8][0])
+  // Version 7 draws alignment patterns centered at (6, 22) and (22, 6) over timing lines
+  const v7 = qrMatrix(`https://reelfern.rahulrex551.workers.dev/a/${'y'.repeat(90)}/manifest.json`)
+  expect(v7?.length).toBe(45)
+  expect(v7?.[6][22]).toBe(true)
+  expect(v7?.[5][22]).toBe(false)
+  expect(v7?.[4][22]).toBe(true)
+  expect(v7?.[22][6]).toBe(true)
+  expect(v7?.[22][5]).toBe(false)
   expect(qrMatrix('x'.repeat(300))).toBeNull()
 })
 

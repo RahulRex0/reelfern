@@ -196,9 +196,10 @@ export function qrMatrix(text: string): boolean[][] | null {
     mark(6, i, i % 2 === 0)
     mark(i, 6, i % 2 === 0)
   }
+  const lastAlign = spec.align[spec.align.length - 1]
   for (const r of spec.align) {
     for (const c of spec.align) {
-      if (fixed[r][c]) continue
+      if ((r === 6 && (c === 6 || c === lastAlign)) || (r === lastAlign && c === 6)) continue
       for (let dr = -2; dr <= 2; dr++) {
         for (let dc = -2; dc <= 2; dc++) {
           mark(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1)
@@ -253,22 +254,13 @@ export function qrMatrix(text: string): boolean[][] | null {
     const maskFn = MASKS[m]
     const grid = base.map((row, r) => row.map((v, c) => (fixed[r][c] ? v : v !== maskFn(r, c))))
     const fmt = bch((0b01 << 3) | m, 0x537, 10) ^ 0x5412
-    for (let i = 0; i < 6; i++) {
-      const dark = Boolean((fmt >> i) & 1)
-      grid[8][i] = dark
-      grid[n - 1 - i][8] = dark
-    }
-    grid[8][7] = Boolean((fmt >> 6) & 1)
-    grid[n - 7][8] = Boolean((fmt >> 6) & 1)
+    for (let i = 0; i < 6; i++) grid[i][8] = Boolean((fmt >> i) & 1)
+    grid[7][8] = Boolean((fmt >> 6) & 1)
     grid[8][8] = Boolean((fmt >> 7) & 1)
-    grid[7][8] = Boolean((fmt >> 8) & 1)
-    for (let i = 0; i < 6; i++) {
-      const dark = Boolean((fmt >> (14 - i)) & 1)
-      grid[i][8] = dark
-      grid[8][n - 1 - i] = dark
-    }
-    grid[8][n - 7] = Boolean((fmt >> 8) & 1)
-    grid[8][n - 8] = Boolean((fmt >> 7) & 1)
+    grid[8][7] = Boolean((fmt >> 8) & 1)
+    for (let i = 9; i < 15; i++) grid[8][14 - i] = Boolean((fmt >> i) & 1)
+    for (let i = 0; i < 8; i++) grid[8][n - 1 - i] = Boolean((fmt >> i) & 1)
+    for (let i = 8; i < 15; i++) grid[n - 15 + i][8] = Boolean((fmt >> i) & 1)
 
     const s = penalty(grid)
     if (s < bestScore) {
