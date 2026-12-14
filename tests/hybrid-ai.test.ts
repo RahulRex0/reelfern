@@ -20,7 +20,12 @@ import {
   embed,
 } from '../src/providers/ai'
 import { day, digest, sql, type Job } from '../src/server/common'
-import { buildEvidenceKey, explainShelves, validateExplanation } from '../src/server/explanations'
+import {
+  buildEvidenceKey,
+  explainShelves,
+  explanationOptions,
+  validateExplanation,
+} from '../src/server/explanations'
 import { embeddings, modelKey, tastePage } from '../src/server/semantic'
 import { defaults, type Movie, type SavedPick } from '../src/shared/types'
 import worker, { RefreshWorkflow } from '../src/worker'
@@ -192,55 +197,41 @@ it('shares movie embeddings across profiles and invalidates only when movie meta
   expect(modelKey).toContain(EMBED_MODEL)
 })
 
-it('validates grounded explanations, deduplicates across shelves, preserves cache on unrelated edits, and falls back under quota exhaustion', async () => {
-  vi.spyOn(Date, 'now').mockReturnValue(now)
+it('rejects invented facts, unquoted claims and missing stretch qualifiers', async () => {
+  const proof =
+    'A stretch beyond your usual picks. Like “The Copper Tides”, this film explores ghost ships and lost letters.'
+  const options = explanationOptions(proof)
+  expect(options).toHaveLength(2)
+  expect(validateExplanation(proof, options)).toBe(proof)
+  expect(validateExplanation(options[1], options)).toContain('“The Copper Tides”')
   expect(
-    validateExplanation('A slow-burn coastal mystery that echoes "Good Will Hunting" in emotional honesty.', {
-      role: 'match',
-      title: 'The Copper Tides',
-      refs: [{ title: 'Good Will Hunting' }],
-      directors: ['Sol Keene'],
-      genres: ['Mystery'],
-      shared: ['emotional drama'],
-    }),
-  ).toBeTruthy()
-
-  expect(
-    validateExplanation('If you loved "Invented Fake Movie", this mystery shares deep emotional themes.', {
-      role: 'match',
-      title: 'The Copper Tides',
-      refs: [{ title: 'Good Will Hunting' }],
-      directors: ['Sol Keene'],
-      genres: ['Mystery'],
-      shared: ['emotional drama'],
-    }),
+    validateExplanation(options[1].replace('A stretch beyond your usual picks. ', ''), options),
   ).toBeNull()
-
-  expect(
-    validateExplanation('Strong match sharing director Sol Keene and coastal mystery themes.', {
-      role: 'explore',
-      title: 'The Copper Tides',
-      refs: [],
-      directors: ['Sol Keene'],
-      genres: ['Mystery'],
-      shared: ['Mystery'],
-    }),
-  ).toBeNull()
-
   expect(
     validateExplanation(
-      'A stretch beyond your usual picks: this coastal mystery swaps familiar pacing for an atmospheric puzzle.',
-      {
-        role: 'explore',
-        title: 'The Copper Tides',
-        refs: [],
-        directors: ['Sol Keene'],
-        genres: ['Mystery'],
-        shared: ['Mystery'],
-      },
+      'You enjoyed Invented Film, so the same director returns with another thrilling love story.',
+      options,
     ),
-  ).toBeTruthy()
+  ).toBeNull()
+  expect(
+    validateExplanation(
+      'You enjoyed “The Copper Tides”, so you will love this similar courtroom drama.',
+      options,
+    ),
+  ).toBeNull()
+  expect(
+    validateExplanation('Like “Invented Movie”, this film explores ghost ships and lost letters.', options),
+  ).toBeNull()
+  expect(explanationOptions('Exploratory pick outside your strongest matches.')).toEqual([])
+  expect(explanationOptions('Like “<a>”, this film explores a murder.')).toEqual([])
+  expect(await buildEvidenceKey('match', proof)).not.toBe(await buildEvidenceKey('because', proof))
+  expect(await buildEvidenceKey('because', proof)).not.toBe(
+    await buildEvidenceKey('because', proof.replace('Tides', 'Isles')),
+  )
+})
 
+it('isolates each watch anchor, reuses identical evidence across rows and falls back under quota exhaustion', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
   const profile = 'explain-profile'
   await sql(
     env,
@@ -277,7 +268,7 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
     poster: cand1.poster,
     release: cand1.release,
     genres: cand1.genres,
-    reason: `The same director as “${ex.name}” returns here.`,
+    reason: `The same director as “${ex.name}”, ${ex.directors[0]}, returns here.`,
   }
   const pick2: SavedPick = {
     id: cand2.id,
@@ -285,20 +276,28 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
     poster: cand2.poster,
     release: cand2.release,
     genres: cand2.genres,
-    reason: 'A stretch beyond your usual picks. Exploratory match.',
+    reason: 'A stretch beyond your usual picks. Like “Silver Frequency”, this film explores radio silence.',
   }
+  const recent = { ...pick1, reason: 'Like “A Moon in Transit”, this film explores a lunar voyage.' }
   const jobId = 'explain-job'
   await env.DB.batch([
     sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'for-you', JSON.stringify([pick1])),
     sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'hidden-gems', JSON.stringify([pick1])),
     sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'explore', JSON.stringify([pick2])),
+    sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'because', JSON.stringify([recent])),
     sql(
       env,
       'INSERT INTO shelves VALUES(?,?,?,?)',
       profile,
       jobId,
       '_0',
-      JSON.stringify({ mode: 'personalized', items: [{ movie: cand1, semantic: 0.7 }, { movie: cand2, semantic: 0.2 }] }),
+      JSON.stringify({
+        mode: 'personalized',
+        items: [
+          { movie: cand1, semantic: 0.7 },
+          { movie: cand2, semantic: 0.2 },
+        ],
+      }),
     ),
   ])
 
@@ -307,22 +306,22 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
     ...env,
     FIXTURES: undefined,
     AI: {
-      run: async (model: string, body: { prompt?: string; messages?: { role: string; content: string }[] }) => {
+      run: async (
+        model: string,
+        body: { prompt?: string; messages?: { role: string; content: string }[] },
+      ) => {
         expect(model).toBe(EXPLAIN_MODEL)
         prompts.push(body.messages?.[1]?.content ?? body.prompt ?? '')
+        const cards = JSON.parse(prompts.at(-1) ?? '[]') as { id: string; role: string }[]
         return {
           response: JSON.stringify({
-            items: [
-              {
-                id: cand1.id,
-                reason: `Shares director ${cand1.directors[0]} with "${ex.name}", pairing quiet mentorship with reflective character drama.`,
-              },
-              {
-                id: cand2.id,
-                reason:
-                  'A stretch beyond your usual picks, offering a taut sci-fi puzzle while keeping a character-centered core.',
-              },
-            ],
+            items: cards
+              .reverse()
+              .map(({ id, role }) =>
+                role === 'explore'
+                  ? { id, choice: 1, reason: 'You loved Invented Movie.' }
+                  : { id, choice: 1 },
+              ),
           }),
           usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
         }
@@ -334,18 +333,44 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
   const step1 = await explainShelves(explainEnv, job)
   expect(step1.done).toBe(true)
   expect(prompts).toHaveLength(1)
-  // cand1 appears in both for-you and hidden-gems, so it is only sent once in the prompt payload
-  const sentPayload = JSON.parse(prompts[0].split('\n').at(-1) as string) as { id: string }[]
-  expect(sentPayload.map((x) => x.id).sort()).toEqual([cand1.id, cand2.id].sort())
+  // Two cards with the same movie and proof share one request. Because
+  // uses a different anchor for that same film, with its own response id.
+  const cards = JSON.parse(prompts[0]) as { id: string; role: string; options: string[] }[]
+  expect(cards.map((x) => x.role).sort()).toEqual(['because', 'explore', 'match'])
+  expect(new Set(cards.map((x) => x.id)).size).toBe(3)
+  expect(
+    cards.find((x) => x.role === 'because')?.options.every((text) => text.includes('A Moon in Transit')),
+  ).toBe(true)
+  expect(prompts[0]).not.toContain(ex.overview)
   await env.DB.batch(step1.writes)
 
   const forYou = JSON.parse(
-    (await sql(env, "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='for-you'", profile, jobId).first<string>('picks')) ?? '[]',
+    (await sql(
+      env,
+      "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='for-you'",
+      profile,
+      jobId,
+    ).first<string>('picks')) ?? '[]',
   ) as SavedPick[]
   const hiddenGems = JSON.parse(
-    (await sql(env, "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='hidden-gems'", profile, jobId).first<string>('picks')) ?? '[]',
+    (await sql(
+      env,
+      "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='hidden-gems'",
+      profile,
+      jobId,
+    ).first<string>('picks')) ?? '[]',
   ) as SavedPick[]
-  expect(forYou[0].reason).toContain('quiet mentorship')
+  expect(forYou[0].reason).toBe(explanationOptions(pick1.reason)[1])
+  const reasons = async (row: string) =>
+    sql(
+      env,
+      "SELECT picks->>'$[0].reason' reason FROM shelves WHERE profile=? AND version=? AND row=?",
+      profile,
+      jobId,
+      row,
+    ).first<string>('reason')
+  expect(await reasons('because')).toBe(explanationOptions(recent.reason)[1])
+  expect(await reasons('explore')).toBe(pick2.reason)
   expect(hiddenGems[0].reason).toBe(forYou[0].reason)
 
   // Adding an unrelated rating must not invalidate cached explanations when evidence for cand1/cand2 is unchanged
@@ -366,14 +391,39 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
     7,
     JSON.stringify(unrelated),
   ).run()
-  const step2 = await explainShelves(explainEnv, job)
+  // Replay a fresh publish of two unchanged reasons. The malformed
+  // Explore reply previously fell back, so leave it out of this cache hit.
+  const secondJob = { ...job, id: 'job-2' }
+  await env.DB.batch([
+    sql(
+      env,
+      'INSERT INTO shelves VALUES(?,?,?,?)',
+      profile,
+      secondJob.id,
+      'for-you',
+      JSON.stringify([pick1]),
+    ),
+    sql(
+      env,
+      'INSERT INTO shelves VALUES(?,?,?,?)',
+      profile,
+      secondJob.id,
+      'because',
+      JSON.stringify([recent]),
+    ),
+  ])
+  const step2 = await explainShelves(explainEnv, secondJob)
   expect(prompts).toHaveLength(1)
   expect(step2.done).toBe(true)
-
-  // Evidence key differs across roles (match vs explore)
-  const kMatch = await buildEvidenceKey({ role: 'match', semantic: true, refs: [], shared: [] })
-  const kExplore = await buildEvidenceKey({ role: 'explore', semantic: true, refs: [], shared: [] })
-  expect(kMatch).not.toBe(kExplore)
+  await env.DB.batch(step2.writes)
+  expect(
+    await sql(
+      env,
+      "SELECT picks->>'$[0].reason' reason FROM shelves WHERE profile=? AND version=? AND row='because'",
+      profile,
+      secondJob.id,
+    ).first<string>('reason'),
+  ).toBe(explanationOptions(recent.reason)[1])
 
   // Exhaust AI quota and confirm workflow still completes with deterministic fallback and TV endpoint makes 0 AI calls
   await sql(
@@ -392,6 +442,11 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
   ).run()
 
   expect(await embed(explainEnv, ['test'])).toBeNull()
+  const fallback = await explainShelves(explainEnv, job)
+  expect(fallback.done).toBe(true)
+  if (fallback.writes.length) await env.DB.batch(fallback.writes)
+  expect(await reasons('explore')).toBe(pick2.reason)
+  expect(prompts).toHaveLength(1)
   const tvCallsBefore = prompts.length
   const catalogRes = await worker.fetch(
     new Request(`https://example.test/a/${tvToken}/catalog/movie/for-you.json`),
@@ -400,6 +455,84 @@ it('validates grounded explanations, deduplicates across shelves, preserves cach
   expect(catalogRes.status).toBe(200)
   expect(((await catalogRes.json()) as { metas: unknown[] }).metas).toHaveLength(1)
   expect(prompts).toHaveLength(tvCallsBefore)
+})
+
+it('keeps ranker evidence stable over checkpoints and bounds explanation work per row', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const profile = 'explain-paged'
+  const job = { id: 'version', profile } as Job
+  await sql(
+    env,
+    'INSERT INTO profiles(id,recovery,preferences,next_due) VALUES(?,?,?,0)',
+    profile,
+    profile,
+    JSON.stringify(defaults),
+  ).run()
+  const rows = Array.from({ length: 6 }, (_, row) =>
+    Array.from({ length: 8 }, (_, i) => ({
+      ...fixtureMovie(2001 + row * 8 + i),
+      reason: 'Like “Silver Frequency”, this film explores radio silence.',
+    })),
+  )
+  await env.DB.batch(
+    rows.map((picks, i) =>
+      sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, job.id, String(i), JSON.stringify(picks)),
+    ),
+  )
+  await sql(
+    env,
+    `INSERT INTO explanations(profile,id,evidence,reason,created)
+      SELECT ?,value,'old','old',? FROM json_each(?)`,
+    profile,
+    now - 31 * day,
+    JSON.stringify(Array.from({ length: 60 }, (_, i) => String(i))),
+  ).run()
+  const calls: number[] = []
+  const e: Env = {
+    ...env,
+    FIXTURES: undefined,
+    AI: {
+      run: async (_: string, body: { messages: { content: string }[] }) => {
+        const cards = JSON.parse(body.messages[1].content) as { id: string }[]
+        calls.push(cards.length)
+        const items = cards.map(({ id }) => ({ id, choice: 1 }))
+        // Duplicate responses cannot override a caption.
+        if (calls.length === 1) items.push({ id: '0', choice: 0 })
+        return { response: { items } }
+      },
+    } as unknown as Ai,
+  }
+  const first = await explainShelves(e, job)
+  expect(first.done).toBe(false)
+  expect(calls).toEqual([8, 8, 8])
+  await env.DB.batch(first.writes)
+  const page = async (row: string) =>
+    JSON.parse(
+      (await sql(
+        env,
+        'SELECT picks FROM shelves WHERE profile=? AND version=? AND row=?',
+        profile,
+        job.id,
+        row,
+      ).first<string>('picks')) ?? '[]',
+    ) as SavedPick[]
+  expect((await page('0'))[1].reason).toBe(rows[0][1].reason)
+  const last = await explainShelves(e, job, first.nextOffset)
+  expect(last.done).toBe(true)
+  expect(calls).toEqual([8, 8, 8, 6])
+  await env.DB.batch(last.writes)
+  const picks = await page('0')
+  expect(picks[0].reason).toBe(rows[0][0].reason)
+  expect(picks[1].reason).toBe(explanationOptions(rows[0][1].reason)[1])
+  expect(picks[5].reason).toBe(rows[0][5].reason)
+  expect((await page('5'))[4].reason).toBe(explanationOptions(rows[5][4].reason)[1])
+  expect(
+    await sql(
+      env,
+      "SELECT count(*) n FROM explanations WHERE profile=? AND evidence='old'",
+      profile,
+    ).first<number>('n'),
+  ).toBe(10)
 })
 
 it('preserves existing pre-hybrid profile state, excludes rated+watched titles, and finishes full refresh when AI fails', async () => {

@@ -1,4 +1,4 @@
-import { FEATURE_VERSION, selectSpecificRows, type ScoredBatch } from '../engine'
+import { FEATURE_VERSION, publishingOrder, selectSpecificRows, type PriorRows, type ScoredBatch } from '../engine'
 import { aiEnabled } from '../providers/ai'
 import {calibrate} from '../engine/semantic'
 import {embeddings,tastePage} from './semantic'
@@ -290,7 +290,24 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const batches = results.results.map((r) => JSON.parse(r.picks) as ScoredBatch)
       if (!batches.length) throw new Error('Missing scoring checkpoint.')
       const start = Number(j.cursor)
-      const requested = prefs.rows.slice(start, start + 4)
+      const order = publishingOrder(prefs.rows)
+      const requested = order.slice(start, start + 3)
+      // Already staged rows supply the same exposure counts as a single
+      // ranking pass. The user's order in the TV manifest stays untouched.
+      const prior: PriorRows = {}
+      if (start) {
+        const result = await sql(
+          env,
+          "SELECT row,picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)<>'_'",
+          p.id,
+          j.id,
+        ).all<{ row: string; picks: string }>()
+        const staged = new Map(result.results.map((r) => [r.row, r.picks]))
+        for (const key of order.slice(0, start)) {
+          const previous = staged.get(shelfKey(key, prefs))
+          if (previous) prior[key] = JSON.parse(previous)
+        }
+      }
       const items=batches.flatMap(b=>b.items)
       const semantic=calibrate(items)
       const ranked = selectSpecificRows(
@@ -298,6 +315,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         prefs,
         local ? Date.UTC(2026, 11, 14) : Date.now(),
         requested,
+        prior,
       )
       for (const key of requested) {
         const movies = ranked.rows[key]
@@ -325,9 +343,15 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       // Keep the previous snapshot visible until every enabled row is saved.
       const cursor = start + requested.length
       if (cursor < prefs.rows.length) return { phase: 'publish', cursor: String(cursor), writes }
-      const summary={favorite:ranked.favorite,mode:ranked.mode,semantic}
-      if(aiEnabled(env) && ranked.mode==='personalized')
+      const summary = { favorite: ranked.favorite, mode: ranked.mode, semantic }
+      if (aiEnabled(env) && ranked.mode === 'personalized') {
+        // Atomically serve a complete set of rows before optional caption
+        // editing. Private TV links never depend on a generation request.
+        writes.push(sql(env,
+          'UPDATE profiles SET active=?,last_update=?,favorite=?,mode=?,semantic=? WHERE id=?',
+          j.id,Date.now(),summary.favorite??null,summary.mode,Number(semantic),p.id))
         return {phase:'explain',cursor:JSON.stringify(summary),writes}
+      }
       return complete(env,j,p,summary,writes)
     }
     case 'explain': {

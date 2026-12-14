@@ -1,3 +1,4 @@
+import { representatives } from '../src/engine/interests'
 import {
   affinity,
   baseline,
@@ -9,6 +10,7 @@ import {
   verified,
 } from '../src/engine'
 import {
+  centerTaste,
   calibrate,
   DEFAULT_SEMANTIC_WEIGHT,
   emptyTaste,
@@ -71,6 +73,12 @@ export function evaluateHybrid(history: readonly EmbeddedRating[], weight = DEFA
   const taste = emptyTaste()
   const base = baseline(current)
   for (const { embedding, score } of training) includeRating(taste, unit(embedding), score, base)
+  const examples = representatives(training)
+  const embeddings = new Map(training.map((r) => [r.movie.id, r.embedding]))
+  centerTaste(
+    taste,
+    examples.map(({ movie, score }) => ({ score, embedding: embeddings.get(movie.id) ?? [] })),
+  )
   const candidates = eligible.map(({ movie, embedding }) => ({
     movie,
     original: affinity(legacy, features(original(movie))),
@@ -94,10 +102,6 @@ export function evaluateHybrid(history: readonly EmbeddedRating[], weight = DEFA
 
   // Compare the two shippable rows separately, including exploration and
   // diversity. A pure semantic ranking above must not use metadata penalties.
-  const examples = training
-    .filter((x) => x.score >= 7)
-    .sort((a, b) => b.score - a.score || compareId(a.movie, b.movie))
-    .slice(0, 12)
   const batch = scoreBatch(
     current,
     candidates.map((x) => x.movie),

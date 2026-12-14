@@ -1,3 +1,4 @@
+import { interestScorer } from './interests'
 import {
   regionOf,
   rowOptions,
@@ -27,6 +28,13 @@ type Scored = {
   movie: Movie
   affinity: number
   semantic?: number
+  semanticLift?: number
+  coverage?: number
+  reliability?: number
+  interest?: number
+  bonus?: number
+  stretch?: string
+  direct?: boolean
   reason: string
   because: number
   becauseReason: string
@@ -63,17 +71,20 @@ function label(key: string): string {
 }
 
 function shared(q: Vector, x: Vector, name: string): string {
-  const overlap=Object.keys(q).filter(k=> x[k] && /^(director|keyword|cast|genre):/.test(k))
-    .sort((a,b)=>q[b]*x[b]-q[a]*x[a])
-  if(!overlap.length)return ''
-  const main=overlap[0]
-  const other=overlap.find(k=>k!==main && !k.startsWith('director:') && !k.startsWith('cast:'))
-  const trait=label(main)
-  const second=other ? ` and ${label(other)}` : ''
-  if(main.startsWith('director:'))return `The same director as “${name}”, ${trait.slice(9)}, returns here${other ? ` with another connection to ${label(other)}` : ''}.`
-  if(main.startsWith('cast:'))return `${trait.slice(6)} appears in this film and in “${name}”${other?`. The two also share ${label(other)}`:''}.`
-  if(main.startsWith('keyword:'))return `Like “${name}”, this film explores ${trait}${second}.`
-  if(other)return `This film brings together ${trait}${second}, a combination you’ve seen in “${name}”.`
+  const overlap = Object.keys(q)
+    .filter((k) => x[k] && /^(director|keyword|cast|genre):/.test(k))
+    .sort((a, b) => q[b] * x[b] - q[a] * x[a])
+  if (!overlap.length) return ''
+  const main = overlap[0]
+  const other = overlap.find((k) => k !== main && !k.startsWith('director:') && !k.startsWith('cast:'))
+  const trait = label(main)
+  const second = other ? ` and ${label(other)}` : ''
+  if (main.startsWith('director:'))
+    return `The same director as “${name}”, ${trait.slice(9)}, returns here${other ? ` with another connection to ${label(other)}` : ''}.`
+  if (main.startsWith('cast:'))
+    return `${trait.slice(6)} appears in this film and in “${name}”${other ? `. The two also share ${label(other)}` : ''}.`
+  if (main.startsWith('keyword:')) return `Like “${name}”, this film explores ${trait}${second}.`
+  if (other) return `This film brings together ${trait}${second}, a combination you’ve seen in “${name}”.`
   return `A looser match for “${name}”. Both are in the ${trait} genre, so this pick gives you another way into a familiar genre.`
 }
 
@@ -83,7 +94,7 @@ function shared(q: Vector, x: Vector, name: string): string {
 export const WATCH_WINDOW = 40
 const WATCH_CAP = 0.03
 
-function watchSignal(watches: readonly Movie[], seen: Set<string>, seenTmdb: Set<number>) {
+function watchSignal(watches: readonly Movie[], seen: Set<string>, seenTmdb: Set<number>, now: number) {
   const signal: Vector = {}
   let mass = 0
   let count = 0
@@ -95,18 +106,19 @@ function watchSignal(watches: readonly Movie[], seen: Set<string>, seenTmdb: Set
     // A common decade, duration or production country alone says little.
     const x = features({ ...movie, release: '', runtime: 0, countries: [] })
     if (!Object.keys(x).length) continue
-    const weight = 1 / (1 + count / 10)
+    const days = movie.watchedAt ? Math.max(0, now - movie.watchedAt) / 86400000 : 0
+    const weight = 2 ** (-days / 60) / (1 + count / 10)
     for (const key in x) signal[key] = (signal[key] ?? 0) + weight * x[key]
     mass += weight
     count++
   }
-  for (const key in signal) signal[key] /= mass
+  for (const key in signal) signal[key] /= Math.max(1, mass)
   return count ? signal : undefined
 }
 
 /**
  * D1 may prefilter the candidates or pass all known exclusions here, including
- * pending ratings. Exemplars serve explanations only and never replace history.
+ * pending ratings. Exemplars describe distinct interests alongside the full rating history.
  * Pass only unrated, unhidden watched films, ordered from newest to oldest.
  */
 export function scoreBatch(
@@ -116,10 +128,11 @@ export function scoreBatch(
   excluded?: ReadonlySet<string>,
   watches: readonly Movie[] = [],
   recent?: readonly Movie[],
+  now = Date.now(),
 ): ScoredBatch {
   const seen = new Set(favorites.map((r) => r.movie.id))
   const seenTmdb = new Set(favorites.map((r) => r.movie.tmdb))
-  const signal = watchSignal(watches, seen, seenTmdb)
+  const signal = watchSignal(watches, seen, seenTmdb, now)
   const mode: Mode =
     aggregate.n === 0
       ? signal
@@ -129,16 +142,27 @@ export function scoreBatch(
         ? 'personalized'
         : 'exploration'
   const b = baseline(aggregate)
+  // Similarity alone cannot distinguish a favorite from an unwanted film.
+  // With few counterexamples treat it as a tie breaker. Grow smoothly after
+  // two ratings on each side, reaching full weight at ten of each.
+  const support = Math.min(
+    aggregate.histogram.slice(1, 5).reduce((a, b) => a + b, 0),
+    aggregate.histogram.slice(7).reduce((a, b) => a + b, 0),
+  )
+  const reliability = Math.min(1, Math.max(0.2, support / 10))
   const positive = favorites
     .filter((r) => r.score > b && r.score >= 7)
     .sort((a, b) => b.score - a.score || compareId(a.movie, b.movie))
     .map((r) => ({ ...r, x: features(r.movie) }))
   // Use real watch order when known. In a ratings-only account the latest
   // positively rated films stand in for unavailable play timestamps.
-  const recentFilms=recent ?? (watches.length ? watches : positive.slice(0,1).map(x=>x.movie))
-  const anchors = [...new Map(recentFilms.map(m=>[m.id,m])).values()].slice(0,5)
-    .map(movie=>({movie,x:features(movie)}))
-  const favorite = anchors[0]
+  const recentFilms = recent ?? (watches.length ? watches : positive.map((x) => x.movie))
+  const anchor = recentFilms[0]
+  const favorite = anchor ? { movie: anchor, x: features(anchor) } : undefined
+  const interest = interestScorer(favorites)
+  const usualLanguages = new Set(positive.map(({ movie }) => movie.language))
+  const usualGenres = new Set(positive.flatMap(({ movie }) => movie.genres))
+  const usualDecades = new Set(positive.map(({ movie }) => movie.release.slice(0, 3)))
   const items: Scored[] = []
 
   for (const movie of candidates) {
@@ -150,7 +174,7 @@ export function scoreBatch(
     const overlap = dot(q, aggregate.A)
     if (mode === 'exploration' && overlap / aggregate.n >= 0.3) continue
     const explicit = affinity(aggregate, q)
-    const watched = signal ? Math.min(1, dot(q, signal)) : 0
+    const watched = signal ? Math.sqrt(Math.min(1, dot(q, signal))) : 0
     // When ratings speak to this candidate, history can reinforce a positive
     // match by at most a quarter. Never offset a dislike or a neutral verdict.
     const bonus = Math.min(WATCH_CAP * watched, overlap > 0 ? Math.max(0, explicit) / 4 : WATCH_CAP)
@@ -159,23 +183,31 @@ export function scoreBatch(
     let match: (typeof positive)[number] | undefined
     let contribution = 0
     let because = 0
-    let becauseReason=''
+    let becauseReason = ''
     let nearest = 0
-    for(const [i,anchor] of anchors.entries()){
-      const sim=dot(q,anchor.x)
-      const link=sim/(1+i*.18)
-      if(link<=because)continue
-      const evidence=shared(q,anchor.x,anchor.movie.name)
-      if(!evidence)continue
-      because=link
-      becauseReason=evidence
+    // Keep the title, evidence, and score tied to the same completed watch.
+    let direct = false
+    if (favorite) {
+      becauseReason = shared(q, favorite.x, favorite.movie.name)
+      if (becauseReason) {
+        because = dot(q, favorite.x)
+        let genres = 0
+        for (const key in q) {
+          if (!favorite.x[key]) continue
+          if (key.startsWith('genre:')) genres++
+          if (genres >= 2 || /^(director|cast|keyword):/.test(key)) {
+            direct = true
+            break
+          }
+        }
+      }
     }
     for (const exemplar of positive) {
       const sim = dot(q, exemplar.x)
 
       nearest = Math.max(nearest, sim)
       const value = (exemplar.score - b) * sim
-      if (value > contribution && shared(q,exemplar.x,exemplar.movie.name)) {
+      if (value > contribution && shared(q, exemplar.x, exemplar.movie.name)) {
         contribution = value
         match = exemplar
       }
@@ -186,7 +218,13 @@ export function scoreBatch(
     let strength = 0
     for (const key in q) {
       // Era and runtime alone are too weak to justify an exploration link.
-      if (key.startsWith('language:') || key.startsWith('era:') || key.startsWith('runtime:') || key.startsWith('country:')) continue
+      if (
+        key.startsWith('language:') ||
+        key.startsWith('era:') ||
+        key.startsWith('runtime:') ||
+        key.startsWith('country:')
+      )
+        continue
       if (signal && bonus > 0) {
         const link = q[key] * (signal[key] ?? 0)
         if (link > watchStrength) {
@@ -208,10 +246,30 @@ export function scoreBatch(
     else if (match) reason = shared(q, match.x, match.movie.name)
     else if (detail) reason = `Your higher scores favor ${label(detail)}.`
     else reason = 'A small positive match across your ratings.'
-    if (watchDetail && explicit > 0 && /^(keyword|cast|director):/.test(watchDetail) && !reason.includes(label(watchDetail)))
+    if (
+      watchDetail &&
+      explicit > 0 &&
+      /^(keyword|cast|director):/.test(watchDetail) &&
+      !reason.includes(label(watchDetail))
+    )
       reason += ` Your recent watches also include ${label(watchDetail)}.`
 
+    const freshGenre = movie.genres.find((g) => !usualGenres.has(g))
+    const stretch = !positive.length
+      ? undefined
+      : freshGenre
+        ? `Try a genre beyond your usual picks · ${freshGenre}.`
+        : movie.language && !usualLanguages.has(movie.language)
+          ? 'A change from the languages of your favourites.'
+          : !usualDecades.has(movie.release.slice(0, 3))
+            ? `Explore another decade with this ${movie.release.slice(0, 4)} release.`
+            : undefined
     items.push({
+      direct,
+      bonus,
+      interest: interest(movie, q),
+      stretch,
+      reliability,
       movie,
       affinity: score,
       reason,
@@ -225,6 +283,42 @@ export function scoreBatch(
   return { mode, favorite: favorite?.movie.name, items }
 }
 
+// Treat an unrated or very lightly reviewed movie as average rather than
+// letting a handful of votes dominate. The prior also handles older cache rows.
+export function confidence(movie: Movie) {
+  const n = Math.max(0, movie.votes)
+  const avg = movie.voteAverage && movie.voteAverage <= 10 ? movie.voteAverage : 6.5
+  return Math.max(0, Math.min(1, 0.5 + ((avg - 6.5) * n) / (n + 100) / 4))
+}
+
+function personalScore(item: Scored, exploration: number) {
+  if (item.affinity <= 0) return item.affinity
+  const bonus = item.bonus ?? 0
+  const metadata = item.affinity - (item.semanticLift ?? 0) - bonus
+  // A 0.30 point range puts auxiliary signals on the scale of a strong
+  // rating match. Watch-only accounts still follow completed-watch order.
+  if (metadata <= 0 && bonus > 0) return item.affinity
+  const semantic = 0.25 * metadata + (item.semanticLift ?? 0)
+  return (
+    0.35 * metadata +
+    semantic +
+    0.15 * 0.3 * (item.interest ?? 0) +
+    bonus +
+    0.1 * 0.3 * (confidence(item.movie) - 0.5) +
+    0.05 * 0.3 * item.novelty * exploration
+  )
+}
+
+export function publishingOrder(rows: readonly RowId[]): RowId[] {
+  return rows.includes('for-you') ? ['for-you', ...rows.filter((r) => r !== 'for-you')] : [...rows]
+}
+
+export type PriorRows = Partial<Record<RowId, { id: string }[]>>
+function recordExposure(counts: Map<string, number>, picks: { id: string }[]) {
+  for (const [i, movie] of picks.slice(0, 20).entries())
+    counts.set(movie.id, (counts.get(movie.id) ?? 0) + (i < 5 ? 1.5 : 1))
+}
+
 /** Greedy, row-local diversity with deterministic ties. Keep affinity dominant. */
 function diversify(
   pool: Scored[],
@@ -232,6 +326,8 @@ function diversify(
   exploration: number,
   mode: Mode,
   fill: Scored[] = [],
+  exposures: Map<string, number> = new Map(),
+  now = Date.now(),
 ): PickMovie[] {
   const selected: PickMovie[] = []
   const recent = new Map<string, number>()
@@ -242,17 +338,30 @@ function diversify(
     if (movie.language && row !== 'language') keys.push([`l:${movie.language}`, 0.009])
     for (const d of movie.directors) keys.push([`d:${d}`, 0.025])
     for (const g of movie.genres) keys.push([`g:${g}`, 0.008])
+    // Metadata and the calibrated semantic channel already share a scale.
+    // Missing semantic evidence returns its weight to explicit ratings.
+    const quality = confidence(movie)
+    const fit = personalScore(item, exploration)
     const base =
       mode === 'discovery'
-        ? Math.log1p(movie.popularity) / 30
-        : row==='explore'
-        ? 0.35 * item.affinity + (0.16 + 0.32*exploration)*item.novelty + 0.014/(1+Math.log1p(movie.votes)) - (item.director ? .04:0)
-        : item.affinity +
-          exploration * item.novelty * 0.03 +
-          (row === 'because' ? 0.14 * item.because : 0)
+        ? quality * 0.1 + Math.log1p(movie.popularity) / 30
+        : row === 'explore'
+          ? 0.35 * fit +
+            (0.16 + 0.32 * exploration) * item.novelty +
+            (item.stretch?.length ? 0.06 : 0) -
+            (item.director?.length ? 0.04 : 0) -
+            Math.max(0, item.semanticLift ?? 0) * 0.5
+          : row === 'because'
+            ? 0.4 * fit + 0.6 * item.because
+            : row === 'hidden-gems'
+              ? fit + 0.06 * quality + 0.015 / (1 + Math.log1p(movie.votes))
+              : row === 'new-releases'
+                ? fit + 0.012 * (1 - (now - Date.parse(movie.release)) / 31536000000)
+                : fit
     return { item, keys, base }
   }
   const choices = pool.map(choiceFor)
+  const languages = new Map<string, number>()
   const penalty = (mode === 'exploration' ? 0.1 : 0.25 + exploration) * (row === 'explore' ? 2 : 1)
   // Only consider looser matches once all strict matches are selected.
   // Keep the same diversity state and stop the fallback at the target.
@@ -264,7 +373,13 @@ function diversify(
     let high = -Infinity
     for (let i = 0; i < choices.length; i++) {
       const choice = choices[i]
-      let value = choice.base
+      // First impressions matter most. Relax the penalty lower in the row.
+      const m = choice.item.movie
+      const shown = exposures.get(m.id) ?? 0
+      let value =
+        choice.base - Math.min(2, shown) * (selected.length < 5 ? 0.09 : selected.length < 20 ? 0.032 : 0.004)
+      if (row === 'for-you' && mode === 'personalized' && m.language)
+        value -= Math.min(4, languages.get(m.language) ?? 0) * (0.003 + 0.009 * exploration)
       for (const [key, weight] of choice.keys) {
         const last = recent.get(key)
         if (last !== undefined) value -= (penalty * weight) / (selected.length - last)
@@ -275,14 +390,16 @@ function diversify(
       }
     }
     const { item, keys } = choices.splice(best, 1)[0]
+    languages.set(item.movie.language, (languages.get(item.movie.language) ?? 0) + 1)
     for (const [key] of keys) recent.set(key, selected.length)
     const reason =
-      row==='explore' ? `A stretch beyond your usual picks. ${item.reason}` :
-      row === 'because'
-        ? item.becauseReason
-        : row === 'directors'
-          ? `You rated multiple films by ${item.director} at least 7 out of 10.`
-          : item.reason
+      row === 'explore'
+        ? `${item.stretch ?? 'A stretch beyond your usual picks.'} ${item.reason}`
+        : row === 'because'
+          ? item.becauseReason
+          : row === 'directors'
+            ? `You rated multiple films by ${item.director} at least 7 out of 10.`
+            : item.reason
     selected.push({ ...item.movie, affinity: item.affinity, reason })
   }
   return selected
@@ -294,13 +411,15 @@ export function selectSpecificRows(
   settings: Preferences,
   now: number,
   requested: readonly RowId[],
+  prior?: PriorRows,
 ): { mode: Mode; favorite?: string; rows: Partial<RankResult['rows']> } {
   const { mode, favorite } = batch
   const today = new Date(now).toISOString().slice(0, 10)
   const lastYear = new Date(now - 365 * 86_400_000).toISOString().slice(0, 10)
   const ids = new Set<string>()
   const tmdb = new Set<number>()
-  const pool = batch.items.filter(({ movie }) => {
+  const pool = batch.items.filter(({ movie, affinity }) => {
+    if (mode === 'exploration' && affinity < -0.05) return false
     if (movie.release > today || ids.has(movie.id) || tmdb.has(movie.tmdb)) return false
     ids.add(movie.id)
     tmdb.add(movie.tmdb)
@@ -309,18 +428,29 @@ export function selectSpecificRows(
   const rows: Partial<RankResult['rows']> = {}
   const exploration = Math.min(1, Math.max(0, settings.exploration / 100))
   const matches = pool.filter((x) => x.affinity > 0)
-  for (const row of requested) {
+  const exposure = new Map<string, number>()
+  const enabled = publishingOrder(settings.rows)
+  const lastRequested = Math.max(-1, ...requested.map((r) => enabled.indexOf(r)))
+  const order = prior
+    ? requested
+    : [...enabled.slice(0, lastRequested + 1), ...requested.filter((r) => !enabled.includes(r))]
+  for (const row of enabled) if (prior?.[row]) recordExposure(exposure, prior[row])
+  for (const row of order) {
     let primary: Scored[] = []
     let fill: Scored[] = []
     switch (row) {
       case 'for-you':
-        primary = pool
+        primary = mode === 'personalized' ? matches : pool
+        if (mode === 'personalized' && primary.length < FILL_TARGET)
+          fill = pool.filter((item) => item.affinity === 0)
         break
       case 'because':
         if (!favorite) break
-        primary = matches.filter((x) => x.because >= FAVORITE_MATCH && x.becauseReason)
+        primary = matches.filter((x) => x.becauseReason && x.direct && x.because >= FAVORITE_MATCH)
         if (primary.length < FILL_TARGET)
-          fill = matches.filter((x) => x.because > 0 && x.because < FAVORITE_MATCH && x.becauseReason)
+          fill = matches.filter(
+            (x) => x.becauseReason && x.direct && x.because >= 0.03 && x.because < FAVORITE_MATCH,
+          )
         break
       case 'hidden-gems': {
         const exposures = pool.map((x) => x.movie.votes).sort((a, b) => a - b)
@@ -337,15 +467,22 @@ export function selectSpecificRows(
       case 'explore': {
         // Derive the same exclusions regardless of row order or checkpoint.
         // Reserve all 24 slots, including alternates that appear after a hide.
-        const familiar=settings.rows.includes('for-you')
-          ? rows['for-you'] ?? diversify(pool,'for-you',exploration,mode)
+        const familiar = settings.rows.includes('for-you')
+          ? (prior?.['for-you'] ?? rows['for-you'] ?? [])
           : []
-        const reserved=new Set(familiar.map(m=>m.id))
-        const franchises=new Set(familiar.flatMap(m=>m.collection?[m.collection]:[]))
-        const other=matches.filter(x=>x.linked && x.novelty>.05 && !reserved.has(x.movie.id) &&
-          (!x.movie.collection || !franchises.has(x.movie.collection)))
-        primary=other.filter(x=>x.novelty>EXPLORATION_DISTANCE)
-        if(primary.length<FILL_TARGET)fill=other.filter(x=>x.novelty<=EXPLORATION_DISTANCE)
+        const reserved = new Set(familiar.map((m) => m.id))
+        const franchises = new Set(
+          pool.flatMap(({ movie }) => (reserved.has(movie.id) && movie.collection ? [movie.collection] : [])),
+        )
+        const other = matches.filter(
+          (x) =>
+            x.linked &&
+            x.novelty > 0.05 &&
+            !reserved.has(x.movie.id) &&
+            (!x.movie.collection || !franchises.has(x.movie.collection)),
+        )
+        primary = other.filter((x) => x.novelty > EXPLORATION_DISTANCE)
+        if (primary.length < FILL_TARGET) fill = other.filter((x) => x.novelty <= EXPLORATION_DISTANCE)
         break
       }
       default: {
@@ -359,9 +496,10 @@ export function selectSpecificRows(
         )
       }
     }
-    rows[row] = diversify(primary, row, exploration, mode, fill)
+    rows[row] = diversify(primary, row, exploration, mode, fill, exposure, now)
+    if (enabled.includes(row)) recordExposure(exposure, rows[row])
   }
-  return { rows, mode, favorite }
+  return { rows: Object.fromEntries(requested.map((r) => [r, rows[r]])), mode, favorite }
 }
 
 export function selectRows(batch: ScoredBatch, settings: Preferences, now = Date.now()): RankResult {
@@ -378,5 +516,9 @@ export function rank(
   excluded?: ReadonlySet<string>,
   watches: readonly Movie[] = [],
 ): RankResult {
-  return selectRows(scoreBatch(aggregate, candidates, favorites, excluded, watches), settings, now)
+  return selectRows(
+    scoreBatch(aggregate, candidates, favorites, excluded, watches, undefined, now),
+    settings,
+    now,
+  )
 }

@@ -92,7 +92,7 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     .filter((c) => /^[A-Z]{2}$/.test(c))
   const name = text(data.title, 200) || text(data.original_title, 200)
   if (!name) return null
-  const movie:Movie = {
+  const movie: Movie = {
     overview: text(data.overview, 1450),
     id: data.imdb_id,
     tmdb,
@@ -120,6 +120,7 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     runtime: numeric(data.runtime),
     popularity: numeric(data.popularity),
     votes: numeric(data.vote_count),
+    voteAverage: numeric(data.vote_average),
     collection: text(object(data.belongs_to_collection).name) || undefined,
   }
   movie.semanticKey = await movieSignature(movie)
@@ -161,7 +162,7 @@ function creators(favorites: Movie[], minimum: number) {
 }
 
 // Up to four regions plus recent releases and one related-title query.
-function pagedQueries(regions: RegionId[], favorites: Movie[], now: number) {
+function pagedQueries(regions: RegionId[], favorites: Movie[], now: number, expand = false) {
   if (regions.length > 4 || !regions.every(isRegionId)) throw new Error('Expected valid regional catalogs.')
   const paths = [
     `/discover/movie?sort_by=popularity.desc&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`,
@@ -170,8 +171,17 @@ function pagedQueries(regions: RegionId[], favorites: Movie[], now: number) {
       return `/discover/movie?${filter}=${area.split('-')[1]}&sort_by=popularity.desc`
     }),
   ]
-  const favorite = favorites.find((m) => validId(m.tmdb))
-  if (favorite) paths.push(`/movie/${favorite.tmdb}/recommendations`)
+  if (expand) {
+    for (const [i, path] of paths.entries()) paths[i] = `${path}&page=2`
+  }
+  // Spend the two related-title requests on distinct tastes when possible.
+  // Stable within a UTC cache day, including across retries.
+  const [first, ...alternatives] = [...new Set(favorites.map((m) => m.tmdb).filter(validId))]
+  if (first) {
+    const second = alternatives.length ? alternatives[Math.floor(now / day) % alternatives.length] : undefined
+    const id = expand && second ? second : first
+    paths.push(`/movie/${id}/recommendations${expand && !second ? '?page=2' : ''}`)
+  }
   return paths
 }
 
@@ -256,9 +266,7 @@ export async function pool(env: Env, language: string | RegionId[], favorites: M
 
 export async function expandPool(env: Env, regions: RegionId[], favorites: Movie[], existing: number[]) {
   const now = Date.now()
-  const paths = pagedQueries(regions, favorites, now).map(
-    (path) => `${path}${path.includes('?') ? '&' : '?'}page=2`,
-  )
+  const paths = pagedQueries(regions, favorites, now, true)
   return collect(env, paths, existing, maxCandidates, now)
 }
 

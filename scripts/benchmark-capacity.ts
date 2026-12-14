@@ -1,190 +1,232 @@
 import { performance } from 'node:perf_hooks'
-import { emptyAggregate, scoreBatch, selectSpecificRows, update, type Rated } from '../src/engine'
+import {
+  baseline,
+  emptyAggregate,
+  publishingOrder,
+  scoreBatch,
+  selectSpecificRows,
+  update,
+  type PriorRows,
+  type Rated,
+  type ScoredBatch,
+} from '../src/engine'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { calibrate, emptyTaste, includeRating, pack, semanticAffinity, unpack } from '../src/engine/semantic'
-import { AI_DAILY_NEURONS, EMBED_DIMENSIONS, EMBED_MODEL, EXPLAIN_MODEL } from '../src/providers/ai'
-import { defaults, type Movie, type SavedPick } from '../src/shared/types'
+import { representatives } from '../src/engine/interests'
+import {
+  calibrate,
+  centerTaste,
+  emptyTaste,
+  includeRating,
+  pack,
+  semanticAffinity,
+  unpack,
+} from '../src/engine/semantic'
+import { AI_DAILY_NEURONS, EMBED_DIMENSIONS } from '../src/providers/ai'
+import { day, mutationBudget } from '../src/server/common'
+import { defaults, type Movie, type Preferences, type SavedPick } from '../src/shared/types'
 
-function median(values: number[]) {
-  const sorted = [...values].sort((a, b) => a - b)
-  return sorted[Math.floor(sorted.length / 2)] ?? 0
-}
-
-function p95(values: number[]) {
-  const sorted = [...values].sort((a, b) => a - b)
-  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0
-}
-
-function measure<T>(iterations: number, warmups: number, fn: () => T) {
-  for (let i = 0; i < warmups; i++) fn()
-  const times: number[] = []
-  let last!: T
-  for (let i = 0; i < iterations; i++) {
-    const start = performance.now()
-    last = fn()
-    times.push(performance.now() - start)
-  }
-  return { medianMs: Number(median(times).toFixed(3)), p95Ms: Number(p95(times).toFixed(3)), last }
-}
-
+// Offline workload probe. No network, inference, D1, personal data or writes.
 const now = Date.UTC(2026, 11, 14)
-const history: Rated[] = Array.from({ length: 62 }, (_, i) => ({
-  movie: {
-    ...fixtureMovie(i + 1),
-    overview: 'A detailed plot summary exploring family bonds, moral choices, and quiet redemption.',
-  },
-  score: [10, 9, 8, 5, 3, 1][i % 6],
-}))
-const candidates: Movie[] = Array.from({ length: 340 }, (_, i) => ({
-  ...fixtureMovie(2001 + i),
-  overview: 'A character-driven drama set against shifting loyalties and atmospheric coastal towns.',
-}))
-const watches = Array.from({ length: 20 }, (_, i) => fixtureMovie(900 + i))
+const scoreSize = 90
+const publishSize = 3
+const settings: Preferences = {
+  ...defaults,
+  regions: ['lang-ml', 'lang-en', 'country-IN'],
+  rows: [...defaults.rows, 'lang-en', 'country-IN'],
+}
+const order = publishingOrder(settings.rows)
 
+function measure(fn: () => unknown) {
+  for (let i = 0; i < 8; i++) fn()
+  const times = Array.from({ length: 60 }, () => {
+    const start = performance.now()
+    fn()
+    return performance.now() - start
+  }).sort((a, b) => a - b)
+  const percentile = (p: number) => Number(times[Math.ceil(times.length * p) - 1].toFixed(3))
+  return { medianMs: percentile(0.5), p95Ms: percentile(0.95) }
+}
+
+function movie(n: number): Movie {
+  const m = fixtureMovie(n)
+  return {
+    ...m,
+    overview: 'A character-driven drama set against shifting loyalties and atmospheric coastal towns.',
+    keywords: [...m.keywords, 'loyalty', `theme ${n % 12}`, `town ${n % 43}`],
+    cast: [...m.cast, `Player ${n % 39}`, `Player ${n % 85}`],
+    voteAverage: 5 + ((n * 17) % 40) / 10,
+  }
+}
+
+// Correlated theme vectors plus independent title variation exercise both
+// multiple taste centers and the calibration spread. No rating enters the vector.
+function packed(movie: Movie) {
+  const theme = (movie.tmdb - 8000000) % 6
+  let state = movie.tmdb
+  return pack(
+    Array.from({ length: EMBED_DIMENSIONS }, (_, i) => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0
+      return 0.6 * Math.cos(i + 1) + Math.sin((theme + 1) * (i + 1) * 0.53) + 1.2 * (state / 2 ** 32 - 0.5)
+    }),
+  )
+}
+
+const history: Rated[] = Array.from({ length: 62 }, (_, i) => ({
+  movie: movie(i + 1),
+  score: [10, 9, 8, 7, 9, 8, 5, 3, 1, 10, 7][i % 11],
+}))
+const candidates = Array.from({ length: 380 }, (_, i) => movie(2001 + i))
+const watches = Array.from({ length: 20 }, (_, i) => ({ ...movie(900 + i), watchedAt: now - i * day }))
+const vectors = new Map(candidates.map((m) => [m.id, packed(m)]))
 const agg = emptyAggregate()
 for (const { movie, score } of history) update(agg, movie, score)
-const exemplars = history.filter((r) => r.score >= 7).slice(0, 12)
-
-const sampleVec = Array.from({ length: EMBED_DIMENSIONS }, (_, i) => Math.sin(i + 1))
-const packedVec = pack(sampleVec)
-const candidateVecs = new Map(candidates.map((m) => [m.id, packedVec]))
-
 const taste = emptyTaste()
-for (const { score } of history) includeRating(taste, unpack(packedVec), score, 6.0)
+const base = baseline(agg)
+for (const { movie, score } of history) includeRating(taste, unpack(packed(movie)), score, base)
+centerTaste(
+  taste,
+  representatives(history).map(({ movie, score }) => ({ score, embedding: unpack(packed(movie)) })),
+)
+if (!taste.centers?.length) throw Error('Missing synthetic taste centers.')
 
-const score90 = measure(120, 15, () => {
-  const batch = scoreBatch(agg, candidates.slice(0, 90), exemplars, undefined, watches, watches.slice(0, 5))
-  for (const item of batch.items) {
-    const raw = candidateVecs.get(item.movie.id)
-    if (raw) item.semantic = semanticAffinity(taste, unpack(raw))
-  }
-  return batch
-})
-
-const fullScored = scoreBatch(agg, candidates, exemplars, undefined, watches, watches.slice(0, 5))
-for (const item of fullScored.items) {
-  const raw = candidateVecs.get(item.movie.id)
-  if (raw) item.semantic = semanticAffinity(taste, unpack(raw))
-}
-
-const publish4 = measure(120, 15, () => {
-  const items = fullScored.items.map((x) => ({ ...x }))
-  calibrate(items)
-  return selectSpecificRows({ ...fullScored, items }, defaults, now, defaults.rows.slice(0, 4))
-})
-
-const serializedRows = Object.values(publish4.last.rows).map((picks) => {
-  const saved: SavedPick[] = (picks ?? []).map(({ id, name, poster, release, genres, reason }) => ({
-    id,
-    name,
-    poster,
-    release,
-    genres,
-    reason,
-  }))
-  return JSON.stringify(saved)
-})
-const avgShelfBytes = Math.round(serializedRows.reduce((s, r) => s + r.length, 0) / serializedRows.length)
-const packedVecBytes = packedVec.length
-const movieRecordBytes = JSON.stringify(candidates[0]).length
-
-// Exact neuron pricing verified in docs/ai-budget.md:
-// EmbeddingGemma 2: 154 microNeurons/input token (batch 24, ~140 tokens/film -> ~3,360 input tokens/batch = 0.517 Neurons/batch, ~0.0216 Neurons/film)
-// Granite 4.0 H Micro: 1,542 microNeurons/input token + 10,158 microNeurons/output token
-// Batch of 6 explanations: ~580 input tokens + ~300 output tokens -> ~3.94 Neurons/batch (~0.657 Neurons/film)
-const EMBED_TOKENS_PER_FILM = 140
-const EMBED_NEURONS_PER_FILM = (EMBED_TOKENS_PER_FILM * 154) / 1e6
-const EXPLAIN_INPUT_TOKENS_PER_BATCH = 580
-const EXPLAIN_OUTPUT_TOKENS_PER_BATCH = 300
-const EXPLAIN_NEURONS_PER_FILM =
-  (EXPLAIN_INPUT_TOKENS_PER_BATCH * 1542 + EXPLAIN_OUTPUT_TOKENS_PER_BATCH * 10158) / 1e6 / 6
-
-const LIMITS = {
-  aiNeuronsDaily: 10_000,
-  aiBudgetDaily: AI_DAILY_NEURONS,
-  workflowStepsDaily: 3_000,
-  workflowBudgetDaily: 2_200,
-  d1ReadsDaily: 5_000_000,
-  d1WritesDaily: 100_000,
-  d1StorageBytes: 500 * 1024 * 1024,
-}
-
-type Scenario = {
-  profiles: number
-  scenario: 'cold-onboarding' | 'daily-refresh'
-  embedCacheHitRate: number
-  explainCacheHitRate: number
-  aiNeurons: number
-  workflowSteps: number
-  d1Reads: number
-  d1Writes: number
-  storageMb: number
-  fitsFreePlan: boolean
-}
-
-function project(profiles: number, scenario: 'cold-onboarding' | 'daily-refresh'): Scenario {
-  // Cold onboarding: 62 rated movies + up to 340 candidate movies; shared movie catalog yields ~75% embedding reuse across profiles after first few users,
-  // while 1st-time explanations cover ~75 unique published films across 7 rows (0% explanation cache hit on day 1).
-  // Daily refresh: shared candidate pool overlaps heavily across profiles (~95% embedding cache hit rate across profiles, ~88% explanation cache hit rate across stable picks/catalogs).
-  const isCold = scenario === 'cold-onboarding'
-  const embedCacheHitRate = isCold ? (profiles <= 10 ? 0.25 : 0.75) : 0.95
-  const explainCacheHitRate = isCold ? 0 : 0.88
-  const uniqueMoviesCheckedPerProfile = isCold ? 402 : 340
-  const uncachedEmbedsPerProfile = uniqueMoviesCheckedPerProfile * (1 - embedCacheHitRate)
-  const uniquePublishedPerProfile = 75
-  const uncachedExplainsPerProfile = uniquePublishedPerProfile * (1 - explainCacheHitRate)
-
-  const aiNeurons = Number(
-    (
-      profiles *
-      (uncachedEmbedsPerProfile * EMBED_NEURONS_PER_FILM + uncachedExplainsPerProfile * EXPLAIN_NEURONS_PER_FILM)
-    ).toFixed(1),
+function scorePage(start: number) {
+  const batch = scoreBatch(
+    agg,
+    candidates.slice(start, start + scoreSize),
+    representatives(history),
+    undefined,
+    watches,
+    watches.slice(0, 5),
+    now,
   )
-  // Workflow steps with score=90 and publish=4 (measured in tests/tmdb-usage.test.ts: 12 warm steps non-AI -> ~15 steps with embed/taste/explain; 60 cold steps with 62 TMDB lookups -> ~40-63 steps):
-  const workflowSteps = profiles * (isCold ? 42 : 15)
-  // D1 reads/writes anchored to metered tests/tmdb-usage.test.ts (7,441 reads / 1,539 writes cold; 4,131 reads / 122 writes warm) + semantic/explanation table reads
-  const d1Reads = profiles * (isCold ? 8_100 : 4_600)
-  const d1Writes = profiles * (isCold ? 1_620 : 155)
-  // Storage: shared movies (~4,000 films * (movieRecordBytes + packedVecBytes)) + per-profile (~180 KB for contributions, vectors, shelves, explanations)
-  const sharedBytes = Math.min(25_000, 1_500 + profiles * (isCold ? 40 : 10)) * (movieRecordBytes + packedVecBytes)
-  const perProfileBytes = profiles * (avgShelfBytes * 7 + 120 * 1024)
-  const storageMb = Number(((sharedBytes + perProfileBytes) / (1024 * 1024)).toFixed(2))
+  for (const item of batch.items) {
+    item.semantic = semanticAffinity(taste, unpack(vectors.get(item.movie.id) ?? ''))
+    item.coverage = taste.count / taste.total
+    item.movie = {
+      ...item.movie,
+      cast: [],
+      keywords: [],
+      directorIds: undefined,
+      overview: undefined,
+      semanticKey: undefined,
+    }
+  }
+  return JSON.stringify(batch)
+}
 
-  const fitsFreePlan =
-    aiNeurons <= LIMITS.aiNeuronsDaily &&
-    workflowSteps <= LIMITS.workflowStepsDaily &&
-    d1Reads <= LIMITS.d1ReadsDaily &&
-    d1Writes <= LIMITS.d1WritesDaily &&
-    storageMb * 1024 * 1024 <= LIMITS.d1StorageBytes
+const checkpoints = Array.from({ length: Math.ceil(candidates.length / scoreSize) }, (_, i) =>
+  scorePage(i * scoreSize),
+)
+function publish(start: number, previous: Map<string, string>) {
+  const batches = checkpoints.map((json) => JSON.parse(json) as ScoredBatch)
+  const items = batches.flatMap((b) => b.items)
+  const prior: PriorRows = {}
+  for (const row of order.slice(0, start)) prior[row] = JSON.parse(previous.get(row) ?? '[]')
+  if (!calibrate(items)) throw Error('Synthetic vectors failed to exercise the semantic blend.')
+  const requested = order.slice(start, start + publishSize)
+  const { rows } = selectSpecificRows({ ...batches[0], items }, settings, now, requested, prior)
+  const saved = new Map<string, string>()
+  for (const row of requested) {
+    const picks: SavedPick[] = (rows[row] ?? []).map(({ id, name, poster, release, genres, reason }) => ({
+      id,
+      name,
+      poster,
+      release,
+      genres,
+      reason,
+    }))
+    saved.set(row, JSON.stringify(picks))
+  }
+  return { saved, adjusted: items.filter((item) => item.semanticLift).length }
+}
 
+const staged = new Map<string, string>()
+const publishGroups: Array<ReturnType<typeof measure> & { rows: string[]; adjusted: number }> = []
+for (let start = 0; start < order.length; start += publishSize) {
+  const { saved, adjusted } = publish(start, staged)
+  if (!adjusted) throw Error('Calibration did not change any affinity.')
+  publishGroups.push({ rows: [...saved.keys()], adjusted, ...measure(() => publish(start, staged)) })
+  for (const [key, json] of saved) staged.set(key, json)
+}
+
+// Lower bounds for the specific warm scenario below. Mirror nextStage and
+// advance, including explicit checkpoints for cache checks. Handoffs consume
+// workflow steps but do not spend the application's checkpoint reservations.
+const appLimits = { checkpoints: 2200, mutationReservations: mutationBudget, aiNeurons: AI_DAILY_NEURONS }
+function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
+  const runsPerProfile = linked ? 2 : 1
+  const phases = [
+    'sync',
+    ...(linked ? ['nuvio'] : []),
+    'match',
+    'aggregate',
+    ...(linked ? ['recent'] : []),
+    'pool',
+    'expand',
+    'directors',
+    'details',
+    ...(linked ? ['resolve'] : []),
+    'embed',
+    'taste',
+    ...checkpoints.map(() => 'score'),
+    ...publishGroups.map(() => 'publish'),
+    ...Array.from({ length: Math.max(1, Math.ceil(freshChoices / 24)) }, () => 'explain'),
+  ]
+  const mutations = phases.reduce(
+    (sum, phase) =>
+      sum +
+      (['publish', 'explain'].includes(phase)
+        ? 64
+        : ['match', 'recent', 'details'].includes(phase)
+          ? 36
+          : phase === 'score'
+            ? 12
+            : 22),
+    freshChoices,
+  )
+  const handoffs = Math.floor((phases.length - 1) / 7)
+  const runs = profiles * runsPerProfile
   return {
     profiles,
-    scenario,
-    embedCacheHitRate,
-    explainCacheHitRate,
-    aiNeurons,
-    workflowSteps,
-    d1Reads,
-    d1Writes,
-    storageMb,
-    fitsFreePlan,
+    linked,
+    runsPerProfile,
+    freshChoicesPerRun: freshChoices,
+    checkpointsPerRun: phases.length,
+    requestedCheckpoints: runs * phases.length,
+    requestedWorkflowSteps: runs * (phases.length + handoffs),
+    minimumMutationReservations: runs * mutations,
+    exceedsCheckpointBudget: runs * phases.length > appLimits.checkpoints,
+    exceedsMutationBudget: runs * mutations > appLimits.mutationReservations,
   }
 }
 
-const report = {
-  measuredLocal: {
-    models: { embed: EMBED_MODEL, explain: EXPLAIN_MODEL, dimensions: EMBED_DIMENSIONS },
-    scoreBatch90WithSemantic: { medianMs: score90.medianMs, p95Ms: score90.p95Ms },
-    calibrateAndPublish4Rows: { medianMs: publish4.medianMs, p95Ms: publish4.p95Ms },
-    packedEmbeddingBytes: packedVecBytes,
-    sampleMovieRecordBytes: movieRecordBytes,
-    avgPublishedShelfBytes: avgShelfBytes,
-  },
-  projectedWorkloads: [100, 250, 500, 1000].flatMap((n) => [
-    project(n, 'cold-onboarding'),
-    project(n, 'daily-refresh'),
-  ]),
-  freePlanLimits: LIMITS,
-}
-
-console.log(JSON.stringify(report, null, 2))
+console.log(
+  JSON.stringify(
+    {
+      measuredLocal: {
+        node: process.version,
+        ratings: history.length,
+        watches: watches.length,
+        candidates: candidates.length,
+        dimensions: EMBED_DIMENSIONS,
+        tasteCenters: taste.centers?.length,
+        score90AndSerialize: measure(() => scorePage(0)),
+        publishGroups,
+        packedEmbeddingBytes: Buffer.byteLength(packed(candidates[0])),
+        scoredCheckpointBytes: checkpoints.map((v) => Buffer.byteLength(v)),
+        stagedPickCounts: [...staged.values()].map((v) => JSON.parse(v).length),
+        publishedShelfBytes: [...staged.values()].map((v) => Buffer.byteLength(v)),
+      },
+      appDailyLimits: appLimits,
+      warmDayAssumptions:
+        'Warm metadata and embeddings, one page per source, no retries. Linked means one history source. Fresh choices model validated wording writes. Further write costs, AI consumption, storage and D1 row usage are unmodeled.',
+      warmDayDemand: [1, 100].flatMap((n) => [
+        warmDay(n, false),
+        warmDay(n, true),
+        warmDay(n, true, 5 * order.length),
+      ]),
+    },
+    null,
+    2,
+  ),
+)

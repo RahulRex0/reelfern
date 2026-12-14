@@ -103,8 +103,24 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
   ).all<Rating>()
   const seen = new Map(old.results.map((x) => [x.id, x]))
   const result: Result = { added: 0, changed: 0, duplicate: 0, conflict: 0, complete: false }
-  const ops: D1PreparedStatement[] = []
+  const winners = new Map<string, Rating>()
   for (const r of ratings as Rating[]) {
+    const prior = winners.get(r.id)
+    if (!prior) {
+      winners.set(r.id, r)
+      continue
+    }
+    if (r.date > prior.date) {
+      result.duplicate++
+      winners.set(r.id, r)
+    } else if (r.date === prior.date && (r.score !== prior.score || r.kind !== prior.kind)) {
+      result.conflict++
+    } else {
+      result.duplicate++
+    }
+  }
+  const ops: D1PreparedStatement[] = []
+  for (const r of winners.values()) {
     const prior = seen.get(r.id)
     if (prior && prior.date >= r.date) {
       if (prior.date === r.date && (prior.score !== r.score || prior.kind !== r.kind)) result.conflict++

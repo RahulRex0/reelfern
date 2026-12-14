@@ -25,6 +25,8 @@ export interface Movie {
   runtime: number
   popularity: number
   votes: number
+  voteAverage?: number
+  watchedAt?: number
   directorIds?: number[]
   collection?: string
   overview?: string

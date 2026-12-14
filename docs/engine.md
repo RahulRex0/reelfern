@@ -1,10 +1,10 @@
 # Why a movie appears
 
-ReelFern uses every matched movie rating. Completed movies from Nuvio or Stremio add a weaker, separate signal. The manual Watched flag only excludes a film. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
+ReelFern uses every matched movie rating. Completed movies from Nuvio or Stremio add a weaker, separate signal. A dated manual watch can also anchor the recent-watch row. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
 
 ## Model
 
-The version 1 vocabulary has one nonnegative coordinate per observed feature. Each film contributes each coordinate at most once. The weights are heuristic. A shared director or distinctive keyword should matter more than a shared runtime.
+The version 2 vocabulary has one nonnegative coordinate per observed feature. Each film contributes each coordinate at most once. The weights are heuristic. A shared director or distinctive keyword should matter more than a shared runtime.
 
 | Feature | Weight before normalization |
 | --- | ---: |
@@ -35,9 +35,9 @@ Only the candidate's coordinates need to be read. A shift in the baseline never 
 
 Every matched watch is excluded, including ones outside the scoring window. A movie with any personal rating uses that rating alone. Hidden titles and unresolved movies cannot contribute viewing evidence. If both services record the same film or supply different IDs that map to it, the most recent watch counts once. Removing a watch from one source keeps the movie excluded while the other still lists it. An IMDb rating of 1 stays negative even when the film is also in the watch history.
 
-The [scoring query](../src/server/aggregate.ts) selects up to 40 recent, distinct, matched movies from the combined history without ratings or hidden flags. For each, build a unit vector from director, keywords, cast, genre and original language. Skip empty vectors. Use the starting weight 1 for the newest movie and weight `1 / (1 + i / 10)` for each subsequent movie at zero-based position `i`. Their weighted average is `W`. This keeps the signal bounded as the history grows.
+The [scoring query](../src/server/aggregate.ts) selects up to 40 recent, distinct, matched movies from the combined history without ratings or hidden flags. For each, build a unit vector from director, keywords, cast, genre and original language. Skip empty vectors. Use weight `2^(-days / 60) / (1 + i / 10)` at zero-based position `i`. An unavailable timestamp leaves the age factor at one. Divide the weighted sum by total weight or one, whichever is larger, to form `W`. This keeps the signal bounded as the history grows.
 
-For a candidate `q`, let `r` be the explicit affinity above and `s = 0.03 × dot(q, W)`. When no watch evidence is available, `s = 0`.
+For a candidate `q`, let `r` be the explicit affinity above and `s = 0.03 × sqrt(dot(q, W))`. When no watch evidence is available, `s = 0`.
 
 | Evidence from explicit ratings | Affinity used for ranking |
 | --- | --- |
@@ -47,64 +47,44 @@ For a candidate `q`, let `r` be the explicit affinity above and `s = 0.03 × dot
 
 History can add at most 0.03 to a score. Where a candidate has a positive match from ratings, those ratings supply at least 80% of the combined affinity. The separate exploration and diversity adjustments still apply. The weights are design choices. Watches never create scores, alter the rating baseline or qualify a film as a favorite. A profile with only watch history can get personalized picks. The private preview identifies an actual shared feature when a watch contributed.
 
-## Rows and explanations
+## Finding films
 
-The [selector](../src/engine/index.ts) aims for at least 20 eligible unseen films per row and retains up to 24. Some rows will be shorter. Hidden Gems requires a vote count below the pool median. New Releases looks back 365 days. A favorite director must have at least two ratings of 7 or higher. With no qualifying director, that row stays empty.
+The [reference query](../src/server/references.ts) takes up to 64 positive ratings in rounds across languages. Deterministic tie breaks avoid favouring the earliest IMDb numbers. [Representative selection](../src/engine/interests.ts) then chooses up to 12 examples. High scores help, while a repeated franchise and close resemblance to a previous choice reduce priority. This smaller sample gives less common interests a chance without discarding the full rating history.
 
-Two rows can broaden their criteria when fewer than 20 movies qualify. Stronger matches are selected first. Both rows require positive affinity.
+The latest eligible completed or manually marked watch anchors the recent row. A positive rating date stands in when no matching watch is available. Low scores and hidden titles cannot anchor the row. One related-film request goes to that film and the other rotates daily among different favourites when available. Lists for regions, recent releases, directors, popularity and high community scores also feed the 340-film TMDB pool.
 
-- **Because You Watched…** uses your most recently watched movies first (falling back to positive ratings when no watch timestamps exist). It first uses films with similarity of at least 0.10 to those recent anchors, then adds films with similarity down to 0.03 when they share a director, actor, keyword or genre. The explanation identifies the shared feature.
-- **Outside Your Comfort Zone** excludes every film (and franchise collection) selected for **For You** when enabled, requires a shared meaningful feature beyond country, era, runtime or weak adaptation/sequel tags, and prioritizes novelty above 0.15 before filling to 20 above 0.05. Near-identical titles stay out.
+[EmbeddingGemma 2](../src/server/semantic.ts) embeds public plot and film metadata in 128 dimensions. A movie, model and metadata signature identify reusable vectors. Rated films take priority over new candidates. A rotating window of 512 movie records supplies up to 192 eligible cached vectors. Each interest nominates nearby unseen titles in turn, up to 40 additional films. These require no new TMDB lookups or inference.
 
-The selector can process one or more rows per call. With an identical candidate snapshot, preferences and reference time, a separately computed row matches the same row in a full selection.
+## Ranking
 
-Each profile can choose up to four regional catalogs, including a combination of languages and countries. For each enabled choice, the [TMDB adapter](../src/providers/tmdb.ts) requests [Discover](https://developer.themoviedb.org/reference/discover-movie) with `with_original_language` or `with_origin_country`. The selector checks each movie's original language or list of origin countries against the selected code. A country can include multiple languages, and a language can span countries. In personalized mode, regional films must have positive affinity. A small or empty row is possible when few eligible titles are left.
+These are initial heuristic weights. The signals have different scales and each row can adjust them.
 
-TMDB discovery, regional queries and suggestions from favorites feed the same bounded candidate pool. This limits detail lookups while allowing each regional query to contribute. The first regional row keeps the manifest ID `language`, with its stored results keyed by the actual choice so a new label cannot expose a different region's previous results.
+| Signal | Starting weight | How it works |
+| --- | ---: | --- |
+| Explicit preference | 35% | Full-history rating affinity |
+| Semantic similarity | Up to 25% | Signed rating vector and closest of up to six representative clusters |
+| Individual interests | 15% | Strongest creative match among groups of directors, cast, themes and genres |
+| Completed watches | Up to 10% | Bounded bonus with age decay |
+| Quality | 10% | Community average shrunk toward 6.5 with 100 prior votes |
+| Exploration | Up to 5% | Distance from familiar examples, scaled by the slider |
 
-For You begins with affinity. The slider increases a novelty bonus and a penalty for nearby repeats of a franchise, director, genre or language. IMDb IDs resolve ties. An empty history gets a labeled discovery row seeded by popularity. With no rating above 5, the engine excludes high average similarity and labels exploratory choices.
+For a positive semantic match, the signed profile supplies three quarters of the similarity and the nearest cluster supplies one quarter. The semantic channel is standardized against the eligible batch and clipped at three standard deviations. Its weight shrinks with incomplete vectors, fewer than 16 embedded candidates, and limited evidence of preferences. Take the smaller count of ratings at 1–4 and 7–10, divide by ten and clamp to 0.2–1. With two or fewer on either side the semantic weight is at most 5%. Unused semantic weight returns to rating affinity. Below 60% rating vector coverage or with flat embeddings, use the nonsemantic score.
 
-The explanation search uses a small set of positive examples. It takes the strongest contributing example and the strongest actual shared coordinate. When none applies, it can use aggregate feature evidence or describe the pick as exploratory. The examples never limit which scores enter the aggregate. The TV response should omit private explanations.
+The [selector](../src/engine/index.ts) uses 0.30 as the scale for auxiliary signals. A cached movie without a community average receives neutral quality until metadata refreshes. Rated, watched, hidden and unreleased films stay out. A negative personalized match cannot become positive through semantic blending. For You can add neutral discoveries after running out of positive matches. In exploratory mode strong negative matches below −0.05 and high average overlap with poor ratings are removed.
 
-## Reproducible checks
+## Rows and captions
 
-Run `npm test -- tests/engine.test.ts tests/engine-d1.test.ts tests/engine-holdout.test.ts tests/history-ranking.test.ts` from the repository root. The tests compare the optimized result with direct summation using absolute error below `1e-9` for double-precision fixtures. They cover random and uniform histories, sparse metadata, edits, deletions, score monotonicity, competing tastes, all seven rows and 988 matches with 12 pending titles.
+Each row aims for 20 eligible movies and can retain four alternates. Strict filters can leave a shorter row. For You is scored first even when the user places another row first on TV. Other rows discount titles selected earlier, especially in their first five slots. The saved order of catalogs stays unchanged. Resume checkpoints carry the prior selections forward.
 
-[The evaluation](../src/engine/evaluate.ts) splits by rating date. Supply one record per movie and only metadata available at the cutoff, including the popularity snapshot. The oldest 80% supply every training input. Both rankers receive the same eligible candidates, and only withheld labels count toward the metrics. An unjudged choice counts as neither a hit nor an intrusion. Tied split dates, tiny samples and missing score extremes flag sparse results.
+- **Because You Watched** requires the named film's director, actor, meaningful keyword or two genres. Prefer similarity of at least 0.10. Broaden to 0.03 with the same evidence rule if needed.
+- **Outside Your Comfort Zone** excludes all For You films and their collections, including alternates. It rewards novelty with a familiar creative connection and highlights a change in genre, decade or language when supported.
+- **Hidden Gems** uses below-median vote counts and rewards quality. **New Releases** favours recency within 365 days. **Directors** requires at least two ratings of 7 or higher for that director.
+- Regional rows filter by original language or country of origin. Each of up to four choices has its own catalog. Regional overlap is allowed when eligible choices are scarce.
 
-In the deterministic 200-film fixture, the first 160 ratings trained the model and the newest 40 formed the candidate pool. Flipping all 40 held-out scores preserves both rankings. The synthetic fixture deliberately repeats preferences, so these counts check the implementation and cannot predict real viewing outcomes.
+A complete snapshot publishes with captions based directly on each selection. For the first five cards per row, [Granite](../src/server/explanations.ts) may choose one of two equivalent phrasings. The cache key includes the profile, movie, role, proof and model version. Unrecognized wording or missing AI leaves the original reason intact. TV requests never run a model or receive the private explanations.
 
-| Ranker | Judged in top 20 | Hits at 8–10 | Intrusions at 1–3 |
-| --- | ---: | ---: | ---: |
-| ReelFern | 20 | 20 | 0 |
-| Popularity | 20 | 10 | 7 |
+## Testing quality
 
-Local Node 22.22.2 timings below measure wall time for the pure in-memory functions, with 80 fixture candidates, 12 examples and 190 iterations after 10 warmups. They omit D1, JSON, networking and workflow overhead. See the [usage report](usage.md) for Cloudflare CPU samples.
+Run `npm test` for the scoring, exclusions, partial-coverage, cache, evidence and workflow regressions. `npx tsx scripts/evaluate-hybrid.ts` exercises a synthetic director and plot grid. The generated embeddings and ratings encode related patterns, so performance on that grid cannot establish real recommendation accuracy.
 
-| Matched films | Median aggregate rebuild | Median ranking | 95th percentile ranking |
-| ---: | ---: | ---: | ---: |
-| 62 | 0.12 ms | 0.87 ms | 1.03 ms |
-| 1,000 | 1.73 ms | 0.95 ms | 1.13 ms |
-
-The fixture reuses a small vocabulary. A separate stress run with unique names and keywords needed roughly 1.9 MB to serialize a whole 1,000-film aggregate and about 9 ms to parse it locally. Persisting sparse coordinates separately and reading only matching coordinates avoids that cost.
-
-## Hybrid AI scoring and personalized explanations
-
-When Cloudflare Workers AI (`env.AI`) is bound outside fixture mode, ReelFern upgrades the ranking and preview without replacing the mathematical engine above:
-
-1. **Semantic embeddings (`@cf/google/embeddinggemma-2`, 128 dimensions):** [src/server/semantic.ts](../src/server/semantic.ts) builds one shared embedding per public movie (`movieText` of title, overview, genres and meaningful keywords) and stores it in `movie_embeddings` keyed by `(id, model, signature)`. Embeddings are shared across all profiles and regenerated only when the movie's metadata signature or model key changes.
-2. **Full-history semantic taste profile:** For each profile, `tastePage` combines **every** matched rating (both positive and negative, weighted by `score - baseline`) into a normalized taste vector. During `publish`, `calibrate` z-normalizes semantic similarity over the candidate pool and blends **60% metadata affinity + 40% semantic affinity** (`DEFAULT_SEMANTIC_WEIGHT = 0.4`). If any rating lacks an embedding or the AI budget is exhausted, the job safely falls back to 100% metadata affinity.
-3. **Personalized explanations (`@cf/ibm-granite/granite-4.0-h-micro`):** [src/server/explanations.ts](../src/server/explanations.ts) runs only after publication rows are selected and deduplicates `(movieId, evidence)` pairs across all enabled catalogs (e.g. a film appearing in both *For You* and *Hidden Gems* is generated once). Each entry in `explanations` is keyed by `(profile, id, evidence)` where `evidence` hashes model version, prompt version, row role (`match`, `because`, `explore`, `directors`), semantic state and supporting reference titles/traits — so adding an unrelated rating never invalidates cached explanations.
-4. **Grounded validation & zero-AI TV reads:** Granite responses use strict JSON schema mode and pass `validateExplanation` (word count bounds, no HTML/URLs, no weak sequel clichés, quoted-title verification against supplied facts, and required exploratory framing for `explore` rows). Any failed or uncached item retains its deterministic explanation. Stremio/Nuvio catalog endpoints (`/a/:token/...`) read precomputed `shelves` from D1 and never invoke AI.
-
-### Measured hybrid holdout evaluation
-
-Running `npx tsx scripts/evaluate-hybrid.ts` on the 500-movie synthetic holdout suite (400 train / 100 held-out, across all four combinations of reversed director and plot preferences) produced:
-
-| Approach | Hits in top 20 (≥ 8/10) | Intrusions (≤ 3/10) | Mean score | NDCG@20 |
-| --- | ---: | ---: | ---: | ---: |
-| Original (`a11ad6d` tags) | 10–13 | 0 | 7.45–7.95 | 0.830–0.907 |
-| Metadata-only (v2 meaningful filter) | 11 | 0 | 7.70 | 0.850–0.912 |
-| Semantic-only (plot embeddings) | 9 | 0 | 7.30 | 0.818–0.858 |
-| **Hybrid (60% metadata + 40% semantic)** | **18** | **0** | **8.40** | **0.990–0.9999** |
-| **For You row (hybrid + diversity)** | **18** | **0** | **8.40** | **0.986–0.9999** |
+[Chronological evaluation](../scripts/evaluate-chronological.ts) accepts matched ratings, a cached candidate set and completed watches in memory. It trains on earlier UTC dates, filters watch times at each cutoff and measures later favourite retrieval, low-rated intrusions and rank quality at 10 and 20. It distinguishes eligible titles from those in the candidate set. Unrated titles remain unjudged. The current cache may include films added because of later ratings. Historical retrieval would require archived candidate pools. Keep real inputs out of version control.

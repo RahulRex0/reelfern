@@ -47,7 +47,9 @@ it('uses completed watch history alone, with recency, alias deduplication and no
   const result = rank(model, [walk, song, ...candidates], [], defaults, now, undefined, watches)
   expect(result.mode).toBe('personalized')
   expect(result.favorite).toBe(song.name)
-  expect(result.rows.because.map((m) => m.id)).toEqual([candidates[1].id, candidates[0].id])
+  expect(result.rows.because.map((m) => m.id)).toEqual([candidates[1].id])
+  expect(result.rows.because[0].reason).toContain(song.name)
+  expect(result.rows.because[0].reason).not.toContain(walk.name)
   expect(result.rows.directors).toEqual([])
   expect(result.rows['for-you'].map((m) => m.id)).toEqual([candidates[1].id, candidates[0].id])
   expect(result.rows['for-you'][0].reason).toMatch(/piano.*recent watches/)
@@ -72,6 +74,7 @@ it('keeps a strong IMDb rating above forty watches and never cancels a negative 
   expect(result.items[0].because).toBe(0)
   expect({
     ...result.items[0],
+    direct: reference.items[0].direct,
     because: reference.items[0].because,
     becauseReason: reference.items[0].becauseReason,
   }).toEqual(reference.items[0])
@@ -228,14 +231,23 @@ function preferenceBatch(choices: Movie[]) {
 
 it('fills a sparse Because row to 20 with genuine overlap after stronger matches, never a generic era alone', () => {
   const strong = favoriteMatch(2010, topics)
-  const weaker = Array.from({ length: 24 }, (_, i) =>
-    favoriteMatch(
+  const genreOnly = favoriteMatch(2050, ['unrelated'])
+  const watched = { ...favorite, genres: ['Adventure', 'Family'] }
+  const weaker = Array.from({ length: 24 }, (_, i) => ({
+    ...favoriteMatch(
       2100 + i,
-      topics.map((t) => `different ${t}`),
+      Array.from({ length: 12 }, (_, k) => `other ${k}`),
     ),
-  )
+    genres: watched.genres,
+  }))
   const eraOnly = film(2040, 'hiking')
-  const batch = preferenceBatch([eraOnly, strong, ...weaker, favorite])
+  const model = emptyAggregate()
+  update(model, watched, 10)
+  const batch = scoreBatch(
+    model,
+    [genreOnly, eraOnly, strong, ...weaker, watched],
+    [{ movie: watched, score: 10 }],
+  )
   const result = selectSpecificRows(batch, defaults, now, ['because'])
   expect(Object.keys(result.rows)).toEqual(['because'])
   const row = result.rows.because ?? []
@@ -244,7 +256,7 @@ it('fills a sparse Because row to 20 with genuine overlap after stronger matches
   expect(row.slice(1).every((m) => m.reason.includes('Adventure') && m.reason.includes(favorite.name))).toBe(
     true,
   )
-  expect(row.some((m) => m.id === eraOnly.id || m.id === favorite.id)).toBe(false)
+  expect(row.some((m) => m.id === genreOnly.id || m.id === eraOnly.id || m.id === favorite.id)).toBe(false)
   expect(
     selectSpecificRows({ ...batch, favorite: undefined }, defaults, now, ['because']).rows.because,
   ).toEqual([])

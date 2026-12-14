@@ -1,5 +1,7 @@
-import {unpack,semanticAffinity,type Taste} from '../engine/semantic'
-import {modelKey} from './semantic'
+import { unpack, semanticAffinity, type Taste } from '../engine/semantic'
+import { modelKey } from './semantic'
+import { exemplarQuery, decodeExamples, type Example } from './references'
+export { exemplars } from './references'
 import {
   features,
   emptyAggregate,
@@ -7,7 +9,6 @@ import {
   scoreBatch,
   FEATURE_VERSION,
   WATCH_WINDOW,
-  type Rated,
   type ScoredBatch,
 } from '../engine'
 import type { Movie } from '../shared/types'
@@ -98,21 +99,6 @@ export async function changes(env: Env, j: Job) {
     cursor: rows.results.at(-1)?.id ?? '',
   }
 }
-type Example = { movie: string; score: number }
-function exemplarQuery(env: Env, p: string) {
-  return sql(
-    env,
-    `SELECT movie,score FROM contributions WHERE profile=? AND score>=7 ORDER BY score DESC,id LIMIT 12`,
-    p,
-  )
-}
-function decodeExamples(rows: Example[]): Rated[] {
-  return rows.map((r) => ({ movie: JSON.parse(r.movie) as Movie, score: r.score }))
-}
-export async function exemplars(env: Env, p: string) {
-  return decodeExamples((await exemplarQuery(env, p).all<Example>()).results)
-}
-
 // A favorite director may recur outside the twelve highest-rated films.
 // Send only two examples per director to the bounded credits lookup.
 export async function directorExamples(env: Env, p: string) {
@@ -123,6 +109,7 @@ export async function directorExamples(env: Env, p: string) {
          count(*) OVER (PARTITION BY d.value) n
        FROM contributions c,json_each(c.movie,'$.directorIds') d
        WHERE c.profile=? AND c.score>=7
+         AND NOT EXISTS(SELECT 1 FROM items i WHERE i.profile=c.profile AND i.id=c.id AND i.hidden=1)
      )
      SELECT c.movie FROM credits x JOIN contributions c ON c.profile=? AND c.id=x.id
      WHERE x.n>=2 AND x.rn<=2 ORDER BY x.n DESC,x.director,x.rn LIMIT 6`,
@@ -138,7 +125,7 @@ export async function directorExamples(env: Env, p: string) {
 function watchQuery(env: Env, p: string) {
   return sql(
     env,
-    `SELECT m.data FROM history_watches w JOIN movies m ON m.id=w.id
+    `SELECT m.data,w.watched_at FROM history_watches w JOIN movies m ON m.id=w.id
      WHERE w.profile=? AND w.id IS NOT NULL AND m.data IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM items i WHERE i.profile=w.profile AND i.id=w.id
                        AND (i.hidden=1 OR i.manual IS NOT NULL))
@@ -155,8 +142,10 @@ function watchQuery(env: Env, p: string) {
 
 // Completed watches outrank inferred dates from batch imports. Ratings on a
 // watched movie can veto it as a seed without double counting the watch.
-function recentQuery(env:Env,p:string){
-  return sql(env,`WITH observed AS (
+export function recentQuery(env: Env, p: string) {
+  return sql(
+    env,
+    `WITH observed AS (
     SELECT id,max(watched_at) at FROM (
       SELECT id,watched_at FROM history_watches WHERE profile=? AND id IS NOT NULL
       UNION ALL SELECT id,watched_at FROM items WHERE profile=? AND watched=1 AND watched_at IS NOT NULL
@@ -167,18 +156,44 @@ function recentQuery(env:Env,p:string){
     UNION ALL SELECT l.id,0 priority,unixepoch(l.date)*1000 at FROM library l
       WHERE l.profile=? AND l.kind='movie' AND l.score>=7 AND l.hidden=0 AND NOT EXISTS(SELECT 1 FROM observed w WHERE w.id=l.id)
   )
-  SELECT m.data FROM seeds s JOIN movies m ON m.id=s.id AND m.data IS NOT NULL
-    ORDER BY s.priority DESC,s.at DESC,s.id LIMIT 5`,p,p,p,p)
+  SELECT m.data, CASE WHEN s.priority=1 THEN s.at END watched_at FROM seeds s JOIN movies m ON m.id=s.id AND m.data IS NOT NULL
+    ORDER BY s.priority DESC,s.at DESC,s.id LIMIT 5`,
+    p,
+    p,
+    p,
+    p,
+  )
 }
-export async function seedMovies(env:Env,p:string) {
-  const [watched,ratings]=await env.DB.batch([recentQuery(env,p),exemplarQuery(env,p)])
-  const seeds=[...(watched.results as { data: string }[]).map(x=>JSON.parse(x.data) as Movie),...decodeExamples(ratings.results as Example[]).map(r=>r.movie)]
-  return [...new Map(seeds.map(m=>[m.id,m])).values()]
+type Observed = { data: string; watched_at: number | null }
+function observed(rows: Observed[], timed: boolean) {
+  return rows.map(({ data, watched_at }) => {
+    const movie = JSON.parse(data) as Movie
+    if (timed && watched_at != null) movie.watchedAt = watched_at
+    return movie
+  })
+}
+
+export async function seedMovies(env: Env, p: string) {
+  const [watched, ratings] = await env.DB.batch([recentQuery(env, p), exemplarQuery(env, p)])
+  const recent = observed(watched.results as Observed[], false)
+  const favourites = decodeExamples(ratings.results as Example[]).map((r) => r.movie)
+  // Keep the latest eligible watch as the first seed. Rotate across balanced
+  // favourites next, falling back to earlier watches for unscored profiles.
+  const lead = recent[0] ?? favourites[0]
+  if (!lead) return []
+  const others = favourites.filter((m) => m.tmdb !== lead.tmdb)
+  return [lead, ...(others.length ? others : recent.slice(1))]
 }
 
 // Project only the relevant sparse coordinates. Memory and serialized input
 // remain bounded even if an entire history has a unique cast on every film.
-export async function score(env: Env, p: string, ids: number[],taste?:Taste,watchSeeds=false): Promise<ScoredBatch> {
+export async function score(
+  env: Env,
+  p: string,
+  ids: number[],
+  taste?: Taste,
+  watchSeeds = false,
+): Promise<ScoredBatch> {
   const rows = (
     await sql(
       env,
@@ -186,16 +201,16 @@ export async function score(env: Env, p: string, ids: number[],taste?:Taste,watc
     LEFT JOIN movie_embeddings e ON e.id=m.id AND e.signature=m.data->>'semanticKey' AND e.model=?
     WHERE m.data IS NOT NULL AND ${excluded('m.id')} ORDER BY keys.key`,
       JSON.stringify(ids),
-      taste?modelKey:'',
+      taste ? modelKey : '',
       p,
-    ).all<{ data: string,vector:string|null }>()
+    ).all<{ data: string; vector: string | null }>()
   ).results
-  const movies=rows.map((x) => JSON.parse(x.data) as Movie)
+  const movies = rows.map((x) => JSON.parse(x.data) as Movie)
   const keys = [...new Set(movies.flatMap((m) => Object.keys(features(m))))]
   const vector = emptyAggregate()
   // Read all preference signals in one D1 transaction, after projecting
   // candidate features. Watch history adds no additional round trips.
-  const [counts, part, samples, watches,seeds] = await env.DB.batch([
+  const [counts, part, samples, watches, seeds] = await env.DB.batch([
     sql(env, 'SELECT score,count(*) n FROM contributions WHERE profile=? GROUP BY score', p),
     sql(
       env,
@@ -205,7 +220,7 @@ export async function score(env: Env, p: string, ids: number[],taste?:Taste,watc
     ),
     exemplarQuery(env, p),
     watchQuery(env, p),
-    ...(watchSeeds?[recentQuery(env,p)]:[]),
+    ...(watchSeeds ? [recentQuery(env, p)] : []),
   ])
   for (const { score, n } of counts.results as { score: number; n: number }[]) {
     vector.n += n
@@ -217,14 +232,24 @@ export async function score(env: Env, p: string, ids: number[],taste?:Taste,watc
     vector.B[feature] = b
     if (directors) vector.favoriteDirectors[feature] = directors
   }
-  const recent = (watches.results as { data: string }[]).map((r) => JSON.parse(r.data) as Movie)
-  const anchors=(seeds?.results as { data: string }[] | undefined)?.map(x=>JSON.parse(x.data) as Movie)
-  const result=scoreBatch(vector,movies,decodeExamples(samples.results as Example[]),undefined,recent,anchors)
-  if(taste){
-    const vectors=new Map(movies.map((m,i)=>[m.id,rows[i].vector]))
-    for(const item of result.items){
-      const v=vectors.get(item.movie.id)
-      if(v)item.semantic=semanticAffinity(taste,unpack(v))
+  const recent = observed(watches.results as Observed[], watchSeeds)
+  const anchors = seeds ? observed(seeds.results as Observed[], true) : undefined
+  const result = scoreBatch(
+    vector,
+    movies,
+    decodeExamples(samples.results as Example[]),
+    undefined,
+    recent,
+    anchors,
+  )
+  if (taste) {
+    const vectors = new Map(movies.map((m, i) => [m.id, rows[i].vector]))
+    for (const item of result.items) {
+      const v = vectors.get(item.movie.id)
+      if (v) {
+        item.semantic = semanticAffinity(taste, unpack(v))
+        if (item.semantic !== undefined && taste.total) item.coverage = taste.count / taste.total
+      }
     }
   }
   return result

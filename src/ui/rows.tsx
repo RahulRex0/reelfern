@@ -47,7 +47,7 @@ export function Rows() {
         )}
         {shown === 'because' && favorite && (
           <p>
-            Inspired by recent watches, starting with <strong>{favorite}</strong>.{' '}
+            Each pick connects to <strong>{favorite}</strong>.{' '}
             {preferences.exposeFavorite ? 'This title is shown on your TV.' : 'This title is hidden on your TV.'}
           </p>
         )}

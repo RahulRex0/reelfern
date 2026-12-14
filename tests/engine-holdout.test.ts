@@ -39,7 +39,10 @@ it('flags sparse evidence and removes unavailable, duplicate and training candid
     { ...fixtureMovie(2002), release: '2021-01-01', id: 'invalid' },
   ])
   expect(sparse).toMatchObject({ sparse: true, train: 49, heldOut: 13, eligible: 13 })
-  expect(sparse.personal.top).toHaveLength(13)
+  // All 13 remain eligible for evaluation. The ranker abstains on six
+  // that only resemble negative training examples.
+  expect(sparse.personal.top).toHaveLength(7)
+  expect(sparse.personal.intrusions).toBe(0)
   expect(sparse.popularity.top).toHaveLength(13)
   expect(evaluate([]).sparse).toBe(true)
   expect(() => evaluate([...history, history[0]])).toThrow(/deduplicated/)
