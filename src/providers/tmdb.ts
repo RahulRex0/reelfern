@@ -1,4 +1,4 @@
-import type { Movie } from '../shared/types'
+import { isRegionId, type RegionId, type Movie } from '../shared/types'
 import { day, sql, tt } from '../server/common'
 
 const API = 'https://api.themoviedb.org/3'
@@ -112,6 +112,9 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     cast: names(credits.cast, 6),
     language: /^[a-z]{2}$/.test(language) ? language : '',
     countries: countries.slice(0, 8),
+    origins: Array.isArray(data.origin_country)
+      ? data.origin_country.filter((c) => typeof c === 'string' && /^[A-Z]{2}$/.test(c)).slice(0, 8)
+      : [],
     runtime: numeric(data.runtime),
     popularity: numeric(data.popularity),
     votes: numeric(data.vote_count),
@@ -130,14 +133,17 @@ export async function find(env: Env, id: string): Promise<Movie | null> {
   return movie?.id === id ? movie : null
 }
 
-/** Up to six public query results. No profile identifiers, ratings or credentials are cached. */
-function queries(language: string, favorites: Movie[], now: number) {
+/** Up to nine public query results. No profile identifiers, ratings or credentials are cached. */
+function queries(regions: RegionId[], favorites: Movie[], now: number) {
   const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
   const list = [
     '/movie/popular',
     '/discover/movie?sort_by=vote_average.desc&vote_count.gte=150',
     `/discover/movie?sort_by=popularity.desc&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`,
-    `/discover/movie?with_original_language=${language}&sort_by=popularity.desc`,
+    ...regions.map((area) => {
+      const filter = area.startsWith('lang-') ? 'with_original_language' : 'with_origin_country'
+      return `/discover/movie?${filter}=${area.split('-')[1]}&sort_by=popularity.desc`
+    }),
   ]
   const favorite = favorites.find((m) => validId(m.tmdb))
   if (favorite) list.push(`/movie/${favorite.tmdb}/recommendations`)
@@ -156,10 +162,11 @@ function queries(language: string, favorites: Movie[], now: number) {
   return list
 }
 
-export async function pool(env: Env, language: string, favorites: Movie[]): Promise<number[]> {
-  if (!/^[a-z]{2}$/.test(language)) throw new Error('Expected an original language code.')
+export async function pool(env: Env, language: string | RegionId[], favorites: Movie[]): Promise<number[]> {
+  const regions: RegionId[] = typeof language === 'string' ? [`lang-${language}`] : language
+  if (regions.length > 4 || !regions.every(isRegionId)) throw new Error('Expected valid regional catalogs.')
   const now = Date.now()
-  const paths = queries(language, favorites, now)
+  const paths = queries(regions, favorites, now)
   const cached = await sql(
     env,
     'SELECT key,ids FROM pools WHERE key IN (SELECT value FROM json_each(?)) AND expires > ?',

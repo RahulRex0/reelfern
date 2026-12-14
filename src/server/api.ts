@@ -1,128 +1,208 @@
-import {defaults, type Status,type Preferences} from '../shared/types'
-import {sourceApi,sourceStatus} from '../providers/sources'
-import {check,day,digest,fixture,preferences,random,spend,sql,type Profile} from './common'
-import {dirty,edit,exportData,ingest,library} from './library'
-import {dispatch} from './jobs'
-import {picks} from './catalog'
+import { defaults, type Status, type Preferences } from '../shared/types'
+import { sourceApi, sourceStatus } from '../providers/sources'
+import { check, day, digest, fixture, preferences, random, spend, sql, type Profile } from './common'
+import { dirty, edit, exportData, ingest, library } from './library'
+import { dispatch } from './jobs'
+import { picks } from './catalog'
 
-const cookie=(sid='')=>`__Host-reelfern=${sid}; Max-Age=${sid?2592000:0}; Path=/; Secure; HttpOnly; SameSite=Lax`
-const manifest=(origin:string,token:string)=>origin+'/a/'+token+'/manifest.json'
-const stages:Record<string,string>={sync:'Checking rating sources',match:'Matching your movies',aggregate:'Updating taste profile',pool:'Finding candidates',details:'Checking movie details',score:'Scoring candidates',publish:'Saving your rows'}
-async function status(env:Env,p:Profile,csrf:string){
- const prefs:Preferences=JSON.parse(p.preferences)
- const data=await env.DB.batch<Record<string,unknown>>([
-  sql(env,`SELECT kind,count(*) n,sum(CASE WHEN c.score=l.score AND kind='movie' THEN 1 ELSE 0 END) AS scored
+const cookie = (sid = '') =>
+  `__Host-reelfern=${sid}; Max-Age=${sid ? 2592000 : 0}; Path=/; Secure; HttpOnly; SameSite=Lax`
+const manifest = (origin: string, token: string) => `${origin}/a/${token}/manifest.json`
+const stages: Record<string, string> = {
+  sync: 'Checking rating sources',
+  match: 'Matching your movies',
+  aggregate: 'Updating taste profile',
+  pool: 'Finding candidates',
+  details: 'Checking movie details',
+  score: 'Scoring candidates',
+  publish: 'Saving your rows',
+}
+async function status(env: Env, p: Profile, csrf: string) {
+  const prefs: Preferences = JSON.parse(p.preferences)
+  const data = await env.DB.batch<Record<string, unknown>>([
+    sql(
+      env,
+      `SELECT kind,count(*) n,sum(CASE WHEN c.score=l.score AND kind='movie' THEN 1 ELSE 0 END) AS scored
    FROM library l LEFT JOIN contributions c ON c.profile=l.profile AND c.id=l.id
-   WHERE l.profile=? AND l.score IS NOT NULL GROUP BY kind`,p.id),
-  sql(env,'SELECT phase,steps FROM jobs WHERE profile=? AND revision=?',p.id,p.revision)
- ])
- const counts={movies:0,scored:0,unresolved:0,series:0,episode:0,other:0}
- for(const r of data[0].results){
-  if(r.kind==='movie'){
-   counts.movies=Number(r.n);counts.scored=Number(r.scored);counts.unresolved=counts.movies-counts.scored
-  }else counts[r.kind as 'series'|'episode'|'other']=Number(r.n)
- }
- const job=data[1].results[0]
- const preview:Status['preview']={}
- if(p.active)await Promise.all(prefs.rows.map(async row=>{preview[row]=await picks(env,p,row,0,8)}))
- return Response.json({csrf,fixture:fixture(env),tmdb:fixture(env)||!!env.TMDB_READ_TOKEN,preferences:prefs,
-  lastUpdate:p.last_update,nextDue:p.next_due,progress:job?stages[String(job.phase)]+' · step '+(Number(job.steps)+1):'',
-  error:p.error,retryAt:p.retry_at,counts,preview,mode:p.mode,favorite:p.favorite??undefined,hasLink:!!p.token,
-  linkFingerprint:p.token?.slice(0,16)??null,...await sourceStatus(env,p.id)} satisfies Status)
-}
-async function readBody(req:Request,url:URL){
- check(req.headers.get('Origin')===url.origin,'Use the setup website to make changes.',403)
- check(req.headers.get('content-type')?.split(';')[0]==='application/json','Expected JSON.',415)
- check(req.body&&Number(req.headers.get('content-length'))<=16384,'Request too large.',413)
- const reader=req.body.getReader()
- const decoder=new TextDecoder()
- let size=0,data=''
- while(true){
-  const {value,done}=await reader.read()
-  if(done)break
-  size+=value.byteLength
-  check(size<=16384,'Request too large.',413)
-  data+=decoder.decode(value,{stream:true})
- }
- let b:unknown
- try{b=JSON.parse(data+decoder.decode())}catch{b=null}
- check(typeof b==='object'&&b&&!Array.isArray(b),'Invalid JSON.')
- return b as Record<string,unknown>
-}
-export async function api(req:Request,env:Env,url:URL){
- const path=url.pathname
- const post=req.method==='POST'
- check(post||req.method==='GET','Method not allowed.',405)
- const b=post?await readBody(req,url):{}
- const now=Date.now()
- if(post&&(path==='/api/create'||path==='/api/recover')){
-  const ip=await digest(req.headers.get('CF-Connecting-IP')??'local')
-  check(await spend(env,'auth:'+ip,12,600000),'Please wait before signing in again.',429)
-  const sid=random()
-  const token=random()
-  const key=random()
-  let id:string
-  const fresh=path==='/api/create'
-  if(fresh){
-   check(await spend(env,'signups',60,day),'Daily profile capacity reached. Try again after midnight UTC.',429)
-   id=crypto.randomUUID()
-   await sql(env,'INSERT INTO profiles(id,recovery,token,preferences,fixture,next_due) VALUES(?,?,?,?,?,?)',
-    id,await digest(key),await digest(token),JSON.stringify(defaults),Number(fixture(env)),now).run()
-  }else{
-   check(typeof b.key==='string'&&/^[A-Za-z0-9_-]{43}$/.test(b.key),'Invalid recovery key.',401)
-   const recovered=await sql(env,'SELECT id FROM profiles WHERE recovery=? AND fixture=?',await digest(b.key),Number(fixture(env))).first<string>('id')
-   check(recovered,'Invalid recovery key.',401);id=recovered
+   WHERE l.profile=? AND l.score IS NOT NULL GROUP BY kind`,
+      p.id,
+    ),
+    sql(env, 'SELECT phase,steps FROM jobs WHERE profile=? AND revision=?', p.id, p.revision),
+  ])
+  const counts = { movies: 0, scored: 0, unresolved: 0, series: 0, episode: 0, other: 0 }
+  for (const r of data[0].results) {
+    if (r.kind === 'movie') {
+      counts.movies = Number(r.n)
+      counts.scored = Number(r.scored)
+      counts.unresolved = counts.movies - counts.scored
+    } else counts[r.kind as 'series' | 'episode' | 'other'] = Number(r.n)
   }
-  await sql(env,'INSERT INTO sessions VALUES(?,?,?)',await digest(sid),id,now+30*day).run()
-  if(fresh)await dispatch(env,id)
-  return Response.json(fresh?{key,manifest:manifest(url.origin,token)}:{ok:true},{headers:{'Set-Cookie':cookie(sid)}})
- }
- const sid=req.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-reelfern=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1]
- check(sid,'Sign in to continue.',401)
- const hash=await digest(sid)
- const p=await sql(env,`SELECT p.* FROM sessions s JOIN profiles p ON p.id=s.profile WHERE s.digest=? AND s.expires>? AND p.fixture=?`,
-  hash,now,Number(fixture(env))).first<Profile>()
- check(p,'Session expired.',401)
- const csrf=await digest('csrf:'+sid)
- if(!post){
-  if(path==='/api/status')return status(env,p,csrf)
-  if(path==='/api/library')return Response.json(await library(env,p.id,url))
-  if(path==='/api/export')return exportData(env,p.id)
-  check(path==='/api/trakt/callback','Unknown action.',404)
- }else check(req.headers.get('X-CSRF')===csrf,'Refresh settings and try again.',403)
- if(path==='/api/logout'||path==='/api/delete'){
-  if(path==='/api/delete'){
-   check(b.confirm===true,'Confirm deletion first.')
-   await sql(env,'DELETE FROM profiles WHERE id=?',p.id).run()
-  }else await sql(env,'DELETE FROM sessions WHERE digest=?',hash).run()
-  return Response.json({ok:true},{headers:{'Set-Cookie':cookie()}})
- }
- if(path==='/api/revoke'||path==='/api/rotate'){
-  const token=path.endsWith('rotate')?random():null
-  await sql(env,'UPDATE profiles SET token=? WHERE id=?',token?await digest(token):null,p.id).run()
-  return Response.json(token?{manifest:manifest(url.origin,token)}:{ok:true})
- }
- const importing=path==='/api/import'
- check(await spend(env,(importing?'import:':'edit:')+p.id,importing?120:30,60000),'Too many updates. Try again in a minute.',429)
- if(importing){
-  check(await spend(env,'imports',320,day),'Import capacity reached. Retry after midnight UTC.',429)
-  const {result,dispatch:ready}=await ingest(env,p.id,b)
-  if(ready)await dispatch(env,p.id)
-  return Response.json(result)
- }
- if(path==='/api/edit')await edit(env,p.id,b)
- else if(path==='/api/preferences')await env.DB.batch([
-  sql(env,'UPDATE profiles SET preferences=? WHERE id=?',JSON.stringify(preferences(b)),p.id),dirty(env,p.id)])
- else if(path==='/api/refresh'){
-  const changed=await sql(env,`UPDATE profiles SET manual_after=?,next_due=0 WHERE id=? AND manual_after<=?
+  const job = data[1].results[0]
+  const preview: Status['preview'] = {}
+  if (p.active)
+    await Promise.all(
+      prefs.rows.map(async (row) => {
+        preview[row] = await picks(env, p, row, 0, 8)
+      }),
+    )
+  return Response.json({
+    csrf,
+    fixture: fixture(env),
+    tmdb: fixture(env) || !!env.TMDB_READ_TOKEN,
+    preferences: prefs,
+    lastUpdate: p.last_update,
+    nextDue: p.next_due,
+    progress: job ? `${stages[String(job.phase)]} · step ${Number(job.steps) + 1}` : '',
+    error: p.error,
+    retryAt: p.retry_at,
+    counts,
+    preview,
+    mode: p.mode,
+    favorite: p.favorite ?? undefined,
+    hasLink: !!p.token,
+    linkFingerprint: p.token?.slice(0, 16) ?? null,
+    ...(await sourceStatus(env, p.id)),
+  } satisfies Status)
+}
+async function readBody(req: Request, url: URL) {
+  check(req.headers.get('Origin') === url.origin, 'Use the setup website to make changes.', 403)
+  check(req.headers.get('content-type')?.split(';')[0] === 'application/json', 'Expected JSON.', 415)
+  check(req.body && Number(req.headers.get('content-length')) <= 16384, 'Request too large.', 413)
+  const reader = req.body.getReader()
+  const decoder = new TextDecoder()
+  let size = 0,
+    data = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    check(size <= 16384, 'Request too large.', 413)
+    data += decoder.decode(value, { stream: true })
+  }
+  let b: unknown
+  try {
+    b = JSON.parse(data + decoder.decode())
+  } catch {
+    b = null
+  }
+  check(typeof b === 'object' && b && !Array.isArray(b), 'Invalid JSON.')
+  return b as Record<string, unknown>
+}
+export async function api(req: Request, env: Env, url: URL) {
+  const path = url.pathname
+  const post = req.method === 'POST'
+  check(post || req.method === 'GET', 'Method not allowed.', 405)
+  const b = post ? await readBody(req, url) : {}
+  const now = Date.now()
+  if (post && (path === '/api/create' || path === '/api/recover')) {
+    const ip = await digest(req.headers.get('CF-Connecting-IP') ?? 'local')
+    check(await spend(env, `auth:${ip}`, 12, 600000), 'Please wait before signing in again.', 429)
+    const sid = random()
+    const token = random()
+    const key = random()
+    let id: string
+    const fresh = path === '/api/create'
+    if (fresh) {
+      check(
+        await spend(env, 'signups', 60, day),
+        'Daily profile capacity reached. Try again after midnight UTC.',
+        429,
+      )
+      id = crypto.randomUUID()
+      await sql(
+        env,
+        'INSERT INTO profiles(id,recovery,token,preferences,fixture,next_due) VALUES(?,?,?,?,?,?)',
+        id,
+        await digest(key),
+        await digest(token),
+        JSON.stringify(defaults),
+        Number(fixture(env)),
+        now,
+      ).run()
+    } else {
+      check(typeof b.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(b.key), 'Invalid recovery key.', 401)
+      const recovered = await sql(
+        env,
+        'SELECT id FROM profiles WHERE recovery=? AND fixture=?',
+        await digest(b.key),
+        Number(fixture(env)),
+      ).first<string>('id')
+      check(recovered, 'Invalid recovery key.', 401)
+      id = recovered
+    }
+    await sql(env, 'INSERT INTO sessions VALUES(?,?,?)', await digest(sid), id, now + 30 * day).run()
+    if (fresh) await dispatch(env, id)
+    return Response.json(fresh ? { key, manifest: manifest(url.origin, token) } : { ok: true }, {
+      headers: { 'Set-Cookie': cookie(sid) },
+    })
+  }
+  const sid = req.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-reelfern=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1]
+  check(sid, 'Sign in to continue.', 401)
+  const hash = await digest(sid)
+  const p = await sql(
+    env,
+    `SELECT p.* FROM sessions s JOIN profiles p ON p.id=s.profile WHERE s.digest=? AND s.expires>? AND p.fixture=?`,
+    hash,
+    now,
+    Number(fixture(env)),
+  ).first<Profile>()
+  check(p, 'Session expired.', 401)
+  const csrf = await digest(`csrf:${sid}`)
+  if (!post) {
+    if (path === '/api/status') return status(env, p, csrf)
+    if (path === '/api/library') return Response.json(await library(env, p.id, url))
+    if (path === '/api/export') return exportData(env, p.id)
+    check(path === '/api/trakt/callback', 'Unknown action.', 404)
+  } else check(req.headers.get('X-CSRF') === csrf, 'Refresh settings and try again.', 403)
+  if (path === '/api/logout' || path === '/api/delete') {
+    if (path === '/api/delete') {
+      check(b.confirm === true, 'Confirm deletion first.')
+      await sql(env, 'DELETE FROM profiles WHERE id=?', p.id).run()
+    } else await sql(env, 'DELETE FROM sessions WHERE digest=?', hash).run()
+    return Response.json({ ok: true }, { headers: { 'Set-Cookie': cookie() } })
+  }
+  if (path === '/api/revoke' || path === '/api/rotate') {
+    const token = path.endsWith('rotate') ? random() : null
+    await sql(env, 'UPDATE profiles SET token=? WHERE id=?', token ? await digest(token) : null, p.id).run()
+    return Response.json(token ? { manifest: manifest(url.origin, token) } : { ok: true })
+  }
+  const importing = path === '/api/import'
+  check(
+    await spend(env, (importing ? 'import:' : 'edit:') + p.id, importing ? 120 : 30, 60000),
+    'Too many updates. Try again in a minute.',
+    429,
+  )
+  if (importing) {
+    check(await spend(env, 'imports', 320, day), 'Import capacity reached. Retry after midnight UTC.', 429)
+    const { result, dispatch: ready } = await ingest(env, p.id, b)
+    if (ready) await dispatch(env, p.id)
+    return Response.json(result)
+  }
+  if (path === '/api/edit') await edit(env, p.id, b)
+  else if (path === '/api/preferences')
+    await env.DB.batch([
+      sql(env, 'UPDATE profiles SET preferences=? WHERE id=?', JSON.stringify(preferences(b)), p.id),
+      dirty(env, p.id),
+    ])
+  else if (path === '/api/refresh') {
+    const changed = await sql(
+      env,
+      `UPDATE profiles SET manual_after=?,next_due=0 WHERE id=? AND manual_after<=?
    AND (retry_at IS NULL OR retry_at<=?) AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?) RETURNING id`,
-   now+300000,p.id,now,now,p.id,now).first()
-  check(changed,'Refresh already running or paused. Wait at least five minutes between requests.',429)
- }else{
-  const result=await sourceApi(path,req,env,p.id,b)
-  if(['/api/trakt/callback','/api/trakt/disconnect','/api/removals'].includes(path))await dispatch(env,p.id,path==='/api/trakt/callback')
-  return result
- }
- await dispatch(env,p.id,path==='/api/refresh')
- return Response.json({ok:true})
+      now + 300000,
+      p.id,
+      now,
+      now,
+      p.id,
+      now,
+    ).first()
+    check(changed, 'Refresh already running or paused. Wait at least five minutes between requests.', 429)
+  } else {
+    const result = await sourceApi(path, req, env, p.id, b)
+    if (['/api/trakt/callback', '/api/trakt/disconnect', '/api/removals'].includes(path))
+      await dispatch(env, p.id, path === '/api/trakt/callback')
+    return result
+  }
+  await dispatch(env, p.id, path === '/api/refresh')
+  return Response.json({ ok: true })
 }

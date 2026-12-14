@@ -9,7 +9,7 @@
   },
   "scripts": {
     "setup": "npm ci && npm run migrate:local && npm run types && playwright install chromium",
-    "dev": "vite build && wrangler dev --test-scheduled --port 8787",
+    "dev": "vite build && wrangler dev --test-scheduled --port 8787 --log-level warn",
     "types": "wrangler types --include-runtime false",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint src tests scripts e2e",
@@ -21,8 +21,10 @@
     "deploy:dry": "npm run build && wrangler deploy --dry-run",
     "deploy": "npm run build && tsx scripts/deploy.ts",
     "smoke": "tsx scripts/smoke.ts",
-    "dev:fixture": "vite build && wrangler d1 migrations apply reelfern --local --persist-to .wrangler/fixture && wrangler dev --test-scheduled --port 8790 --persist-to .wrangler/fixture --var FIXTURES:local",
-    "init:remote": "tsx scripts/deploy.ts --init"
+    "dev:fixture": "vite build && wrangler d1 migrations apply reelfern --local --persist-to .wrangler/fixture && wrangler dev --test-scheduled --port 8790 --persist-to .wrangler/fixture --var FIXTURES:local --log-level warn",
+    "init:remote": "tsx scripts/deploy.ts --init",
+    "test:iphone": "playwright test --config e2e/iphone.config.ts",
+    "token:mac": "tsx scripts/token-mac.ts"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "5.3.2",

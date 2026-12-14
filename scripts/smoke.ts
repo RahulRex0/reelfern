@@ -56,11 +56,11 @@ async function main() {
   async function publicGet(url: string | URL) {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await fetch(url, {redirect:'error', signal:AbortSignal.timeout(20_000)})
+        return await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) })
       } catch {
         const target = new URL(url).origin === origin ? 'Worker' : 'poster'
-        if(attempt>=3)throw new SmokeFailure('Three failed GETs to the '+target+' host.')
-        console.log('Retrying '+target+' connection.')
+        if (attempt >= 3) throw new SmokeFailure(`Three failed GETs to the ${target} host.`)
+        console.log(`Retrying ${target} connection.`)
         await sleep(attempt * 700)
       }
     }
@@ -235,14 +235,20 @@ async function main() {
       'The installed link did not survive a new published version.',
     )
     console.log('Manual refresh passed on the original TV link.')
-    const editedId=saved.metas[0].id
-    await api('edit',{id:editedId,score:8})
-    const filtered=await tv<{metas:Meta[]}>(new URL('catalog/movie/for-you.json',link))
-    check(filtered.metas.every(m=>m.id!==editedId),'A new rating did not take effect immediately.')
-    const edited = await waitForRefresh(updated.lastUpdate,ratings.length+1)
-    check(edited.linkFingerprint===fresh.linkFingerprint,'Manual edit changed the TV link.')
-    const changed=(await (await api('library')).json()) as {items:LibraryItem[]}
-    check(changed.items.some(m=>m.id===editedId&&m.score===8&&m.source==='manual'),'Manual rating did not persist.')
+    const editedId = saved.metas[0].id
+    await api('edit', { id: editedId, score: 8 })
+    const filtered = await tv<{ metas: Meta[] }>(new URL('catalog/movie/for-you.json', link))
+    check(
+      filtered.metas.every((m) => m.id !== editedId),
+      'A new rating did not take effect immediately.',
+    )
+    const edited = await waitForRefresh(updated.lastUpdate, ratings.length + 1)
+    check(edited.linkFingerprint === fresh.linkFingerprint, 'Manual edit changed the TV link.')
+    const changed = (await (await api('library')).json()) as { items: LibraryItem[] }
+    check(
+      changed.items.some((m) => m.id === editedId && m.score === 8 && m.source === 'manual'),
+      'Manual rating did not persist.',
+    )
     console.log('Manual rating, immediate exclusion and recomputation passed.')
   } finally {
     if (cookie) {

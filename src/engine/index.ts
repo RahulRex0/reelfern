@@ -1,4 +1,4 @@
-import type { Movie, PickMovie, Preferences, RowId } from '../shared/types'
+import { getRegions, type Movie, type PickMovie, type Preferences, type RowId } from '../shared/types'
 import { affinity, baseline, dot, features, type Aggregate, type Vector } from './scoring'
 
 export {
@@ -216,9 +216,16 @@ export function selectRows(batch: ScoredBatch, settings: Preferences, now = Date
     'hidden-gems': matches.filter((x) => x.movie.votes < median),
     'new-releases': matches.filter((x) => x.movie.release >= lastYear),
     directors: matches.filter((x) => x.director),
-    language: matches.filter((x) => x.movie.language === settings.language),
+    language: [],
     explore: matches.filter((x) => x.linked && x.novelty > 0.15),
   }
+  const regionalPool = mode === 'personalized' ? matches : pool
+  getRegions(settings).forEach((area, i) => {
+    const code = area.split('-')[1]
+    groups[i === 0 ? 'language' : area] = regionalPool.filter(({ movie }) =>
+      area.startsWith('lang-') ? movie.language === code : (movie.origins ?? movie.countries).includes(code),
+    )
+  })
   const rows = {} as RankResult['rows']
   const exploration = Math.min(1, Math.max(0, settings.exploration / 100))
   for (const row of Object.keys(groups) as RowId[]) rows[row] = diversify(groups[row], row, exploration, mode)

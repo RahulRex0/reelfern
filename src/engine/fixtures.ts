@@ -14,7 +14,10 @@ export function fixtureMovie(n: number): Movie {
   const ordinal = n > 2000 ? n - 2001 : Math.max(0, n - 1)
   const [title, director, genre, keyword, actor] = themes[ordinal % themes.length]
   const languages = ['ml', 'en', 'ml', 'ta', 'fr'] as const
-  const language = languages[ordinal % languages.length]
+  const language =
+    n > 2000 && ordinal % 5 === 1
+      ? ['en', 'hi', 'te', 'ko', 'ja'][Math.floor(ordinal / 5) % 5]
+      : languages[ordinal % languages.length]
   const year = n > 2000 && ordinal % 3 !== 2 ? 2026 : 1990 + ((ordinal * 7) % 32)
   const month = String(1 + (ordinal % 6)).padStart(2, '0')
   return {
@@ -29,6 +32,17 @@ export function fixtureMovie(n: number): Movie {
     directorIds: [800 + themes.findIndex((theme) => theme[1] === director)],
     cast: [actor],
     language,
+    origins: [
+      language === 'ko'
+        ? 'KR'
+        : language === 'ja'
+          ? 'JP'
+          : language === 'fr'
+            ? 'FR'
+            : language === 'en'
+              ? 'CA'
+              : 'IN',
+    ],
     countries: [language === 'fr' ? 'FR' : language === 'en' ? 'CA' : 'IN'],
     runtime: 80 + ((ordinal * 13) % 90),
     popularity: 1 + ((ordinal * 37) % 150),

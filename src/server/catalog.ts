@@ -1,46 +1,87 @@
-import {ROWS,type Preferences,type RowId,type PickMovie} from '../shared/types'
-import {check,digest,excluded,sql,type Profile} from './common'
+import { rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
+import { check, digest, excluded, sql, type Profile } from './common'
 
-const pageSize=12
-const id='io.github.rahulrex0.reelfern'
-function label(row:RowId,p:Profile,prefs:Preferences){
- if(row==='for-you'&&p.mode!=='personalized')return p.mode==='exploration'?'Exploratory Picks':'Discover Movies'
- if(row==='because'&&prefs.exposeFavorite&&p.favorite)return 'Because You Rated '+p.favorite
- if(row==='language')return (new Intl.DisplayNames(['en'],{type:'language'}).of(prefs.language)??prefs.language)+' Movies for You'
- return ROWS[row]
+const pageSize = 12
+const id = 'io.github.rahulrex0.reelfern'
+function label(row: RowId, p: Profile, prefs: Preferences) {
+  if (row === 'for-you' && p.mode !== 'personalized')
+    return p.mode === 'exploration' ? 'Exploratory Picks' : 'Discover Movies'
+  if (row === 'because' && prefs.exposeFavorite && p.favorite) return `Because You Rated ${p.favorite}`
+  return rowLabel(row, prefs)
 }
 // Each shelf is a bounded snapshot of up to 24 picks. Look up exclusions by
 // primary key at read time, even before a replacement snapshot is ready.
-export async function picks(env:Env,p:Profile,row:RowId,skip=0,limit=pageSize){
- if(!p.active||skip>=24)return []
- const result=await sql(env,`SELECT j.value pick FROM shelves s,json_each(s.picks) j
+export async function picks(env: Env, p: Profile, row: RowId, skip = 0, limit = pageSize) {
+  if (!p.active || skip >= 24) return []
+  const result = await sql(
+    env,
+    `SELECT j.value pick FROM shelves s,json_each(s.picks) j
   WHERE s.profile=? AND s.version=? AND s.row=? AND ${excluded("json_extract(j.value,'$.id')")}
-  ORDER BY j.key LIMIT ? OFFSET ?`,p.id,p.active,row,p.id,limit,skip).all<{pick:string}>()
- return result.results.map(x=>JSON.parse(x.pick) as PickMovie)
+  ORDER BY j.key LIMIT ? OFFSET ?`,
+    p.id,
+    p.active,
+    shelfKey(row, JSON.parse(p.preferences)),
+    p.id,
+    limit,
+    skip,
+  ).all<{ pick: string }>()
+  return result.results.map((x) => JSON.parse(x.pick) as SavedPick)
 }
-export async function tv(request:Request,env:Env,url:URL){
- if(request.method==='OPTIONS')return new Response(null,{status:204})
- check(request.method==='GET', 'Read only.',405)
- const match=/^\/a\/([A-Za-z0-9_-]{43})\/(.+)$/.exec(url.pathname)
- check(match,'Unknown link.',404)
- if(match[2]==='configure')return new Response(null,{status:303,headers:{Location:'/configure'}})
- const profile=await sql(env,'SELECT id,preferences,active,mode,favorite FROM profiles WHERE token=?',await digest(match[1])).first<Profile>()
- check(profile,'Unknown link.',404)
- const prefs:Preferences=JSON.parse(profile.preferences)
- if(match[2]==='manifest.json'){
-  return Response.json({id,version:'1.0.0',name:'ReelFern',description:'Your personal movie shelves. Configure at '+url.origin+'/configure',
-   logo:url.origin+'/icon.svg',types:['movie'],resources:['catalog'],idPrefixes:['tt'],
-   behaviorHints:{configurable:true,configurationRequired:false},
-   catalogs:prefs.rows.map(row=>({type:'movie',id:row,name:label(row,profile,prefs),extra:[{name:'skip',isRequired:false}]}))})
- }
- const path=/^catalog\/movie\/([^/]+?)(?:\/([^/]+))?\.json$/.exec(match[2])
- check(path,'Unknown resource.',404)
- let row:RowId,extra:string
- try {row=decodeURIComponent(path[1]) as RowId;extra=decodeURIComponent(path[2]??'skip=0')}catch{return Response.json({error:'Invalid encoding.'},{status:400})}
- check(prefs.rows.includes(row),'Unknown shelf.',404)
- check(/^skip=\d{1,10}$/.test(extra),'Invalid offset.')
- const page=await picks(env,profile,row,Number(extra.slice(5)))
- return Response.json({metas:page.map(m=>({id:m.id,type:'movie',name:m.name,
-   poster:new URL(m.poster,url.origin).href,posterShape:'poster',releaseInfo:m.release.slice(0,4),
-   released:m.release+'T00:00:00.000Z',genres:m.genres}))})
+export async function tv(request: Request, env: Env, url: URL) {
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
+  check(request.method === 'GET', 'Read only.', 405)
+  const match = /^\/a\/([A-Za-z0-9_-]{43})\/(.+)$/.exec(url.pathname)
+  check(match, 'Unknown link.', 404)
+  if (match[2] === 'configure')
+    return new Response(null, { status: 303, headers: { Location: '/configure' } })
+  const profile = await sql(
+    env,
+    'SELECT id,preferences,active,mode,favorite FROM profiles WHERE token=?',
+    await digest(match[1]),
+  ).first<Profile>()
+  check(profile, 'Unknown link.', 404)
+  const prefs: Preferences = JSON.parse(profile.preferences)
+  if (match[2] === 'manifest.json') {
+    return Response.json({
+      id,
+      version: '1.0.0',
+      name: 'ReelFern',
+      description: `Your personal movie shelves. Configure at ${url.origin}/configure`,
+      logo: `${url.origin}/icon.svg`,
+      types: ['movie'],
+      resources: ['catalog'],
+      idPrefixes: ['tt'],
+      behaviorHints: { configurable: true, configurationRequired: false },
+      catalogs: prefs.rows.map((row) => ({
+        type: 'movie',
+        id: row,
+        name: label(row, profile, prefs),
+        extra: [{ name: 'skip', isRequired: false }],
+      })),
+    })
+  }
+  const path = /^catalog\/movie\/([^/]+?)(?:\/([^/]+))?\.json$/.exec(match[2])
+  check(path, 'Unknown resource.', 404)
+  let row: RowId, extra: string
+  try {
+    row = decodeURIComponent(path[1]) as RowId
+    extra = decodeURIComponent(path[2] ?? 'skip=0')
+  } catch {
+    return Response.json({ error: 'Invalid encoding.' }, { status: 400 })
+  }
+  check(prefs.rows.includes(row), 'Unknown shelf.', 404)
+  check(/^skip=\d{1,10}$/.test(extra), 'Invalid offset.')
+  const page = await picks(env, profile, row, Number(extra.slice(5)))
+  return Response.json({
+    metas: page.map((m) => ({
+      id: m.id,
+      type: 'movie',
+      name: m.name,
+      poster: new URL(m.poster, url.origin).href,
+      posterShape: 'poster',
+      releaseInfo: m.release.slice(0, 4),
+      released: `${m.release}T00:00:00.000Z`,
+      genres: m.genres,
+    })),
+  })
 }

@@ -1,161 +1,389 @@
-import {FEATURE_VERSION,selectRows,type ScoredBatch} from '../engine'
-import {fixtureMovie} from '../engine/fixtures'
-import {SourceDelay,syncPage} from '../providers/sources'
-import {details,find,pool,ProviderDelay} from '../providers/tmdb'
-import type {Movie,Preferences} from '../shared/types'
-import {changes,exemplars,resetAggregate,score} from './aggregate'
-import {day,fixture,sql,spend,mutationBudget,type Job,type Profile} from './common'
+import { FEATURE_VERSION, selectRows, type ScoredBatch } from '../engine'
+import { fixtureMovie } from '../engine/fixtures'
+import { SourceDelay, syncPage } from '../providers/sources'
+import { details, find, pool, ProviderDelay } from '../providers/tmdb'
+import { regionOf, shelfKey, type RowId, type Movie, type Preferences, type SavedPick } from '../shared/types'
+import { changes, exemplars, resetAggregate, score } from './aggregate'
+import { day, fixture, sql, spend, mutationBudget, type Job, type Profile } from './common'
 
-const leaseMs=8*60000
-const budgetMessage='Free daily work budget reserved. Saved rows remain available. Refresh resumes after UTC midnight.'
-export type Payload={job:string;owner:string}
-type Stage={phase:string;cursor?:string;ids?:number[];writes?:D1PreparedStatement[]}
-function store(env:Env,m:Movie|null,id:string,tmdb:number|null){
- return sql(env,`INSERT INTO movies VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+const leaseMs = 8 * 60000
+const budgetMessage =
+  'Free daily work budget reserved. Saved rows remain available. Refresh resumes after UTC midnight.'
+export type Payload = { job: string; owner: string }
+type Stage = {
+  phase: string
+  writeCost?: number
+  cursor?: string
+  ids?: number[]
+  writes?: D1PreparedStatement[]
+}
+function store(env: Env, m: Movie | null, id: string, tmdb: number | null) {
+  return sql(
+    env,
+    `INSERT INTO movies VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
  tmdb=coalesce(excluded.tmdb,movies.tmdb),data=coalesce(excluded.data,movies.data),expires=excluded.expires
- ON CONFLICT(tmdb) DO UPDATE SET expires=excluded.expires`,id,tmdb,m?JSON.stringify(m):null,Date.now()+(m?7:1)*day)
+ ON CONFLICT(tmdb) DO UPDATE SET expires=excluded.expires`,
+    id,
+    tmdb,
+    m ? JSON.stringify(m) : null,
+    Date.now() + (m ? 7 : 1) * day,
+  )
 }
-export async function dispatch(env:Env,profile:string,sync=false){
- const now=Date.now()
- const job=crypto.randomUUID()
- const owner=crypto.randomUUID()
- const res=await env.DB.batch([
-  sql(env,`DELETE FROM jobs WHERE profile=? AND revision<>(SELECT revision FROM profiles WHERE id=?)`,profile,profile),
-  sql(env,`INSERT OR IGNORE INTO jobs(id,profile,revision,phase)
-   SELECT ?,id,revision,? FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,job,sync?'sync':'match',profile,now,Number(fixture(env))),
-  sql(env,`UPDATE jobs SET lease=?,owner=? WHERE profile=? AND lease<=? AND
-   EXISTS(SELECT 1 FROM profiles p WHERE p.id=? AND p.next_due<=? AND p.fixture=?) RETURNING id`,now+leaseMs,owner,profile,now,profile,now,Number(fixture(env))),
- ])
- const id=(res[2].results[0] as {id:string}|undefined)?.id
- if(!id)return false
- // Moving leased jobs off the head of the due index avoids starving other profiles.
- await sql(env,'UPDATE profiles SET next_due=?,retry_at=NULL,error=NULL WHERE id=? AND next_due<=?',now+leaseMs,profile,now).run()
- try{
-  await env.REFRESH_WORKFLOW.create({id:owner,params:{job:id,owner}})
- }catch {
-  await sql(env,"UPDATE profiles SET error='Dispatcher busy. Retrying on the next hourly check.',retry_at=next_due WHERE id=?",profile).run()
- }
- return true
+export async function dispatch(env: Env, profile: string, sync = false) {
+  const now = Date.now()
+  const job = crypto.randomUUID()
+  const owner = crypto.randomUUID()
+  const res = await env.DB.batch([
+    sql(
+      env,
+      `DELETE FROM jobs WHERE profile=? AND revision<>(SELECT revision FROM profiles WHERE id=?)`,
+      profile,
+      profile,
+    ),
+    sql(
+      env,
+      `INSERT OR IGNORE INTO jobs(id,profile,revision,phase)
+   SELECT ?,id,revision,? FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,
+      job,
+      sync ? 'sync' : 'match',
+      profile,
+      now,
+      Number(fixture(env)),
+    ),
+    sql(
+      env,
+      `UPDATE jobs SET lease=?,owner=? WHERE profile=? AND lease<=? AND
+   EXISTS(SELECT 1 FROM profiles p WHERE p.id=? AND p.next_due<=? AND p.fixture=?) RETURNING id`,
+      now + leaseMs,
+      owner,
+      profile,
+      now,
+      profile,
+      now,
+      Number(fixture(env)),
+    ),
+  ])
+  const id = (res[2].results[0] as { id: string } | undefined)?.id
+  if (!id) return false
+  // Moving leased jobs off the head of the due index avoids starving other profiles.
+  await sql(
+    env,
+    'UPDATE profiles SET next_due=?,retry_at=NULL,error=NULL WHERE id=? AND next_due<=?',
+    now + leaseMs,
+    profile,
+    now,
+  ).run()
+  try {
+    await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: id, owner } })
+  } catch {
+    await sql(
+      env,
+      "UPDATE profiles SET error='Dispatcher busy. Retrying on the next hourly check.',retry_at=next_due WHERE id=?",
+      profile,
+    ).run()
+  }
+  return true
 }
-export async function scheduled(env:Env){
- const now=Date.now()
- const due=await sql(env,`SELECT id FROM profiles WHERE next_due<=? AND fixture=? ORDER BY next_due,id LIMIT 5`,now,Number(fixture(env))).all<{id:string}>()
- for(const {id} of due.results)await dispatch(env,id,true)
- await env.DB.batch([
-  sql(env,'DELETE FROM counters WHERE rowid IN (SELECT rowid FROM counters WHERE expires<? LIMIT 100)',now),
-  sql(env,'DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks WHERE created<? LIMIT 100)',now-day*2),
-  sql(env,'DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions WHERE expires<? LIMIT 100)',now),
-  sql(env,'DELETE FROM pools WHERE rowid IN (SELECT rowid FROM pools WHERE expires<? LIMIT 50)',now-day)
- ])
+export async function scheduled(env: Env) {
+  const now = Date.now()
+  const due = await sql(
+    env,
+    `SELECT p.id FROM profiles p WHERE p.next_due<=? AND p.fixture=? AND NOT EXISTS
+ (SELECT 1 FROM jobs j WHERE j.profile=p.id AND j.revision=p.revision AND j.lease>?)
+ ORDER BY p.next_due,p.id LIMIT 5`,
+    now,
+    Number(fixture(env)),
+    now,
+  ).all<{ id: string }>()
+  for (const { id } of due.results) await dispatch(env, id, true)
+  await env.DB.batch([
+    sql(
+      env,
+      'DELETE FROM counters WHERE rowid IN (SELECT rowid FROM counters WHERE expires<? LIMIT 100)',
+      now,
+    ),
+    sql(
+      env,
+      'DELETE FROM chunks WHERE rowid IN (SELECT rowid FROM chunks WHERE created<? LIMIT 100)',
+      now - day * 2,
+    ),
+    sql(
+      env,
+      'DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions WHERE expires<? LIMIT 100)',
+      now,
+    ),
+    sql(
+      env,
+      'DELETE FROM pools WHERE rowid IN (SELECT rowid FROM pools WHERE expires<? LIMIT 50)',
+      now - day,
+    ),
+  ])
 }
-async function nextStage(env:Env,j:Job,p:Profile):Promise<Stage>{
- const local=fixture(env)
- const ids:number[]=JSON.parse(j.candidates)
- const prefs:Preferences=JSON.parse(p.preferences)
- const writes:D1PreparedStatement[]=[]
- switch(j.phase){
- case 'sync':return {phase:await syncPage(env,p.id,j.id)?'match':'sync'}
- case 'match':{
-  const size=local?40:3
-  const rows=await sql(env,`SELECT l.id FROM library l LEFT JOIN movies m ON l.id=m.id
+async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
+  const local = fixture(env)
+  const ids: number[] = JSON.parse(j.candidates)
+  const prefs: Preferences = JSON.parse(p.preferences)
+  const writes: D1PreparedStatement[] = []
+  switch (j.phase) {
+    case 'sync':
+      return { phase: (await syncPage(env, p.id, j.id)) ? 'match' : 'sync' }
+    case 'match': {
+      const size = local ? 40 : 3
+      const rows = await sql(
+        env,
+        `SELECT l.id FROM library l LEFT JOIN movies m ON l.id=m.id
    WHERE l.profile=? AND l.id>? AND l.kind='movie' AND l.score IS NOT NULL AND (m.expires IS NULL OR m.expires<=?)
-   ORDER BY l.id LIMIT ?`,p.id,j.cursor,Date.now(),size).all<{id:string}>()
-  for(const {id} of rows.results){
-   const n=Number(id.slice(2))
-   const m=local?(n>=989&&n<=1000?null:fixtureMovie(n)):await find(env,id)
-   if(m)writes.push(sql(env,'DELETE FROM movies WHERE id=?','missing-'+m.tmdb))
-   writes.push(store(env,m,id,m?.tmdb??null))
-  }
-  if(rows.results.length===size)return {phase:'match',cursor:rows.results.at(-1)?.id,writes}
-  if(p.feature_version!==FEATURE_VERSION)writes.push(...resetAggregate(env,p.id))
-  return {phase:'aggregate',writes}
- }
- case 'aggregate':{
-  const delta=await changes(env,j)
-  return {phase:delta.more?'aggregate':'pool',cursor:delta.more?delta.cursor:'',writes:delta.writes}
- }
- case 'pool':{
-  const ids=local?Array.from({length:80},(_,i)=>8002001+i):
-    await pool(env,prefs.language,(await exemplars(env,p.id)).map(x=>x.movie))
-  return {phase:'details',ids}
- }
- case 'details':{
-  const missing=await sql(env,`SELECT k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
-    WHERE m.expires IS NULL OR m.expires<=? LIMIT ?`,j.candidates,Date.now(),local?40:4).all<{tmdb:number}>()
-  for(const {tmdb} of missing.results){
-   const m=local?fixtureMovie(tmdb-8000000):await details(env,tmdb)
-   if(m)writes.push(sql(env,'DELETE FROM movies WHERE id=?','missing-'+tmdb))
-   writes.push(store(env,m,m?.id??'missing-'+tmdb,tmdb))
-  }
-  return {phase:missing.results.length===(local?40:4)?'details':'score',writes}
- }
- case 'score':{
-  const start=Number(j.cursor)
-  const scored=await score(env,p.id,ids.slice(start,start+15))
-  writes.push(sql(env,'INSERT OR REPLACE INTO shelves VALUES(?,?,?,?)',p.id,j.id,'_'+start,JSON.stringify(scored)))
-  return {phase:start+15<ids.length?'score':'publish',cursor:String(start+15),writes}
- }
- case 'publish':{
-  const results=await sql(env,"SELECT picks FROM shelves WHERE profile=? AND version=? ORDER BY CAST(substr(row,2) AS INTEGER)",p.id,j.id).all<{picks:string}>()
-  const batches=results.results.map(r=>JSON.parse(r.picks) as ScoredBatch)
-  const ranked=selectRows({...batches[0],items:batches.flatMap(b=>b.items)},prefs)
-  const now=Date.now()
-  for(const [key,movies] of Object.entries(ranked.rows)){
-   writes.push(sql(env,'INSERT INTO shelves VALUES(?,?,?,?)',p.id,j.id,key,JSON.stringify(movies)))
-  }
-  writes.push(sql(env,`UPDATE profiles SET active=?,last_update=?,next_due=?+
+   ORDER BY l.id LIMIT ?`,
+        p.id,
+        j.cursor,
+        Date.now(),
+        size,
+      ).all<{ id: string }>()
+      for (const { id } of rows.results) {
+        const n = Number(id.slice(2))
+        const m = local ? (n >= 989 && n <= 1000 ? null : fixtureMovie(n)) : await find(env, id)
+        if (m) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${m.tmdb}`))
+        writes.push(store(env, m, id, m?.tmdb ?? null))
+      }
+      if (rows.results.length === size) return { phase: 'match', cursor: rows.results.at(-1)?.id, writes }
+      if (p.feature_version !== FEATURE_VERSION) writes.push(...resetAggregate(env, p.id))
+      return { phase: 'aggregate', writes }
+    }
+    case 'aggregate': {
+      const delta = await changes(env, j)
+      return {
+        phase: delta.more ? 'aggregate' : 'pool',
+        cursor: delta.more ? delta.cursor : '',
+        writes: delta.writes,
+        writeCost: delta.writeCost,
+      }
+    }
+    case 'pool': {
+      const ids = local
+        ? Array.from({ length: 80 }, (_, i) => 8002001 + i)
+        : await pool(
+            env,
+            prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
+            (await exemplars(env, p.id)).map((x) => x.movie),
+          )
+      return { phase: 'details', ids }
+    }
+    case 'details': {
+      const missing = await sql(
+        env,
+        `SELECT k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
+    WHERE m.expires IS NULL OR m.expires<=? LIMIT ?`,
+        j.candidates,
+        Date.now(),
+        local ? 40 : 4,
+      ).all<{ tmdb: number }>()
+      for (const { tmdb } of missing.results) {
+        const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb)
+        if (m) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${tmdb}`))
+        writes.push(store(env, m, m?.id ?? `missing-${tmdb}`, tmdb))
+      }
+      return { phase: missing.results.length === (local ? 40 : 4) ? 'details' : 'score', writes }
+    }
+    case 'score': {
+      const start = Number(j.cursor)
+      const scored = await score(env, p.id, ids.slice(start, start + 15))
+      writes.push(
+        sql(
+          env,
+          'INSERT OR REPLACE INTO shelves VALUES(?,?,?,?)',
+          p.id,
+          j.id,
+          `_${start}`,
+          JSON.stringify(scored),
+        ),
+      )
+      return { phase: start + 15 < ids.length ? 'score' : 'publish', cursor: String(start + 15), writes }
+    }
+    case 'publish': {
+      const results = await sql(
+        env,
+        'SELECT picks FROM shelves WHERE profile=? AND version=? ORDER BY CAST(substr(row,2) AS INTEGER)',
+        p.id,
+        j.id,
+      ).all<{ picks: string }>()
+      const batches = results.results.map((r) => JSON.parse(r.picks) as ScoredBatch)
+      if (!batches.length) throw new Error('Missing scoring checkpoint.')
+      const ranked = selectRows(
+        { ...batches[0], items: batches.flatMap((b) => b.items) },
+        prefs,
+        local ? Date.UTC(2026, 11, 14) : Date.now(),
+      )
+      const now = Date.now()
+      for (const [key, movies] of Object.entries(ranked.rows)) {
+        // Do not duplicate cast, credits and feature data into each TV snapshot.
+        const saved: SavedPick[] = movies.map(({ id, name, poster, release, genres, reason }) => ({
+          id,
+          name,
+          poster,
+          release,
+          genres,
+          reason,
+        }))
+        writes.push(
+          sql(
+            env,
+            'INSERT INTO shelves VALUES(?,?,?,?)',
+            p.id,
+            j.id,
+            shelfKey(key as RowId, prefs),
+            JSON.stringify(saved),
+          ),
+        )
+      }
+      writes.push(
+        sql(
+          env,
+          `UPDATE profiles SET active=?,last_update=?,next_due=?+
    CASE WHEN EXISTS(SELECT 1 FROM source_accounts WHERE profile=? AND tokens IS NOT NULL) THEN ? ELSE ? END,
-   favorite=?,mode=?,error=NULL,retry_at=NULL WHERE id=?`,j.id,now,now,p.id,day/2,day,ranked.favorite??null,ranked.mode,p.id),
-   sql(env,"DELETE FROM shelves WHERE profile=? AND (version<>? OR substr(row,1,1)='_')",p.id,j.id),
-   sql(env,'DELETE FROM jobs WHERE id=?',j.id))
-  return {phase:'done',writes}
- }
- default:throw new Error('Unknown refresh stage.')
- }
+   favorite=?,mode=?,error=NULL,retry_at=NULL WHERE id=?`,
+          j.id,
+          now,
+          now,
+          p.id,
+          day / 2,
+          day,
+          ranked.favorite ?? null,
+          ranked.mode,
+          p.id,
+        ),
+        sql(env, "DELETE FROM shelves WHERE profile=? AND (version<>? OR substr(row,1,1)='_')", p.id, j.id),
+        sql(env, 'DELETE FROM jobs WHERE id=?', j.id),
+      )
+      return { phase: 'done', writes }
+    }
+    default:
+      throw new Error('Unknown refresh stage.')
+  }
 }
-async function delay(env:Env,j:Job,message:string,at:number,failed=false){
- await env.DB.batch([
-  sql(env,`UPDATE profiles SET next_due=?,retry_at=?,error=? WHERE id=? AND revision=?
-    AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND owner=?)`,at,at,message,j.profile,j.revision,j.id,j.owner),
-  sql(env,'UPDATE jobs SET lease=0,attempt=attempt+? WHERE id=? AND owner=?',Number(failed),j.id,j.owner)
- ])
+async function delay(env: Env, j: Job, message: string, at: number, failed = false) {
+  await env.DB.batch([
+    sql(
+      env,
+      `UPDATE profiles SET next_due=?,retry_at=?,error=? WHERE id=? AND revision=?
+    AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND owner=?)`,
+      at,
+      at,
+      message,
+      j.profile,
+      j.revision,
+      j.id,
+      j.owner,
+    ),
+    failed && j.attempt >= 3
+      ? sql(env, 'DELETE FROM jobs WHERE id=? AND owner=?', j.id, j.owner)
+      : sql(
+          env,
+          'UPDATE jobs SET lease=0,attempt=attempt+? WHERE id=? AND owner=?',
+          Number(failed),
+          j.id,
+          j.owner,
+        ),
+  ])
 }
 // One checkpoint per call. Only the current revision and owner may commit.
 // Every statement, including cursor movement, succeeds or rolls back together.
-export async function advance(env:Env,{job,owner}:Payload):Promise<boolean>{
- const j=await sql(env,'SELECT * FROM jobs WHERE id=? AND owner=?',job,owner).first<Job>()
- if(!j)return false
- const p=await sql(env,'SELECT * FROM profiles WHERE id=? AND revision=?',j.profile,j.revision).first<Profile>()
- if(!p||p.fixture!==Number(fixture(env)))return false
- const cost=j.phase==='aggregate'?Math.max(20,Number(j.cursor!=='')*440):j.phase==='match'&&fixture(env)?140:28
- if(!await spend(env,'steps',2200,day)||!await spend(env,'mutations',mutationBudget,day,cost)){
-  await delay(env,j,budgetMessage,(Math.floor(Date.now()/day)+1)*day)
-  return false
- }
- if(!fixture(env)&&!env.TMDB_READ_TOKEN){
-  await delay(env,j,'The server needs a TMDB read token. Your ratings are saved.',Date.now()+day)
-  return false
- }
- try{
-  const next=await nextStage(env,j,p)
-  const statements=[sql(env,`INSERT INTO guard SELECT EXISTS(SELECT 1 FROM jobs j JOIN profiles p
-   ON j.profile=p.id WHERE j.id=? AND j.owner=? AND j.steps=? AND j.revision=p.revision)`,job,owner,j.steps),
-   sql(env,'DELETE FROM guard'),...(next.writes??[])]
-  if(next.phase!=='done')statements.push(
-   sql(env,`UPDATE jobs SET steps=steps+1,phase=?,cursor=?,candidates=?,lease=?,attempt=0 WHERE id=?`,
-    next.phase,next.cursor??'',next.ids?JSON.stringify(next.ids):j.candidates,Date.now()+leaseMs,job))
-  await env.DB.batch(statements)
-  return next.phase!=='done'
- }catch(error){
-  if(fixture(env))console.warn('Local refresh failed',j.phase,error instanceof Error?error.message:'unknown')
-  const rate=error instanceof ProviderDelay||error instanceof SourceDelay
-  const wait=Math.max(rate?error.retryAfter:0,j.attempt>=3?day:60000*2**j.attempt)
-  await delay(env,j,rate?'Provider rate limit. Your saved rows are safe.':'Refresh paused at '+j.phase+'. Your previous rows are safe.',Math.ceil(Date.now()+wait),true)
-  return false
- }
+export async function advance(env: Env, { job, owner }: Payload): Promise<boolean> {
+  const j = await sql(env, 'SELECT * FROM jobs WHERE id=? AND owner=?', job, owner).first<Job>()
+  if (!j) return false
+  const p = await sql(
+    env,
+    'SELECT * FROM profiles WHERE id=? AND revision=?',
+    j.profile,
+    j.revision,
+  ).first<Profile>()
+  if (!p || p.fixture !== Number(fixture(env))) return false
+  const cost = j.phase === 'publish' ? 64 : fixture(env) && ['match', 'details'].includes(j.phase) ? 140 : 28
+  if (
+    !(await spend(env, 'steps', 2200, day)) ||
+    !(await spend(env, 'mutations', mutationBudget, day, cost))
+  ) {
+    await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
+    return false
+  }
+  if (!fixture(env) && !env.TMDB_READ_TOKEN) {
+    await delay(env, j, 'The server needs a TMDB read token. Your ratings are saved.', Date.now() + day)
+    return false
+  }
+  try {
+    if (!fixture(env) && ['match', 'pool', 'details'].includes(j.phase)) {
+      const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>(
+        'expires',
+      )
+      if (until && until > Date.now()) {
+        await delay(env, j, 'TMDB requested a pause. Your previous rows are safe.', until)
+        return false
+      }
+    }
+    const next = await nextStage(env, j, p)
+    if (next.writeCost && !(await spend(env, 'mutations', mutationBudget, day, next.writeCost))) {
+      await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
+      return false
+    }
+    const statements = [
+      sql(
+        env,
+        `INSERT INTO guard SELECT EXISTS(SELECT 1 FROM jobs j JOIN profiles p
+   ON j.profile=p.id WHERE j.id=? AND j.owner=? AND j.steps=? AND j.revision=p.revision)`,
+        job,
+        owner,
+        j.steps,
+      ),
+      sql(env, 'DELETE FROM guard'),
+      ...(next.writes ?? []),
+    ]
+    if (next.phase !== 'done')
+      statements.push(
+        sql(
+          env,
+          `UPDATE jobs SET steps=steps+1,phase=?,cursor=?,candidates=?,lease=?,attempt=0 WHERE id=?`,
+          next.phase,
+          next.cursor ?? '',
+          next.ids ? JSON.stringify(next.ids) : j.candidates,
+          Date.now() + leaseMs,
+          job,
+        ),
+      )
+    await env.DB.batch(statements)
+    return next.phase !== 'done'
+  } catch (error) {
+    if (fixture(env))
+      console.warn('Local refresh failed', j.phase, error instanceof Error ? error.message : 'unknown')
+    if (error instanceof ProviderDelay) {
+      await sql(
+        env,
+        `INSERT INTO counters VALUES('tmdb-pause',0,?) ON CONFLICT(key)
+      DO UPDATE SET expires=max(expires,excluded.expires)`,
+        Date.now() + error.retryAfter,
+      ).run()
+    }
+    const rate = error instanceof ProviderDelay || error instanceof SourceDelay
+    const wait = Math.max(rate ? error.retryAfter : 0, j.attempt >= 3 ? day : 60000 * 2 ** j.attempt)
+    await delay(
+      env,
+      j,
+      rate
+        ? 'Provider rate limit. Your saved rows are safe.'
+        : `Refresh paused at ${j.phase}. Your previous rows are safe.`,
+      Math.ceil(Date.now() + wait),
+      true,
+    )
+    return false
+  }
 }
-export async function continueJob(env:Env,payload:Payload){
- const owner=crypto.randomUUID()
- const claimed=await sql(env,'UPDATE jobs SET owner=?,lease=? WHERE id=? AND owner=? RETURNING id',owner,Date.now()+leaseMs,payload.job,payload.owner).first()
- if(claimed)await env.REFRESH_WORKFLOW.create({id:owner,params:{job:payload.job,owner}})
+export async function continueJob(env: Env, payload: Payload) {
+  const owner = crypto.randomUUID()
+  const claimed = await sql(
+    env,
+    'UPDATE jobs SET owner=?,lease=? WHERE id=? AND owner=? RETURNING id',
+    owner,
+    Date.now() + leaseMs,
+    payload.job,
+    payload.owner,
+  ).first()
+  if (claimed) await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: payload.job, owner } })
 }

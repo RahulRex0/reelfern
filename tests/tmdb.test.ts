@@ -161,12 +161,34 @@ it('interleaves six sources, deduplicates and reuses fresh D1 entries across pro
 })
 
 it('rejects redirects without forwarding application credentials in workerd', async () => {
-  const fetcher=vi.fn(async (url:string, init:RequestInit)=>{
-    const request=new Request(url,init)
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    const request = new Request(url, init)
     expect(request.redirect).toBe('manual')
-    return new Response(null,{status:302,headers:{Location:'https://invalid.example/'}})
+    return new Response(null, { status: 302, headers: { Location: 'https://invalid.example/' } })
   })
-  vi.stubGlobal('fetch',fetcher)
-  await expect(details(live,77)).rejects.toThrow('TMDB lookup failed.')
+  vi.stubGlobal('fetch', fetcher)
+  await expect(details(live, 77)).rejects.toThrow('TMDB lookup failed.')
   expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('fetches each selected region separately and keeps country distinct from language and production', async () => {
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    paths.push(url)
+    return Response.json(
+      url.includes('/movie/77?') ? { ...movie, origin_country: ['SG'] } : { results: [{ id: 77 }] },
+    )
+  })
+  const ids = await pool(live, ['lang-ml', 'lang-ta', 'country-IN', 'country-KR'], [])
+  expect(ids).toEqual([77])
+  expect(paths).toContain(
+    'https://api.themoviedb.org/3/discover/movie?with_origin_country=KR&sort_by=popularity.desc',
+  )
+  expect(paths).toContain(
+    'https://api.themoviedb.org/3/discover/movie?with_original_language=ta&sort_by=popularity.desc',
+  )
+  expect(paths.length).toBe(7)
+  await pool(live, ['country-IN'], [])
+  expect(paths.length).toBe(7)
+  expect(await details(live, 77)).toMatchObject({ language: 'ml', countries: ['IN'], origins: ['SG'] })
 })
