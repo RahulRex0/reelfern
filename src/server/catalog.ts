@@ -1,5 +1,5 @@
 import { rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
-import { check, digest, excluded, sql, type Profile } from './common'
+import { check, digest, excluded, fixture, sql, type Profile } from './common'
 
 const pageSize = 20
 const id = 'io.github.rahulrex0.reelfern'
@@ -51,8 +51,9 @@ export async function tv(request: Request, env: Env, url: URL) {
     return new Response(null, { status: 303, headers: { Location: '/configure' } })
   const profile = await sql(
     env,
-    'SELECT id,preferences,active,mode,favorite FROM profiles WHERE token=?',
+    'SELECT id,preferences,active,mode,favorite FROM profiles WHERE token=? AND fixture=?',
     await digest(match[1]),
+    Number(fixture(env)),
   ).first<Profile>()
   check(profile, 'Unknown link.', 404)
   const prefs: Preferences = JSON.parse(profile.preferences)

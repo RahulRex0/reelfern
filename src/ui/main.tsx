@@ -81,12 +81,12 @@ function App() {
       const tick = ++generation.current
       try {
         const next = await api<Status>('status')
-        if (tick !== generation.current) return
+        if (tick !== generation.current) return false
         if (session.current && session.current !== next.csrf) {
           signOut()
           setLoadFailed(true)
           setError('This profile changed in another tab. Reload to continue.')
-          return
+          return false
         }
         setLoadFailed(false)
         session.current = next.csrf
@@ -101,8 +101,9 @@ function App() {
           const valid = await verifies(saved, next.linkFingerprint).catch(() => false)
           if (tick === generation.current) remember(valid ? saved : '')
         }
+        return true
       } catch (err) {
-        if (tick !== generation.current) return
+        if (tick !== generation.current) return false
         if (err instanceof RequestError && err.code === 401) {
           if (!session.current && expectSession) {
             setError(
@@ -110,7 +111,7 @@ function App() {
                 ? 'The sign-in cookie didn’t reach ReelFern. Save your key, allow first-party cookies and recover your profile.'
                 : 'This browser requires HTTPS to sign in locally. Save your key, then open the HTTPS setup page to recover your profile.',
             )
-            return
+            return false
           }
           setLoadFailed(false)
           if (session.current) setError('Your session has ended. Recover your profile to sign in.')
@@ -119,6 +120,7 @@ function App() {
           if (!session.current) setLoadFailed(true)
           setError(err instanceof Error ? err.message : 'Unable to load this profile. Try again.')
         }
+        return false
       } finally {
         setInitialized(true)
       }
@@ -158,7 +160,7 @@ function App() {
     window.scrollTo(0, 0)
     requestAnimationFrame(() => document.getElementById('heading')?.focus())
   }
-  async function run(operation: () => Promise<void>, message = '') {
+  async function run(operation: () => Promise<void>, message = '', sync = true) {
     if (active.current) return
     active.current = true
     generation.current++
@@ -167,8 +169,8 @@ function App() {
     setNotice('')
     try {
       await operation()
-      setNotice(message)
-      if (session.current || !status) await reload(!status)
+      const ok = !sync ? true : session.current || !status ? await reload(!status) : true
+      if (ok && message) setNotice(message)
     } catch (err) {
       if (status && err instanceof RequestError && err.code === 401) signOut()
       setError(err instanceof Error ? err.message : 'Something went wrong. Please retry.')
@@ -179,16 +181,26 @@ function App() {
     }
   }
   function enter(recovery?: string) {
-    void run(async () => {
-      const result = await api<{ key?: string; manifest?: string }>(
-        recovery === undefined ? 'create' : 'recover',
-        recovery === undefined ? {} : { key: recovery.trim() },
-      )
-      remember(result.manifest ?? '')
-      setKey(result.key ?? '')
-      setRecover(false)
-      go('Ratings')
-    })
+    void run(
+      async () => {
+        const result = await api<{ key?: string; manifest?: string }>(
+          recovery === undefined ? 'create' : 'recover',
+          recovery === undefined ? {} : { key: recovery.trim() },
+        )
+        remember(result.manifest ?? '')
+        setKey(result.key ?? '')
+        if (recovery === undefined) {
+          setRecover(false)
+          go('Ratings')
+          await reload(true)
+        } else if (await reload(true)) {
+          setRecover(false)
+          go('Ratings')
+        }
+      },
+      '',
+      false,
+    )
   }
   const signedIn = !!status
   const keyBanner = key && status ? (

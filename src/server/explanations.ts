@@ -2,7 +2,7 @@ import { aiEnabled, EXPLAIN_MODEL, explain, recordCache } from '../providers/ai'
 import type { SavedPick } from '../shared/types'
 import { day, digest, sql, type Job } from './common'
 
-export const EXPLAIN_PROMPT_VERSION = '2'
+export const EXPLAIN_PROMPT_VERSION = '3'
 const BATCH_SIZE = 8
 const MAX_BATCHES_PER_STEP = 3
 const LEADING_CARDS = 5
@@ -44,8 +44,11 @@ export function explanationOptions(proof: string): string[] {
       'You gave at least 7 out of 10 to two or more films by $1.',
     ],
   ] as const
-  const intro = 'A stretch beyond your usual picks. '
-  const prefix = proof.startsWith(intro) ? intro : ''
+  const stretchMatch =
+    /^(?:A stretch beyond your usual picks\. |Try a genre beyond your usual picks · [^.]+\. |A change from the languages of your favourites\. |Explore another decade with this \d{4} release\. )/.exec(
+      proof,
+    )
+  const prefix = stretchMatch?.[0] ?? ''
   const body = proof.slice(prefix.length)
   for (const [pattern, replacement] of variations) {
     const alternate = prefix + body.replace(pattern, replacement)
@@ -134,12 +137,14 @@ export async function explainShelves(
   }
   const all = [...unique.values()]
   if (!all.length) return { done: true, writes, writeCost }
+  const cacheCutoff = Date.now() - 30 * day
   const cached = await sql(
     env,
     `SELECT e.id,e.evidence,e.reason FROM json_each(?) k JOIN explanations e
-       ON e.profile=? AND e.id=(k.value->>'id') AND e.evidence=(k.value->>'evidence')`,
+       ON e.profile=? AND e.id=(k.value->>'id') AND e.evidence=(k.value->>'evidence') AND e.created>=?`,
     JSON.stringify(all.map(({ id, evidence }) => ({ id, evidence }))),
     j.profile,
+    cacheCutoff,
   ).all<{ id: string; evidence: string; reason: string }>()
   for (const { id, evidence, reason } of cached.results) {
     const item = unique.get(`${id}:${evidence}`)

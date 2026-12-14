@@ -56,7 +56,9 @@ export function verified(movie: Movie): boolean {
     movie.tmdb > 0 &&
     movie.name.trim().length > 0 &&
     /^(?:https:\/\/|\/[^/])/.test(movie.poster) &&
-    /^\d{4}-\d{2}-\d{2}$/.test(movie.release)
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release) &&
+    Number.isFinite(Date.parse(movie.release)) &&
+    new Date(movie.release).toISOString().slice(0, 10) === movie.release
   )
 }
 
@@ -157,7 +159,7 @@ export function scoreBatch(
   // Use real watch order when known. In a ratings-only account the latest
   // positively rated films stand in for unavailable play timestamps.
   const recentFilms = recent ?? (watches.length ? watches : positive.map((x) => x.movie))
-  const anchor = recentFilms[0]
+  const anchor = mode === 'discovery' ? undefined : recentFilms[0]
   const favorite = anchor ? { movie: anchor, x: features(anchor) } : undefined
   const interest = interestScorer(favorites)
   const usualLanguages = new Set(positive.map(({ movie }) => movie.language))
@@ -245,6 +247,7 @@ export function scoreBatch(
     else if (score <= 0) reason = 'Exploratory pick outside your strongest matches.'
     else if (match) reason = shared(q, match.x, match.movie.name)
     else if (detail) reason = `Your higher scores favor ${label(detail)}.`
+    else if (explicit === 0 && bonus > 0) reason = 'Matches your recent watch language.'
     else reason = 'A small positive match across your ratings.'
     if (
       watchDetail &&
@@ -294,14 +297,13 @@ export function confidence(movie: Movie) {
 function personalScore(item: Scored, exploration: number) {
   if (item.affinity <= 0) return item.affinity
   const bonus = item.bonus ?? 0
-  const metadata = item.affinity - (item.semanticLift ?? 0) - bonus
+  const calibratedCore = Math.max(0, item.affinity - bonus)
   // A 0.30 point range puts auxiliary signals on the scale of a strong
-  // rating match. Watch-only accounts still follow completed-watch order.
-  if (metadata <= 0 && bonus > 0) return item.affinity
-  const semantic = 0.25 * metadata + (item.semanticLift ?? 0)
+  // rating match. Watch-only matches keep the same 0.60 core scaling so they
+  // cannot outrank stronger explicit matches.
+  if (calibratedCore <= 0 && bonus > 0) return 0.6 * item.affinity
   return (
-    0.35 * metadata +
-    semantic +
+    0.6 * calibratedCore +
     0.15 * 0.3 * (item.interest ?? 0) +
     bonus +
     0.1 * 0.3 * (confidence(item.movie) - 0.5) +
@@ -431,9 +433,21 @@ export function selectSpecificRows(
   const exposure = new Map<string, number>()
   const enabled = publishingOrder(settings.rows)
   const lastRequested = Math.max(-1, ...requested.map((r) => enabled.indexOf(r)))
+  const needAllEnabled = requested.some((r) => !enabled.includes(r))
   const order = prior
-    ? requested
-    : [...enabled.slice(0, lastRequested + 1), ...requested.filter((r) => !enabled.includes(r))]
+    ? [
+        ...(requested.includes('explore') &&
+        settings.rows.includes('for-you') &&
+        !prior['for-you'] &&
+        !requested.includes('for-you')
+          ? (['for-you'] as RowId[])
+          : []),
+        ...requested,
+      ]
+    : [
+        ...enabled.slice(0, needAllEnabled ? enabled.length : lastRequested + 1),
+        ...requested.filter((r) => !enabled.includes(r)),
+      ]
   for (const row of enabled) if (prior?.[row]) recordExposure(exposure, prior[row])
   for (const row of order) {
     let primary: Scored[] = []

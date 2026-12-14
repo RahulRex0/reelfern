@@ -84,7 +84,7 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
     env,
     `INSERT INTO uploads VALUES(?,?,?,?) ON CONFLICT(profile) DO UPDATE SET
     batch=excluded.batch,total=excluded.total,expires=excluded.expires WHERE
-    (uploads.batch=excluded.batch AND uploads.total=excluded.total) OR uploads.expires<=?
+    (uploads.batch=excluded.batch AND uploads.total=excluded.total) OR (uploads.batch<>excluded.batch AND uploads.expires<=?)
     RETURNING batch`,
     p,
     batch,
@@ -274,9 +274,17 @@ export async function library(env: Env, p: string, url: URL) {
     offset,
   )
   const [rows, count] = await env.DB.batch<LibraryItem & { total?: number }>(
-    ids
+    ids && offset === 0
       ? [page]
-      : [page, sql(env, `SELECT count(*) total FROM library l WHERE l.profile=? AND ${filter}`, p)],
+      : [
+          page,
+          sql(
+            env,
+            `SELECT count(*) total FROM library l WHERE l.profile=? AND ${filter} ${ids ? 'AND l.id IN (SELECT value FROM json_each(?))' : ''}`,
+            p,
+            ...(ids ? [JSON.stringify(ids)] : []),
+          ),
+        ],
   )
   return {
     items: rows.results.map((item) => ({
@@ -309,13 +317,15 @@ export async function exportData(env: Env, p: string) {
       p,
     ),
   ])
+  const profileRow = parts[3].results[0] as { preferences: string } | undefined
+  check(profileRow, 'Session expired.', 401)
   return Response.json(
     {
       ratings: parts[0].results,
       history: parts[4].results,
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
-      preferences: JSON.parse(parts[3].results[0].preferences as string),
+      preferences: JSON.parse(profileRow.preferences),
     },
     { headers: { 'Content-Disposition': 'attachment; filename="reelfern.json"' } },
   )

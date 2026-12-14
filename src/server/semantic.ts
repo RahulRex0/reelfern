@@ -81,8 +81,9 @@ export async function tastePage(env: Env, j: Job) {
     sql(env, 'SELECT count(*) n, coalesce(sum(score),0) total FROM contributions WHERE profile=?', j.profile),
     sql(
       env,
-      `SELECT c.id,c.score,e.vector FROM contributions c LEFT JOIN movie_embeddings e
-    ON e.id=c.id AND e.signature=c.movie->>'semanticKey' AND e.model=?
+      `SELECT c.id,c.score,e.vector FROM contributions c
+    LEFT JOIN movies m ON m.id=c.id
+    LEFT JOIN movie_embeddings e ON e.id=c.id AND e.model=? AND (e.signature=c.movie->>'semanticKey' OR e.signature=m.data->>'semanticKey')
     WHERE c.profile=? AND c.id>? ORDER BY c.id LIMIT 160`,
       modelKey,
       j.profile,
@@ -102,8 +103,10 @@ export async function tastePage(env: Env, j: Job) {
     const refs = await exemplars(env, j.profile)
     const vectors = await sql(
       env,
-      `SELECT e.id,e.vector FROM json_each(?) k JOIN movie_embeddings e
-      ON e.id=(k.value->>'id') AND e.signature=(k.value->>'key') AND e.model=?`,
+      `SELECT e.id,e.vector FROM json_each(?) k
+      LEFT JOIN movies m ON m.id=(k.value->>'id')
+      JOIN movie_embeddings e ON e.id=(k.value->>'id') AND e.model=?
+        AND (e.signature=(k.value->>'key') OR e.signature=m.data->>'semanticKey')`,
       JSON.stringify(refs.map(({ movie }) => ({ id: movie.id, key: movie.semanticKey }))),
       modelKey,
     ).all<{ id: string; vector: string }>()
@@ -139,7 +142,7 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
     SELECT m.tmdb,e.vector FROM windowed w CROSS JOIN movies m ON m.rowid=w.k
     CROSS JOIN movie_embeddings e ON e.id=m.id AND e.model=?
     WHERE m.expires>? AND e.signature=m.data->>'semanticKey'
-    AND (m.data->>'release')<=? AND length(m.data->>'poster')>0 AND m.tmdb IS NOT NULL
+    AND length(m.data->>'release')=10 AND (m.data->>'release')<=? AND length(m.data->>'poster')>0 AND m.tmdb IS NOT NULL
     AND m.tmdb NOT IN (SELECT value FROM json_each(?))
     AND ${excluded('m.id')}
     AND NOT EXISTS(SELECT 1 FROM history_watches h WHERE h.profile=? AND h.tmdb=m.tmdb)

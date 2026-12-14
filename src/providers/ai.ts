@@ -220,17 +220,40 @@ function extractJson(text: string): unknown {
   try {
     return JSON.parse(trimmed)
   } catch {
-    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1]
-    if (fenced) {
+    for (const match of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)) {
       try {
-        return JSON.parse(fenced)
+        return JSON.parse(match[1])
       } catch {
-        /* Try outer object slice below. */
+        /* Try next block or balanced JSON object below. */
       }
     }
-    const start = trimmed.indexOf('{')
-    const end = trimmed.lastIndexOf('}')
-    if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1))
+    let depth = 0
+    let start = -1
+    let inString = false
+    let escaped = false
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === '{') {
+        if (depth === 0) start = i
+        depth++
+      } else if (ch === '}' && depth > 0) {
+        depth--
+        if (depth === 0 && start >= 0) {
+          try {
+            return JSON.parse(trimmed.slice(start, i + 1))
+          } catch {
+            start = -1
+          }
+        }
+      }
+    }
     throw new SyntaxError('Invalid JSON response')
   }
 }
@@ -283,7 +306,8 @@ export async function explain(
           : first && typeof first.text === 'string'
             ? first.text
             : undefined
-      const payload = raw.response !== undefined ? raw.response : choice
+      const payload =
+        raw.response !== undefined && raw.response !== null && raw.response !== '' ? raw.response : choice
       const result: unknown = typeof payload === 'string' ? extractJson(payload) : payload
       return object(result) ? result : null
     },

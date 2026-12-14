@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import type { Status } from '../shared/types'
 
@@ -72,13 +72,16 @@ export function Secret({
   masked?: boolean
 }) {
   const field = useRef<HTMLInputElement>(null)
+  const timer = useRef<number | undefined>(undefined)
   const [result, setResult] = useState('')
   const [reveal, setReveal] = useState(!masked)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   async function copyValue() {
+    window.clearTimeout(timer.current)
     try {
       await navigator.clipboard.writeText(value)
       setResult('Copied')
-      window.setTimeout(() => setResult(''), 3500)
+      timer.current = window.setTimeout(() => setResult(''), 3500)
     } catch {
       setReveal(true)
       requestAnimationFrame(() => {

@@ -66,7 +66,9 @@ export function Install() {
             <div className="stack tight qr-copy">
               <Secret key={manifest} label="Manifest URL" value={manifest} copy="Copy link" masked={false} />
               <p className="small">
-                Scan the QR code with your phone to open or paste this link in Stremio or Nuvio.
+                {qrMatrix(manifest)
+                  ? 'Scan the QR code with your phone to open or paste this link in Stremio or Nuvio.'
+                  : 'Copy or paste this link in Stremio or Nuvio.'}
               </p>
             </div>
             <QrCode value={manifest} label="QR code for TV manifest URL" />

@@ -517,7 +517,7 @@ button.cta {
 .sample-section {
   margin-bottom: 36px;
 }
-.sample-switch {
+.switch.sample-switch {
   grid-template-columns: repeat(3, 1fr);
 }
 .sample-picks {
@@ -539,7 +539,7 @@ button.cta {
   .qr-box {
     align-self: center;
   }
-  .sample-switch,
+  .switch.sample-switch,
   .sample-picks {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -567,6 +567,7 @@ button.cta {
 }
 .alert button {
   margin-left: auto;
+  flex-shrink: 0;
 }
 .alert.danger {
   background: #3f2423;

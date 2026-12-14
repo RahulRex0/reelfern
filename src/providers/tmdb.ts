@@ -110,7 +110,7 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     genres: names(data.genres, 12),
     keywords: names(object(data.keywords).keywords, 12),
     directors: names(directors, 8),
-    directorIds: directors.map((d) => d.id).filter(validId),
+    directorIds: [...new Set(directors.map((d) => d.id).filter(validId))],
     cast: names(credits.cast, 6),
     language: /^[a-z]{2}$/.test(language) ? language : '',
     countries: countries.slice(0, 8),

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, EyeOff } from 'lucide-react'
 import { rowLabel, rowOptions, type RowId } from '../shared/types'
 import { RegionPicker } from './regions'
@@ -9,6 +9,9 @@ export function Rows() {
   const { preferences, preview, mode, favorite } = status
   const [draft, setDraft] = useState(preferences)
   const [selected, setSelected] = useState<RowId>()
+  useEffect(() => {
+    setDraft(preferences)
+  }, [preferences])
   const order = [...draft.rows, ...rowOptions(draft).filter((id) => !draft.rows.includes(id))]
   const shown = selected && preferences.rows.includes(selected) ? selected : preferences.rows[0]
   const films = preview[shown] ?? []
@@ -45,13 +48,17 @@ export function Rows() {
             ratings.
           </p>
         )}
-        {shown === 'because' && favorite && (
+        {shown === 'because' && favorite && films.length > 0 && (
           <p>
             Each pick connects to <strong>{favorite}</strong>.{' '}
             {preferences.exposeFavorite ? 'This title is shown on your TV.' : 'This title is hidden on your TV.'}
           </p>
         )}
-        {shown === 'explore' && <p className="small">A different direction with a link to your taste. Films in For You stay out of this row.</p>}
+        {shown === 'explore' && preferences.rows.includes('for-you') && (
+          <p className="small">
+            A different direction with a link to your taste. Films in For You stay out of this row.
+          </p>
+        )}
         {films.length ? (
           <div className="picks">
             {films.map((film) => (

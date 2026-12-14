@@ -1,12 +1,27 @@
 import type { Movie } from '../shared/types'
 import { meaningful } from './scoring'
 
+const utf8Encoder = new TextEncoder()
+function sliceUtf8(text: string, maxBytes: number): string {
+  const clipped = text.slice(0, 1300)
+  if (utf8Encoder.encode(clipped).byteLength <= maxBytes) return clipped
+  let lo = 0
+  let hi = clipped.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (utf8Encoder.encode(clipped.slice(0, mid)).byteLength <= maxBytes) lo = mid
+    else hi = mid - 1
+  }
+  if (lo > 0 && clipped.charCodeAt(lo - 1) >= 0xd800 && clipped.charCodeAt(lo - 1) <= 0xdbff) lo--
+  return clipped.slice(0, lo)
+}
+
 // The text contains public film metadata only. The rating, watch times and
 // membership in any particular profile never enter the embedding request.
 export function movieText(m: Movie) {
-  return `title: ${m.name} | text: ${m.overview ?? ''} Genres: ${m.genres.join(', ')}. Themes: ${m.keywords.filter(meaningful).join(', ')}.`.slice(
-    0,
-    1300,
+  return sliceUtf8(
+    `title: ${m.name} | text: ${m.overview ?? ''} Genres: ${m.genres.join(', ')}. Themes: ${m.keywords.filter(meaningful).join(', ')}.`,
+    2400,
   )
 }
 export async function movieSignature(m: Movie) {
@@ -98,13 +113,14 @@ export function calibrate(
   }[],
   weight = DEFAULT_SEMANTIC_WEIGHT,
 ) {
-  const values = items.filter((i) => Number.isFinite(i.semantic))
-  if (values.length < 2 || !Number.isFinite(weight) || weight <= 0) return false
+  const values = items.filter((i) => Number.isFinite(i.affinity) && Number.isFinite(i.semantic))
+  const eligible = values.filter((i) => i.affinity >= 0)
+  if (eligible.length < 2 || values.length < 2 || !Number.isFinite(weight) || weight <= 0) return false
   const stats = (x: number[]) => {
     const mean = x.reduce((a, b) => a + b, 0) / x.length
     return { mean, sd: Math.sqrt(x.reduce((a, b) => a + (b - mean) ** 2, 0) / x.length) }
   }
-  const meta = stats(values.map((i) => i.affinity)),
+  const meta = stats(eligible.map((i) => i.affinity)),
     semantic = stats(values.map((i) => i.semantic ?? 0))
   if (semantic.sd < 1e-7) return false
   let applied = false

@@ -9,7 +9,7 @@ import { SourceDelay, syncPage } from '../providers/sources'
 import { details, find, pool, expandPool, directorPool, ProviderDelay } from '../providers/tmdb'
 import { regionOf, shelfKey, type Movie, type Preferences, type SavedPick } from '../shared/types'
 import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
-import { day, fixture, sql, spend, mutationBudget, type Job, type Profile } from './common'
+import { day, digest, fixture, sql, spend, mutationBudget, type Job, type Profile } from './common'
 
 const leaseMs = 8 * 60000
 const budgetMessage =
@@ -26,8 +26,12 @@ function store(env: Env, m: Movie | null, id: string, tmdb: number | null) {
   return sql(
     env,
     `INSERT INTO movies VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
- tmdb=coalesce(excluded.tmdb,movies.tmdb),data=coalesce(excluded.data,movies.data),expires=excluded.expires
- ON CONFLICT(tmdb) DO UPDATE SET expires=excluded.expires`,
+ tmdb=coalesce(excluded.tmdb,movies.tmdb),
+ data=coalesce(excluded.data,CASE WHEN movies.data IS NOT NULL AND json_type(movies.data,'$.overview') IS NULL THEN json_set(movies.data,'$.overview','') ELSE movies.data END),
+ expires=excluded.expires
+ ON CONFLICT(tmdb) DO UPDATE SET
+ data=CASE WHEN movies.data IS NOT NULL AND json_type(movies.data,'$.overview') IS NULL THEN json_set(movies.data,'$.overview','') ELSE movies.data END,
+ expires=excluded.expires`,
     id,
     tmdb,
     m ? JSON.stringify(m) : null,
@@ -78,20 +82,27 @@ export async function dispatch(env: Env, profile: string, sync = false) {
   const id = (res[2].results[0] as { id: string } | undefined)?.id
   if (!id) return false
   // Moving leased jobs off the head of the due index avoids starving other profiles.
-  await sql(
+  const moved = await sql(
     env,
-    'UPDATE profiles SET next_due=?,retry_at=NULL,error=NULL WHERE id=? AND next_due<=?',
+    `UPDATE profiles SET next_due=?,retry_at=NULL,error=NULL WHERE id=? AND next_due<=?
+   AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND revision=profiles.revision) RETURNING id`,
     now + leaseMs,
     profile,
     now,
-  ).run()
+    id,
+    owner,
+  ).first()
+  if (!moved) return false
   try {
     await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: id, owner } })
   } catch {
     await sql(
       env,
-      "UPDATE profiles SET error='Dispatcher busy. Retrying on the next hourly check.',retry_at=next_due WHERE id=?",
+      `UPDATE profiles SET error='Dispatcher busy. Retrying on the next hourly check.',retry_at=next_due WHERE id=?
+     AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND revision=profiles.revision)`,
       profile,
+      id,
+      owner,
     ).run()
   }
   return true
@@ -162,7 +173,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       for (const { id } of rows.results) {
         const n = Number(id.slice(2))
         const m = local ? (n >= 989 && n <= 1000 ? null : fixtureMovie(n)) : await find(env, id)
-        if (m) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${m.tmdb}`))
+        if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, id))
         writes.push(store(env, m, id, m?.tmdb ?? null))
       }
       if (rows.results.length === size) return { phase: 'match', cursor: rows.results.at(-1)?.id, writes }
@@ -197,8 +208,11 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       ).all<{ id: string | null; tmdb: number | null }>()
       for (const { id, tmdb } of watches.results) {
         const movie = tmdb ? await details(env, tmdb) : id ? await find(env, id) : null
-        if (movie) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${movie.tmdb}`))
-        writes.push(store(env, movie, movie?.id ?? id ?? `missing-${tmdb}`, movie?.tmdb ?? tmdb))
+        const targetId = movie?.id ?? id ?? `missing-${tmdb}`
+        if (movie) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', movie.tmdb, targetId))
+        else if (tmdb && id)
+          writes.push(sql(env, "DELETE FROM movies WHERE tmdb=? AND id LIKE 'missing-%' AND id<>?", tmdb, targetId))
+        writes.push(store(env, movie, targetId, movie?.tmdb ?? tmdb))
       }
       return { phase: watches.results.length === 3 ? 'recent' : 'pool', writes }
     }
@@ -235,8 +249,9 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       ).all<{ tmdb: number }>()
       for (const { tmdb } of missing.results) {
         const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb)
-        if (m) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${tmdb}`))
-        writes.push(store(env, m, m?.id ?? `missing-${tmdb}`, tmdb))
+        const targetId = m?.id ?? `missing-${tmdb}`
+        if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, targetId))
+        writes.push(store(env, m, targetId, tmdb))
       }
       return {
         phase:
@@ -347,9 +362,19 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       if (aiEnabled(env) && ranked.mode === 'personalized') {
         // Atomically serve a complete set of rows before optional caption
         // editing. Private TV links never depend on a generation request.
-        writes.push(sql(env,
-          'UPDATE profiles SET active=?,last_update=?,favorite=?,mode=?,semantic=? WHERE id=?',
-          j.id,Date.now(),summary.favorite??null,summary.mode,Number(semantic),p.id))
+        writes.push(
+          sql(
+            env,
+            'UPDATE profiles SET active=?,last_update=?,favorite=?,mode=?,semantic=? WHERE id=?',
+            j.id,
+            Date.now(),
+            summary.favorite ?? null,
+            summary.mode,
+            Number(semantic),
+            p.id,
+          ),
+          sql(env, "DELETE FROM shelves WHERE profile=? AND (version<>? OR substr(row,1,1)='_')", p.id, j.id),
+        )
         return {phase:'explain',cursor:JSON.stringify(summary),writes}
       }
       return complete(env,j,p,summary,writes)
@@ -519,14 +544,15 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
   }
 }
 export async function continueJob(env: Env, payload: Payload) {
-  const owner = crypto.randomUUID()
+  const owner = (await digest(`continue:${payload.job}:${payload.owner}`)).slice(0, 36)
   const claimed = await sql(
     env,
-    'UPDATE jobs SET owner=?,lease=? WHERE id=? AND owner=? RETURNING id',
+    'UPDATE jobs SET owner=?,lease=? WHERE id=? AND (owner=? OR owner=?) RETURNING id',
     owner,
     Date.now() + leaseMs,
     payload.job,
     payload.owner,
+    owner,
   ).first()
   if (claimed) await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: payload.job, owner } })
 }

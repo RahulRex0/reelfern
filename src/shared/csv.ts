@@ -118,7 +118,8 @@ export function compareRatings(ratings: Rating[], existing: LibraryItem[]) {
   const summary = { added: 0, changed: 0, duplicate: 0, conflict: 0, manual: 0 }
   for (const row of ratings) {
     const saved = library.get(row.id)
-    if (!saved?.date || saved.score === null) summary.added++
+    if (!saved?.date || saved.score === null || saved.source === 'trakt' || saved.source === 'imdb')
+      summary.added++
     else if (saved.source === 'manual') summary.manual++
     else if (
       saved.date > row.date ||

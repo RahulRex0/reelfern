@@ -272,22 +272,28 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
 // same guarded D1 transaction. Never infer an unwatch from an absent page.
 export async function historyPage(env: Env, job: Job, source: HistorySource, following: string) {
   const profile = job.profile
-  const claim = crypto.randomUUID()
+  const claim = `${job.id}:${job.revision}:${crypto.randomUUID()}`
+  const now = Date.now()
   const account = await sql(
     env,
     `UPDATE history_accounts SET claim=?,lease_until=?
-    WHERE profile=? AND source=? AND lease_until<=? AND retry_at<=?
+    WHERE profile=? AND source=? AND retry_at<=?
       AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND revision=?)
+      AND (lease_until<=? OR NOT EXISTS(
+        SELECT 1 FROM jobs active JOIN profiles ap ON ap.id=active.profile
+        WHERE active.profile=history_accounts.profile AND active.revision=ap.revision
+          AND history_accounts.claim LIKE active.id || ':' || active.revision || ':%'
+      ))
     RETURNING sealed,cursor,page,previous_page,attempts`,
     claim,
-    Date.now() + 90000,
+    now + 90000,
     profile,
     source,
-    Date.now(),
-    Date.now(),
+    now,
     job.id,
     job.owner,
     job.revision,
+    now,
   ).first<HistoryAccount>()
   if (!account) return { phase: following }
   try {

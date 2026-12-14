@@ -109,10 +109,9 @@ async function boundedJson(response: Response, limit: number): Promise<unknown> 
 
 async function exchange(config: Settings, callback: string, grant: Record<string, string>) {
   const response = await request(config, `${oauth}token`, { ...grant, redirect_uri: callback })
-  const { access_token, refresh_token, expires_in, created_at } = (await boundedJson(
-    response,
-    32 * 1024,
-  )) as {
+  const raw = await boundedJson(response, 32 * 1024)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SourceUnavailable('credentials')
+  const { access_token, refresh_token, expires_in, created_at } = raw as {
     access_token: string
     refresh_token: string
     expires_in: number

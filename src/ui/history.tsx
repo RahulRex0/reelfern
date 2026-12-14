@@ -292,6 +292,8 @@ function Connect({ source, changed }: Props) {
           rel="noopener noreferrer"
           href={pairing.href}
           onClick={() => setOpened(true)}
+          onAuxClick={() => setOpened(true)}
+          onContextMenu={() => setOpened(true)}
         >
           Open Stremio <ArrowUpRight />
         </a>

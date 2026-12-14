@@ -18,7 +18,11 @@ export function evaluate(history: DatedRating[], others: Movie[] = []) {
   const tmdb = new Set<number>()
   for (const { movie, date } of chron) {
     if (ids.has(movie.id) || tmdb.has(movie.tmdb)) throw new Error('Evaluate only deduplicated histories')
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)))
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date
+    )
       throw new Error('Expected a calendar date')
     ids.add(movie.id)
     tmdb.add(movie.tmdb)

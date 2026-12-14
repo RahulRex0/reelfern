@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Star, Upload } from 'lucide-react'
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
 import type { LibraryItem } from '../shared/types'
-import { api, useProfile } from './shared'
+import { api, RequestError, useProfile } from './shared'
 import { HistoryConnection, HistoryGuide } from './history'
 import './library.css'
 
@@ -97,6 +97,7 @@ function Uploader({ changed }: { changed: () => void }) {
   const [upload, setUpload] = useState<Batch>()
   const [offset, setOffset] = useState(0)
   const [reading, setReading] = useState(false)
+  const [uploading, setUploading] = useState(false)
 
   async function read(files: File[]) {
     if (!files.length || busy) return
@@ -140,25 +141,30 @@ function Uploader({ changed }: { changed: () => void }) {
     const total = Math.ceil(current.ratings.length / chunkSize)
     let result = current.result
     await run(async () => {
-      for (let i = current.done; i < total; i++) {
-        const payload = {
-          batch: current.batch,
-          index: i,
-          total,
-          ratings: current.ratings.slice(i * chunkSize, (i + 1) * chunkSize),
+      setUploading(true)
+      try {
+        for (let i = current.done; i < total; i++) {
+          const payload = {
+            batch: current.batch,
+            index: i,
+            total,
+            ratings: current.ratings.slice(i * chunkSize, (i + 1) * chunkSize),
+          }
+          const part = await post<Batch['result'] & { complete: boolean }>('import', payload)
+          result = {
+            added: result.added + part.added,
+            changed: result.changed + part.changed,
+            duplicate: result.duplicate + part.duplicate,
+            conflict: result.conflict + part.conflict,
+          }
+          if (i + 1 === total && !part.complete)
+            throw new Error('Import incomplete. Retry to verify the remaining records.')
+          setUpload({ ...current, done: i + 1, result, complete: part.complete && i + 1 === total })
         }
-        const part = await post<Batch['result'] & { complete: boolean }>('import', payload)
-        result = {
-          added: result.added + part.added,
-          changed: result.changed + part.changed,
-          duplicate: result.duplicate + part.duplicate,
-          conflict: result.conflict + part.conflict,
-        }
-        if (i + 1 === total && !part.complete)
-          throw new Error('Import incomplete. Retry to verify the remaining records.')
-        setUpload({ ...current, done: i + 1, result, complete: part.complete && i + 1 === total })
+        changed()
+      } finally {
+        setUploading(false)
       }
-      changed()
     })
   }
   if (!upload)
@@ -279,7 +285,7 @@ function Uploader({ changed }: { changed: () => void }) {
             </table>
           </div>
           <Pager offset={offset} total={ratings.length} step={10} change={setOffset} />
-          {(done > 0 || busy) && (
+          {(done > 0 || uploading) && (
             <label className="stack tight">
               Uploaded {done} of {total} batches
               <progress value={done} max={total} />
@@ -314,6 +320,9 @@ function Uploader({ changed }: { changed: () => void }) {
 function Imdb({ choose }: { choose: () => void }) {
   const { status, busy, post, run } = useProfile()
   const [value, setValue] = useState(status.imdb ?? '')
+  useEffect(() => {
+    setValue(status.imdb ?? '')
+  }, [status.imdb])
   return (
     <>
       <div>
@@ -331,9 +340,11 @@ function Imdb({ choose }: { choose: () => void }) {
         className="stack"
         onSubmit={(event) => {
           event.preventDefault()
+          const id = value.trim()
+          if (!id) return
           void run(async () => {
-            const { imdb } = await post<{ imdb: string }>('imdb', { id: value.trim() })
-            setValue(imdb)
+            const { imdb } = await post<{ imdb: string | null }>('imdb', { id })
+            setValue(imdb ?? '')
           }, 'IMDb reference saved. Automatic IMDb sync unavailable.')
         }}
       >
@@ -400,7 +411,7 @@ function Manual({ changed }: { changed: () => void }) {
           title="tt followed by 7 to 10 digits"
           value={id}
           onChange={(event) => setId(event.target.value.trim())}
-          maxLength={12}
+          maxLength={40}
           required
           placeholder="tt0000001"
         />
@@ -429,6 +440,7 @@ function Trakt({ changed }: { changed: () => void }) {
   const [warning, setWarning] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const missing = status.removals
+  const activeSelected = selected.filter((id) => missing.includes(id))
   return (
     <>
       <h2>Trakt {status.traktConnected ? 'connected' : status.traktEnabled ? '' : 'unavailable'}</h2>
@@ -483,9 +495,11 @@ function Trakt({ changed }: { changed: () => void }) {
             <label key={id} className="line">
               <input
                 type="checkbox"
-                checked={selected.includes(id)}
+                checked={activeSelected.includes(id)}
                 onChange={(e) =>
-                  setSelected(e.target.checked ? [...selected, id] : selected.filter((s) => s !== id))
+                  setSelected(
+                    e.target.checked ? [...activeSelected, id] : activeSelected.filter((s) => s !== id),
+                  )
                 }
               />
               {id}
@@ -493,11 +507,11 @@ function Trakt({ changed }: { changed: () => void }) {
           ))}
           <button
             type="button"
-            disabled={busy || !selected.length}
+            disabled={busy || !activeSelected.length}
             onClick={() => {
-              if (confirm(`Remove ${selected.length} selected Trakt ratings?`))
+              if (confirm(`Remove ${activeSelected.length} selected Trakt ratings?`))
                 void run(async () => {
-                  await post('removals', { ids: selected })
+                  await post('removals', { ids: activeSelected })
                   setSelected([])
                   changed()
                 }, 'Selected Trakt ratings removed.')
@@ -563,10 +577,11 @@ const sourceLabels: Record<string, string> = {
 const watchDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function Library({ revision, changed }: { revision: number; changed: () => void }) {
-  const { status, busy, post, run } = useProfile()
+  const { status, busy, post, run, signOut } = useProfile()
   const [offset, setOffset] = useState(0)
   const [page, setPage] = useState<Page>()
   const [error, setError] = useState('')
+  const [retryTick, setRetryTick] = useState(0)
   const { counts, nuvio, stremio } = status
   const [sort, setSort] = useState('recent')
   const [filter, setFilter] = useState('all')
@@ -579,6 +594,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
   }
   const cacheKey = [
     revision,
+    retryTick,
     status.lastUpdate,
     counts.movies,
     counts.scored,
@@ -600,12 +616,17 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
         else setPage(data)
       })
       .catch((err) => {
-        if (current) setError(err.message)
+        if (!current) return
+        if (err instanceof RequestError && err.code === 401) {
+          signOut()
+          return
+        }
+        setError(err instanceof Error ? err.message : 'Unable to load library.')
       })
     return () => {
       current = false
     }
-  }, [query, offset, cacheKey])
+  }, [query, offset, cacheKey, signOut])
   function edit(id: string, fields: object) {
     void run(async () => {
       await post('edit', { id, ...fields })
@@ -652,9 +673,12 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
         </span>
       </div>
       {error ? (
-        <p role="alert" className="warning">
-          {error}
-        </p>
+        <div role="alert" className="warning between wrapline">
+          <span>{error}</span>
+          <button type="button" className="plain" onClick={() => setRetryTick((n) => n + 1)}>
+            Try again
+          </button>
+        </div>
       ) : !page ? (
         <p>Loading…</p>
       ) : page.total === 0 ? (

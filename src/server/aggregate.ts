@@ -104,12 +104,15 @@ export async function changes(env: Env, j: Job) {
 export async function directorExamples(env: Env, p: string) {
   const result = await sql(
     env,
-    `WITH credits AS (
-       SELECT c.id,d.value director, row_number() OVER (PARTITION BY d.value ORDER BY c.score DESC,c.id) rn,
-         count(*) OVER (PARTITION BY d.value) n
+    `WITH distinct_directors AS (
+       SELECT DISTINCT c.id,c.score,d.value director
        FROM contributions c,json_each(c.movie,'$.directorIds') d
        WHERE c.profile=? AND c.score>=7
          AND NOT EXISTS(SELECT 1 FROM items i WHERE i.profile=c.profile AND i.id=c.id AND i.hidden=1)
+     ), credits AS (
+       SELECT id,director, row_number() OVER (PARTITION BY director ORDER BY score DESC,id) rn,
+         count(*) OVER (PARTITION BY director) n
+       FROM distinct_directors
      )
      SELECT c.movie FROM credits x JOIN contributions c ON c.profile=? AND c.id=x.id
      WHERE x.n>=2 AND x.rn<=2 ORDER BY x.n DESC,x.director,x.rn LIMIT 6`,
@@ -146,13 +149,15 @@ export function recentQuery(env: Env, p: string) {
   return sql(
     env,
     `WITH observed AS (
-    SELECT id,max(watched_at) at FROM (
-      SELECT id,watched_at FROM history_watches WHERE profile=? AND id IS NOT NULL
+    SELECT w.id,max(w.watched_at) at FROM (
+      SELECT coalesce(w.id,m.id) AS id,w.watched_at FROM history_watches w
+      LEFT JOIN movies m ON w.id IS NULL AND m.tmdb=w.tmdb AND m.data IS NOT NULL
+      WHERE w.profile=? AND (w.id IS NOT NULL OR m.id IS NOT NULL)
       UNION ALL SELECT id,watched_at FROM items WHERE profile=? AND watched=1 AND watched_at IS NOT NULL
-    ) GROUP BY id
+    ) w GROUP BY 1
   ), seeds AS (
-    SELECT w.id,1 priority,w.at at FROM observed w JOIN library l ON l.id=w.id AND l.profile=?
-      WHERE l.hidden=0 AND (l.score IS NULL OR l.score>=7) AND l.kind='movie'
+    SELECT w.id,1 priority,w.at at FROM observed w LEFT JOIN library l ON l.id=w.id AND l.profile=?
+      WHERE coalesce(l.hidden,0)=0 AND (l.score IS NULL OR l.score>=7) AND coalesce(l.kind,'movie')='movie'
     UNION ALL SELECT l.id,0 priority,unixepoch(l.date)*1000 at FROM library l
       WHERE l.profile=? AND l.kind='movie' AND l.score>=7 AND l.hidden=0 AND NOT EXISTS(SELECT 1 FROM observed w WHERE w.id=l.id)
   )

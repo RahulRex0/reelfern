@@ -92,8 +92,14 @@ async function status(env: Env, p: Profile, csrf: string, origin: string) {
 }
 async function readBody(req: Request, url: URL) {
   check(req.headers.get('Origin') === url.origin, 'Use the setup website to make changes.', 403)
-  check(req.headers.get('content-type')?.split(';')[0] === 'application/json', 'Expected JSON.', 415)
-  check(req.body && Number(req.headers.get('content-length')) <= 16384, 'Request too large.', 413)
+  check(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json', 'Expected JSON.', 415)
+  const contentLength = req.headers.get('content-length')
+  check(
+    contentLength === null || (Number.isFinite(Number(contentLength)) && Number(contentLength) <= 16384),
+    'Request too large.',
+    413,
+  )
+  check(req.body, 'Invalid JSON.')
   const reader = req.body.getReader()
   const decoder = new TextDecoder()
   let size = 0,
@@ -180,7 +186,11 @@ export async function api(req: Request, env: Env, url: URL) {
     if (path === '/api/library') return Response.json(await library(env, p.id, url))
     if (path === '/api/export') return exportData(env, p.id)
     check(path === '/api/trakt/callback', 'Unknown action.', 404)
-  } else check(req.headers.get('X-CSRF') === csrf, 'Refresh settings and try again.', 403)
+    const result = await sourceApi(path, req, env, p.id, b)
+    if (result.headers.get('Location')?.endsWith('trakt=connected')) await dispatch(env, p.id, true)
+    return result
+  }
+  check(req.headers.get('X-CSRF') === csrf, 'Refresh settings and try again.', 403)
   if (path === '/api/logout' || path === '/api/delete') {
     if (path === '/api/delete') {
       check(b.confirm === true, 'Confirm deletion first.')
@@ -242,8 +252,8 @@ export async function api(req: Request, env: Env, url: URL) {
     check(changed, 'Refresh already running or paused. Wait at least five minutes between requests.', 429)
   } else {
     const result = await sourceApi(path, req, env, p.id, b)
-    if (['/api/trakt/callback', '/api/trakt/disconnect', '/api/removals'].includes(path))
-      await dispatch(env, p.id, path === '/api/trakt/callback')
+    if (result.ok && (path === '/api/trakt/disconnect' || path === '/api/removals'))
+      await dispatch(env, p.id, false)
     return result
   }
   await dispatch(env, p.id, path === '/api/refresh')

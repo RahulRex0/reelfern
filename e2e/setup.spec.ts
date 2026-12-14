@@ -470,3 +470,95 @@ test('phone-sized library treats ratings as watched and sorts and filters indepe
   await expect(records).toHaveCount(2)
   await remove(page)
 })
+
+test('phone-sized landing switch grid, alert button sizing, cookie recovery flow, and form/library edge cases', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (err) => errors.push(err.message))
+
+  // Desktop: .sample-switch renders 3 columns
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto('/configure')
+  const desktopCols = await page
+    .locator('.sample-switch')
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  expect(desktopCols).toBe(3)
+
+  // Mobile: .sample-switch collapses to 1 column & blocked-cookie alert close button keeps 40px target
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload()
+  const mobileCols = await page
+    .locator('.sample-switch')
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  expect(mobileCols).toBe(1)
+
+  await page.route('**/api/status', (route) => route.fulfill({ status: 401, json: { error: 'Sign in.' } }))
+  await page.route('**/api/recover', (route) => route.fulfill({ status: 200, json: { ok: true } }))
+  await button(page, 'Recover profile').click()
+  await page.getByLabel('Recovery key').fill('a'.repeat(43))
+  await button(page, 'Sign in').click()
+  await expect(page.getByRole('heading', { name: 'Recover your profile' })).toBeVisible()
+  const closeBox = await page.getByLabel('Dismiss error').boundingBox()
+  expect(closeBox?.width ?? 0).toBeGreaterThanOrEqual(38)
+  await page.unroute('**/api/status')
+  await page.unroute('**/api/recover')
+
+  // Real session checks: IMDb whitespace Enter, Manual padded 10-digit ID, Uploader false busy progress, Library Retry
+  await start(page)
+
+  // Manual: pasting space-padded 10-digit ID keeps all 10 digits
+  await button(page, 'Manual').click()
+  const manualInput = page.getByLabel('IMDb movie ID')
+  await manualInput.fill(' tt1234567890')
+  await expect(manualInput).toHaveValue('tt1234567890')
+  await button(page, 'Mark watched').click()
+  await expect(page.getByLabel('Score for tt1234567890')).toBeVisible()
+
+  // IMDb profile: whitespace Enter submit does not wipe reference or throw runtime TypeError
+  await button(page, 'IMDb profile').click()
+  const imdbInput = page.getByLabel('Profile ID or URL')
+  await imdbInput.fill('   ')
+  await imdbInput.press('Enter')
+  await expect(page.getByRole('button', { name: 'Save reference' })).toBeDisabled()
+
+  // Uploader: unrelated Refresh while CSV is staged does not show Upload progress bar
+  await button(page, 'IMDb CSV').click()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'stage.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(`${header}\n5,Film,8,2025-01-01,Movie,tt0000010`),
+  })
+  await expect(button(page, 'Import 1 rating')).toBeVisible()
+  let slowRefresh!: () => void
+  await page.route('**/api/refresh', async (route) => {
+    await new Promise<void>((resolve) => {
+      slowRefresh = resolve
+    })
+    await route.continue()
+  })
+  const refreshed = page.waitForResponse('**/api/refresh')
+  await button(page, 'Refresh').click()
+  await expect(button(page, 'Refresh')).toBeDisabled()
+  await expect(page.getByText(/Uploaded 0 of/)).toHaveCount(0)
+  slowRefresh()
+  await refreshed
+  await page.unroute('**/api/refresh')
+  await button(page, 'Choose another file').click()
+
+  // Library transient error preserves recovery via Try again button
+  let failLib = true
+  await page.route('**/api/library*', (route) => {
+    if (failLib) return route.fulfill({ status: 503, json: { error: 'Temporary library error.' } })
+    return route.continue()
+  })
+  await page.getByLabel('Sort library').selectOption('high')
+  await expect(page.getByText('Temporary library error.')).toBeVisible()
+  failLib = false
+  await button(page, 'Try again').click()
+  await expect(page.locator('.record').first()).toBeVisible()
+  await page.unroute('**/api/library*')
+
+  expect(errors).toEqual([])
+  await remove(page)
+})
