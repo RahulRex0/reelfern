@@ -33,7 +33,11 @@ Only the candidate's coordinates need to be read. A shift in the baseline never 
 
 ## Rows and explanations
 
-The seven row rules are implemented in [the selector](../src/engine/index.ts). Each row holds up to 24 films. Hidden Gems uses a vote count below the pool median. New Releases looks back 365 days. A favorite director must have at least two ratings of 7 or higher. The language row checks the original language. Exploration requires a positive feature link beyond country, era or runtime and some distance from the closest favorite. The Because row requires meaningful overlap with one specific favorite.
+The seven row rules are implemented in [the selector](../src/engine/index.ts). Each row holds up to 24 films. Hidden Gems uses a vote count below the pool median. New Releases looks back 365 days. A favorite director must have at least two ratings of 7 or higher. Exploration requires a positive feature link beyond country, era or runtime and some distance from the closest favorite. The Because row requires meaningful overlap with one specific favorite.
+
+Each profile can choose up to four regional catalogs, including a combination of languages and countries. For each enabled choice, the [TMDB adapter](../src/providers/tmdb.ts) requests [Discover](https://developer.themoviedb.org/reference/discover-movie) with `with_original_language` or `with_origin_country`. The selector checks each movie's original language or list of origin countries against the selected code. A country can include multiple languages, and a language can span countries. In personalized mode, regional films must have positive affinity. A small or empty row is possible when few eligible titles are left.
+
+All active sources take turns adding candidates to the same pool of up to 60 live movies. This bounds detail lookups and gives each regional query a chance to contribute. The first regional row keeps the manifest ID `language`, with its stored results keyed by the actual choice so a new label cannot expose a different region's previous results.
 
 For You begins with affinity. The slider increases a novelty bonus and a penalty for nearby repeats of a franchise, director, genre or language. IMDb IDs resolve ties. An empty history gets a labeled discovery row seeded by popularity. With no rating above 5, the engine excludes high average similarity and labels exploratory choices.
 
@@ -52,7 +56,7 @@ In the deterministic 200-film fixture, the first 160 ratings trained the model a
 | ReelFern | 20 | 20 | 0 |
 | Popularity | 20 | 10 | 7 |
 
-Local Node 22.22.2 timings below measure wall time for the pure in-memory functions, with 80 fixture candidates, 12 examples and 190 iterations after 10 warmups. They omit D1, JSON, networking and workflow overhead. Cloudflare CPU measurements require a live deployment.
+Local Node 22.22.2 timings below measure wall time for the pure in-memory functions, with 80 fixture candidates, 12 examples and 190 iterations after 10 warmups. They omit D1, JSON, networking and workflow overhead. See the [usage report](usage.md) for Cloudflare CPU samples.
 
 | Matched films | Median aggregate rebuild | Median ranking | 95th percentile ranking |
 | ---: | ---: | ---: | ---: |
