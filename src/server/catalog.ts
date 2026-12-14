@@ -31,6 +31,20 @@ export function readPicks(result: D1Result<Record<string, unknown>>) {
 export async function tv(request: Request, env: Env, url: URL) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   check(request.method === 'GET', 'Read only.', 405)
+  if (url.pathname === '/manifest.json') {
+    return Response.json({
+      id,
+      version: '1.1.0',
+      name: 'ReelFern',
+      description: `Personal movie shelves from your IMDb ratings, Stremio and Nuvio watch history. Configure at ${url.origin}/configure`,
+      logo: `${url.origin}/icon.svg`,
+      types: ['movie'],
+      resources: ['catalog'],
+      idPrefixes: ['tt'],
+      catalogs: [],
+      behaviorHints: { configurable: true, configurationRequired: true },
+    })
+  }
   const match = /^\/a\/([A-Za-z0-9_-]{43})\/(.+)$/.exec(url.pathname)
   check(match, 'Unknown link.', 404)
   if (match[2] === 'configure')

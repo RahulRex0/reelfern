@@ -6,7 +6,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": {"enabled":false},
-  "assets": {"directory":"./dist","binding":"ASSETS","not_found_handling":"none","run_worker_first":["/configure","/a/*","/api/*"]},
+  "assets": {"directory":"./dist","binding":"ASSETS","not_found_handling":"none","run_worker_first":["/configure","/manifest.json","/a/*","/api/*"]},
   "d1_databases": [{"binding":"DB","database_name":"reelfern","database_id":"00000000-0000-0000-0000-000000000000","migrations_dir":"migrations"}],
   "workflows": [{"name":"reelfern-refresh","binding":"REFRESH_WORKFLOW","class_name":"RefreshWorkflow"}],
   "triggers":{"crons":["0 * * * *"]}

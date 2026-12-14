@@ -1,6 +1,34 @@
 import { useState } from 'react'
 import { Download, KeyRound, LogOut, RefreshCw, Trash2, Unlink } from 'lucide-react'
+import { qrMatrix } from './qr'
 import { dateLabel, Secret, useProfile } from './shared'
+
+function QrCode({ value, label }: { value: string; label: string }) {
+  const matrix = qrMatrix(value)
+  if (!matrix) return null
+  const n = matrix.length
+  const cells: string[] = []
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (matrix[r][c]) cells.push(`M${c},${r}h1v1h-1z`)
+    }
+  }
+  return (
+    <div className="qr-box">
+      <svg
+        viewBox={`-3 -3 ${n + 6} ${n + 6}`}
+        width={156}
+        height={156}
+        role="img"
+        aria-label={label}
+        shapeRendering="crispEdges"
+      >
+        <rect x={-3} y={-3} width={n + 6} height={n + 6} fill="#ffffff" rx={2} />
+        <path d={cells.join('')} fill="#0b1512" />
+      </svg>
+    </div>
+  )
+}
 
 export function Install() {
   const { manifest, remember, post, run, busy, status } = useProfile()
@@ -34,7 +62,15 @@ export function Install() {
           picks update.
         </p>
         {manifest ? (
-          <Secret key={manifest} label="Manifest URL" value={manifest} copy="Copy link" masked={false} />
+          <div className="qr-wrap">
+            <div className="stack tight qr-copy">
+              <Secret key={manifest} label="Manifest URL" value={manifest} copy="Copy link" masked={false} />
+              <p className="small">
+                Scan the QR code with your phone to open or paste this link in Stremio or Nuvio.
+              </p>
+            </div>
+            <QrCode value={manifest} label="QR code for TV manifest URL" />
+          </div>
         ) : (
           <p className="warning">
             {status.hasLink

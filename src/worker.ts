@@ -20,7 +20,7 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, Payload> {
 }
 async function fetchWorker(request: Request, env: Env) {
   const url = new URL(request.url)
-  const addon = url.pathname.startsWith('/a/')
+  const addon = url.pathname.startsWith('/a/') || url.pathname === '/manifest.json'
   let response: Response
   try {
     if (fixture(env) && !local(url)) throw new ApiError('Local fixtures only.', 403)

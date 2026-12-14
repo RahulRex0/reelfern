@@ -5,6 +5,7 @@ import { advance, dispatch, scheduled, type Payload } from '../src/server/jobs'
 import { day, sql } from '../src/server/common'
 import { defaults, ROWS, type Rating, type Status } from '../src/shared/types'
 import { fixtureMovie } from '../src/engine/fixtures'
+import { qrMatrix } from '../src/ui/qr'
 import { meter } from './meter'
 
 const origin = 'http://localhost'
@@ -69,6 +70,38 @@ function harness() {
   }
   return { queue, bindings, finish, request, user, page }
 }
+it('serves a public configurable root manifest with CORS for Stremio directories and builds valid TV QR matrices', async () => {
+  const { request } = harness()
+  const preflight = await request('/manifest.json', '', undefined, '', { Origin: 'https://web.stremio.com' })
+  expect(preflight.status).toBe(200)
+  expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*')
+  const manifest = (await preflight.json()) as {
+    id: string
+    catalogs: unknown[]
+    behaviorHints: { configurable: boolean; configurationRequired: boolean }
+  }
+  expect(manifest.id).toBe('io.github.rahulrex0.reelfern')
+  expect(manifest.catalogs).toEqual([])
+  expect(manifest.behaviorHints).toEqual({ configurable: true, configurationRequired: true })
+
+  const optionsRes = await worker.fetch(
+    new Request(new URL('/manifest.json', origin), { method: 'OPTIONS' }),
+    { DB: env.DB, FIXTURES: 'local' } as unknown as Env,
+  )
+  expect(optionsRes.status).toBe(204)
+  expect(optionsRes.headers.get('Access-Control-Allow-Origin')).toBe('*')
+
+  const sampleUrl = `https://reelfern.rahulrex551.workers.dev/a/${'a'.repeat(43)}/manifest.json`
+  const grid = qrMatrix(sampleUrl)
+  expect(grid).not.toBeNull()
+  expect(grid?.length).toBe(37)
+  // Top-left finder core + dark module at (n - 8, 8)
+  expect(grid?.[0].slice(0, 7)).toEqual([true, true, true, true, true, true, true])
+  expect(grid?.[3][3]).toBe(true)
+  expect(grid?.[37 - 8][8]).toBe(true)
+  expect(qrMatrix('x'.repeat(300))).toBeNull()
+})
+
 it('keeps a digest-only TV credential separate from settings, rejects CSRF and deletes pending data', async () => {
   const { request, user, finish } = harness()
   const a = await user()

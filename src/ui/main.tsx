@@ -190,7 +190,31 @@ function App() {
       go('Ratings')
     })
   }
-  const signedIn = status && !key
+  const signedIn = !!status
+  const keyBanner = key && status ? (
+    <section className="panel key-banner stack tight" aria-label="Save your recovery key">
+      <div className="between wrapline">
+        <div className="line">
+          <KeyRound className="accent" />
+          <h2>Save your recovery key</h2>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setKey('')
+          }}
+        >
+          I’ve saved my key <ArrowRight />
+        </button>
+      </div>
+      <p className="small">
+        Save this key in a password manager before signing out. You can start importing ratings or linking your
+        TV right below.
+      </p>
+      <Secret label="Recovery key" value={key} copy="Copy key" />
+    </section>
+  ) : null
   return (
     <>
       <header className="site wrap">
@@ -266,7 +290,7 @@ function App() {
           <div className="center" role="status">
             <LoaderCircle className="spin" /> Loading ReelFern…
           </div>
-        ) : key ? (
+        ) : key && !status ? (
           <div className="panel gate stack">
             <KeyRound className="big accent" />
             <h1>Save your recovery key</h1>
@@ -280,12 +304,7 @@ function App() {
               disabled={busy}
               onClick={() => {
                 setKey('')
-                if (!status) {
-                  // Keep the sign-in error visible. A new profile already exists.
-                  setRecover(true)
-                  return
-                }
-                go('Ratings')
+                setRecover(true)
               }}
             >
               I’ve saved my key <ArrowRight />
@@ -314,7 +333,10 @@ function App() {
               post: (path, body = {}) => api(path, body, status.csrf),
             }}
           >
-            <Dashboard view={view} />
+            <div className="stack">
+              {keyBanner}
+              <Dashboard view={view} />
+            </div>
           </Profile.Provider>
         )}
       </main>
@@ -349,6 +371,90 @@ function App() {
   )
 }
 
+const SAMPLES = {
+  'for-you': {
+    label: 'For You',
+    note: 'Blends your ratings, semantic plot similarity, and recent watches while excluding watched titles.',
+    films: [
+      {
+        title: 'Prisoners',
+        year: '2013',
+        genres: 'Thriller · Drama',
+        reason:
+          'Shares moral tension and atmospheric pacing with “Zodiac” and “Se7en”, matching your top thriller ratings.',
+      },
+      {
+        title: 'Arrival',
+        year: '2016',
+        genres: 'Sci-Fi · Drama',
+        reason:
+          'Pairs contemplative, character-driven sci-fi with nonlinear storytelling similar to “Interstellar”.',
+      },
+      {
+        title: 'Memories of Murder',
+        year: '2003',
+        genres: 'Crime · Mystery',
+        reason:
+          'Investigative obsession and grounded character drama closely aligned with your recent crime watches.',
+      },
+    ],
+  },
+  because: {
+    label: 'Because You Watched The Dark Knight',
+    note: 'Automatically updates from what you actually finished in Stremio or Nuvio.',
+    films: [
+      {
+        title: 'Heat',
+        year: '1995',
+        genres: 'Crime · Drama',
+        reason:
+          'Echoes the cat-and-mouse urban duel and conflicted protagonists that made “The Dark Knight” stand out.',
+      },
+      {
+        title: 'Nightcrawler',
+        year: '2014',
+        genres: 'Thriller · Crime',
+        reason:
+          'Nocturnal city atmosphere and morally uncompromising tension aligned with your recent watches.',
+      },
+      {
+        title: 'Sicario',
+        year: '2015',
+        genres: 'Action · Thriller',
+        reason:
+          'Taut escalation and brooding score paired with bleak moral stakes similar to “The Dark Knight”.',
+      },
+    ],
+  },
+  explore: {
+    label: 'Outside Your Comfort Zone',
+    note: 'Excludes everything in For You so exploration rows genuinely broaden your feed.',
+    films: [
+      {
+        title: 'Past Lives',
+        year: '2023',
+        genres: 'Drama · Romance',
+        reason:
+          'A stretch beyond your usual thrillers, swapping suspense for quiet emotional restraint and character study.',
+      },
+      {
+        title: 'The Holdovers',
+        year: '2023',
+        genres: 'Comedy · Drama',
+        reason:
+          'An exploratory change of pace centered on sharp dialogue, warmth, and unlikely mentorship.',
+      },
+      {
+        title: 'Anatomy of a Fall',
+        year: '2023',
+        genres: 'Drama · Mystery',
+        reason:
+          'A stretch into European courtroom drama that keeps the psychological ambiguity your ratings favor.',
+      },
+    ],
+  },
+} as const
+
 function Welcome({
   recover,
   busy,
@@ -358,6 +464,7 @@ function Welcome({
   busy: boolean
   enter: (value?: string) => void
 }) {
+  const [sample, setSample] = useState<keyof typeof SAMPLES>('for-you')
   if (recover)
     return (
       <form
@@ -379,6 +486,7 @@ function Welcome({
         </button>
       </form>
     )
+  const preview = SAMPLES[sample]
   return (
     <>
       <section className="hero">
@@ -393,15 +501,15 @@ function Welcome({
             <em>Your next film.</em>
           </h1>
           <p>
-            Turn your IMDb ratings into personal movie rows on your TV. Discover unseen films and see why each
-            one fits.
+            Turn your IMDb ratings, Stremio, and Nuvio watch history into personal movie rows on your TV.
+            Already-watched films stay hidden, and every pick explains why it fits.
           </p>
           <button className="primary cta" type="button" disabled={busy} onClick={() => enter()}>
             Create profile {busy ? <LoaderCircle className="spin" /> : <ArrowRight />}
           </button>
           <span className="small privacy">
             <LockKeyhole />
-            Private by default. No email needed.
+            Free &amp; private by default. No email needed.
           </span>
         </div>
         <div className="art" aria-hidden="true">
@@ -413,18 +521,51 @@ function Welcome({
       <section className="steps" aria-label="How it works">
         <div>
           <Upload />
-          <h2>Import your ratings</h2>
-          <p>Choose your IMDb export or rate movies individually.</p>
+          <h2>Import or connect history</h2>
+          <p>Drop your IMDb CSV or link Stremio (including Facebook login) and Nuvio watch history.</p>
         </div>
         <div>
           <Star />
-          <h2>Shape your rows</h2>
-          <p>Pick languages and countries, review matches and tune how far to explore.</p>
+          <h2>Hybrid AI recommendations</h2>
+          <p>Combines rating math, semantic plot similarity, regional catalogs, and clear explanations.</p>
         </div>
         <div>
           <TvMinimal />
           <h2>Connect your TV</h2>
-          <p>Install one private link. Your rows update even with your computer off.</p>
+          <p>Copy or scan one link into Stremio or Nuvio. Your rows refresh automatically while you’re away.</p>
+        </div>
+      </section>
+      <section className="panel stack sample-section" aria-label="Interactive sample preview">
+        <div className="between wrapline">
+          <div>
+            <h2>Sample TV rows</h2>
+            <p className="small">Preview · Semantic matching on · {preview.note}</p>
+          </div>
+          <div className="switch sample-switch">
+            {(Object.keys(SAMPLES) as (keyof typeof SAMPLES)[]).map((id) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={sample === id}
+                onClick={() => setSample(id)}
+              >
+                {SAMPLES[id].label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="sample-picks">
+          {preview.films.map((film) => (
+            <article key={film.title} className="sample-card stack tight">
+              <div className="between">
+                <h3>
+                  {film.title} <small>{film.year}</small>
+                </h3>
+              </div>
+              <span className="small accent">{film.genres}</span>
+              <p className="small">{film.reason}</p>
+            </article>
+          ))}
         </div>
       </section>
     </>

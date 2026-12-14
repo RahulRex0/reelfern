@@ -488,6 +488,57 @@ button.cta {
 .secret [role="status"]:empty {
   display: none;
 }
+.qr-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.qr-copy {
+  flex: 1;
+  min-width: 0;
+}
+.qr-box {
+  flex: 0 0 auto;
+  line-height: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+.key-banner {
+  border-color: #467859;
+  background: linear-gradient(180deg, #172b23, #13221c);
+}
+.sample-section {
+  margin-bottom: 36px;
+}
+.sample-switch {
+  grid-template-columns: repeat(3, 1fr);
+}
+.sample-picks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.sample-card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(11, 21, 18, 0.55);
+}
+@media (max-width: 780px) {
+  .qr-wrap {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .qr-box {
+    align-self: center;
+  }
+  .sample-switch,
+  .sample-picks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .alert,
 .warning {
   padding: 13px 17px;

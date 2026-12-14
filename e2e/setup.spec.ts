@@ -80,6 +80,7 @@ test('desktop drag-and-drop, interrupted upload, review, preferences and private
   const input = page.getByLabel('Manifest URL', { exact: true })
   const link = await input.inputValue()
   expect(link.endsWith('/manifest.json') && !link.includes(key)).toBe(true)
+  await expect(page.getByRole('img', { name: 'QR code for TV manifest URL' })).toBeVisible()
   const manifest = await page.request.get(link)
   expect(manifest.ok()).toBe(true)
   const { catalogs } = await manifest.json()
@@ -107,6 +108,11 @@ test('desktop drag-and-drop, interrupted upload, review, preferences and private
 
 test('phone-sized setup, IMDb fallback, file picker, manual override and recovery', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/configure')
+  await expect(page.getByRole('heading', { name: 'Sample TV rows' })).toBeVisible()
+  await button(page, 'Outside Your Comfort Zone').click()
+  await expect(page.getByText('Past Lives')).toBeVisible()
+  await fits(page)
   const key = await start(page)
   await fits(page)
   await button(page, 'Trakt').click()

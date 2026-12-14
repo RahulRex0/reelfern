@@ -1,6 +1,6 @@
 # ReelFern
 
-[Set up ReelFern](https://reelfern.rahulrex551.workers.dev/configure) · [Ratings and watch history](docs/sources.md) · [How recommendations work](docs/engine.md) · [Free-plan measurements](docs/usage.md) · [Workers AI budget](docs/ai-budget.md)
+[Set up ReelFern](https://reelfern.rahulrex551.workers.dev/configure) · [Stremio directory manifest](https://reelfern.rahulrex551.workers.dev/manifest.json) · [Ratings and watch history](docs/sources.md) · [How recommendations work](docs/engine.md) · [Free-plan measurements](docs/usage.md) · [Workers AI budget](docs/ai-budget.md)
 
 ReelFern turns your movie ratings and optional watch history into personal catalogs for Stremio and Nuvio. Pick languages and countries, see why a film fits, and install one private link. Cloudflare updates the rows while your computer is off. Your existing providers handle playback.
 
