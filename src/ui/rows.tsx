@@ -48,7 +48,7 @@ export function Rows() {
         {shown === 'because' && favorite && (
           <p>
             Inspired by recent watches, starting with <strong>{favorite}</strong>.{' '}
-            {preferences.exposeFavorite ? 'This title is visible on your TV.' : 'This title stays private.'}
+            {preferences.exposeFavorite ? 'This title is shown on your TV.' : 'This title is hidden on your TV.'}
           </p>
         )}
         {shown === 'explore' && <p className="small">A different direction with a link to your taste. Films in For You stay out of this row.</p>}

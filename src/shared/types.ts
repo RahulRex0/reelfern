@@ -40,7 +40,7 @@ export interface Preferences {
 export const defaults: Preferences = {
   language: 'ml',
   exploration: 30,
-  exposeFavorite: false,
+  exposeFavorite: true,
   rows: Object.keys(ROWS) as RowId[],
 }
 export interface PickMovie extends Movie {
@@ -111,6 +111,7 @@ export interface Status {
   sourceError?: string
   hasLink: boolean
   linkFingerprint: string | null
+  manifest?: string
 }
 
 // Language and country are independent dimensions. Use the original language

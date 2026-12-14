@@ -15,7 +15,7 @@ export function Install() {
     void run(async () => {
       const result = await post<{ manifest: string }>('rotate')
       remember(result.manifest)
-    }, 'A new private link is ready. Save it before closing this tab.')
+    }, 'A new TV link is ready.')
   }
   function revoke() {
     if (!confirm('Revoke your TV link? All installed copies will stop working.')) return
@@ -28,17 +28,17 @@ export function Install() {
   return (
     <div className="stack">
       <section className="panel stack">
-        <h2>Private TV link</h2>
+        <h2>TV link</h2>
         <p>
-          Anyone with this link can read your movie rows. The link stays the same when your picks update. Keep
-          a copy before closing the tab.
+          Install this link in Stremio or Nuvio to show your movie rows. The link stays the same when your
+          picks update.
         </p>
         {manifest ? (
-          <Secret key={manifest} label="Manifest URL" value={manifest} copy="Copy link" />
+          <Secret key={manifest} label="Manifest URL" value={manifest} copy="Copy link" masked={false} />
         ) : (
           <p className="warning">
             {status.hasLink
-              ? 'Your installed link still works. This tab has no copy and the server only keeps a digest. Replace the link if you’ve lost it.'
+              ? 'Your installed link still works. Older links created before this update were not stored on the server; click Replace link once to save and show a new link here.'
               : 'No active TV link. Generate one to install ReelFern.'}
           </p>
         )}

@@ -27,7 +27,7 @@ const stages: Record<string, string> = {
   score: 'Scoring candidates',
   publish: 'Saving your rows',
 }
-async function status(env: Env, p: Profile, csrf: string) {
+async function status(env: Env, p: Profile, csrf: string, origin: string) {
   const prefs: Preferences = JSON.parse(p.preferences)
   // One D1 round trip for counts, progress and all enabled previews, even
   // with four regional rows. Each page uses the same exclusions as the TV.
@@ -86,6 +86,7 @@ async function status(env: Env, p: Profile, csrf: string) {
     favorite: p.favorite ?? undefined,
     hasLink: !!p.token,
     linkFingerprint: p.token?.slice(0, 16) ?? null,
+    manifest: p.link_token ? manifest(origin, p.link_token) : undefined,
     ...(await sourceStatus(env, p.id)),
   } satisfies Status)
 }
@@ -136,10 +137,11 @@ export async function api(req: Request, env: Env, url: URL) {
       id = crypto.randomUUID()
       await sql(
         env,
-        'INSERT INTO profiles(id,recovery,token,preferences,fixture,next_due) VALUES(?,?,?,?,?,?)',
+        'INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due) VALUES(?,?,?,?,?,?,?)',
         id,
         await digest(key),
         await digest(token),
+        token,
         JSON.stringify(defaults),
         Number(fixture(env)),
         now,
@@ -174,7 +176,7 @@ export async function api(req: Request, env: Env, url: URL) {
   check(p, 'Session expired.', 401)
   const csrf = await digest(`csrf:${sid}`)
   if (!post) {
-    if (path === '/api/status') return status(env, p, csrf)
+    if (path === '/api/status') return status(env, p, csrf, url.origin)
     if (path === '/api/library') return Response.json(await library(env, p.id, url))
     if (path === '/api/export') return exportData(env, p.id)
     check(path === '/api/trakt/callback', 'Unknown action.', 404)
@@ -188,7 +190,13 @@ export async function api(req: Request, env: Env, url: URL) {
   }
   if (path === '/api/revoke' || path === '/api/rotate') {
     const token = path.endsWith('rotate') ? random() : null
-    await sql(env, 'UPDATE profiles SET token=? WHERE id=?', token ? await digest(token) : null, p.id).run()
+    await sql(
+      env,
+      'UPDATE profiles SET token=?,link_token=? WHERE id=?',
+      token ? await digest(token) : null,
+      token,
+      p.id,
+    ).run()
     return Response.json(token ? { manifest: manifest(url.origin, token) } : { ok: true })
   }
   const importing = path === '/api/import'

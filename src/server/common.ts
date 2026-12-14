@@ -17,6 +17,7 @@ export type Profile = {
   stremio?: number
   id: string
   token: string | null
+  link_token?: string | null
   preferences: string
   active: string | null
   revision: number

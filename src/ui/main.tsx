@@ -91,12 +91,16 @@ function App() {
         setLoadFailed(false)
         session.current = next.csrf
         setStatus(next)
-        let saved = link.current
-        try {
-          saved ||= sessionStorage.getItem(storageKey) ?? ''
-        } catch {}
-        const valid = await verifies(saved, next.linkFingerprint).catch(() => false)
-        if (tick === generation.current) remember(valid ? saved : '')
+        if (next.manifest) {
+          remember(next.manifest)
+        } else {
+          let saved = link.current
+          try {
+            saved ||= sessionStorage.getItem(storageKey) ?? ''
+          } catch {}
+          const valid = await verifies(saved, next.linkFingerprint).catch(() => false)
+          if (tick === generation.current) remember(valid ? saved : '')
+        }
       } catch (err) {
         if (tick !== generation.current) return
         if (err instanceof RequestError && err.code === 401) {
@@ -129,19 +133,18 @@ function App() {
     document.addEventListener('visibilitychange', check)
     return () => document.removeEventListener('visibilitychange', check)
   }, [reload])
-  const polling = !!status?.progress && !status.retryAt
+  const polling = !!(status?.progress || status?.nuvio.syncing || status?.stremio.syncing) && !status?.retryAt
   useEffect(() => {
     if (!polling) return
-    // Status includes a fresh count from D1. Avoid tight polling on long jobs.
     let cancelled = false
     let timer: number
-    const schedule = (delay: number) => {
+    const schedule = () => {
       timer = window.setTimeout(async () => {
         if (!document.hidden && !active.current) await reload()
-        if (!cancelled) schedule(Math.min(60000, delay * 2))
-      }, delay)
+        if (!cancelled) schedule()
+      }, 3000)
     }
-    schedule(4000)
+    schedule()
     return () => {
       cancelled = true
       window.clearTimeout(timer)
@@ -429,7 +432,7 @@ function Welcome({
 }
 
 function Dashboard({ view }: { view: View }) {
-  const { status, busy, run, post, reload } = useProfile()
+  const { status, busy, run, post } = useProfile()
   const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
   return (
     <div className="stack dashboard">
@@ -450,10 +453,10 @@ function Dashboard({ view }: { view: View }) {
           }
         </h1>
         {progress && !retryAt ? (
-          <button type="button" disabled={busy} onClick={reload}>
+          <span className="line small" role="status" aria-live="polite">
             <RefreshCw className="spin" />
-            Check status
-          </button>
+            Updating automatically…
+          </span>
         ) : (
           <button
             type="button"

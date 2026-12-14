@@ -86,7 +86,15 @@ it('keeps a digest-only TV credential separate from settings, rejects CSRF and d
   expect(JSON.stringify(profile)).not.toContain(a.manifest.split('/')[4])
   await a.load(profileScores(4))
   const recover = await user(a.key)
-  expect((await recover.status()).counts.movies).toBe(36)
+  const recoveredStatus = await recover.status()
+  expect(recoveredStatus.counts.movies).toBe(36)
+  expect(recoveredStatus.manifest).toBe(a.manifest)
+  const rotated = (await (await recover.post('rotate')).json()) as { manifest: string }
+  expect(rotated.manifest).not.toBe(a.manifest)
+  expect((await recover.status()).manifest).toBe(rotated.manifest)
+  expect((await request(a.manifest)).status).toBe(404)
+  await recover.post('revoke')
+  expect((await recover.status()).manifest).toBeUndefined()
   const output = (await (await request('/api/export', recover.cookie)).json()) as { ratings: Rating[] }
   expect(output.ratings).toHaveLength(36)
   expect(JSON.stringify(output)).not.toContain(a.key)
@@ -123,7 +131,7 @@ it('supports opposing tastes and stable private catalog pages with indexed exclu
     catalogs: { name: string; id: string; extra: unknown[] }[]
   }
   expect(manifest.catalogs.map((r) => r.id)).toEqual(Object.keys(ROWS))
-  expect(manifest.catalogs[1].name).toBe(ROWS.because)
+  expect(manifest.catalogs[1].name).toBe(`Because You Watched ${(await a.status()).favorite}`)
   for (const { id } of manifest.catalogs) {
     const first = await page(a.manifest, id)
     expect((await page(a.manifest, id, '/skip%3D1'))[0]?.id).toBe(first[1]?.id)

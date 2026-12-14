@@ -60,10 +60,20 @@ export function useProfile() {
   return context
 }
 
-export function Secret({ label, value, copy }: { label: string; value: string; copy: string }) {
+export function Secret({
+  label,
+  value,
+  copy,
+  masked = true,
+}: {
+  label: string
+  value: string
+  copy: string
+  masked?: boolean
+}) {
   const field = useRef<HTMLInputElement>(null)
   const [result, setResult] = useState('')
-  const [reveal, setReveal] = useState(false)
+  const [reveal, setReveal] = useState(!masked)
   async function copyValue() {
     try {
       await navigator.clipboard.writeText(value)
@@ -82,16 +92,18 @@ export function Secret({ label, value, copy }: { label: string; value: string; c
     <div className="secret stack tight">
       <div className="between">
         <strong>{label}</strong>
-        <button className="plain" type="button" onClick={() => setReveal(!reveal)}>
-          {reveal ? 'Hide' : 'Show'}
-        </button>
+        {masked && (
+          <button className="plain" type="button" onClick={() => setReveal(!reveal)}>
+            {reveal ? 'Hide' : 'Show'}
+          </button>
+        )}
       </div>
       <div className="line">
         <input
           ref={field}
           aria-label={label}
           readOnly
-          value={reveal ? value : '••••••••••••••••••••••••'}
+          value={reveal || !masked ? value : '••••••••••••••••••••••••'}
           onFocus={(event) => event.currentTarget.select()}
           spellCheck={false}
         />
