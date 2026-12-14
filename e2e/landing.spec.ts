@@ -17,6 +17,14 @@ test.describe('Public landing page without JavaScript', () => {
   })
 })
 
+test('the sample fits a small phone even if the stylesheet fails to load', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.route('**/*.css', (route) => route.abort())
+  await page.goto('/')
+  await expect(page.locator('#preview h2')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
 test('mobile visitors reach private setup without a profile check on the public page', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const statusCalls: string[] = []
@@ -27,6 +35,7 @@ test('mobile visitors reach private setup without a profile check on the public 
   await expect(page).toHaveURL('/')
   const setup = page.locator('a[href="/configure"]:visible').first()
   await expect(setup).toBeVisible()
+  await expect(page.locator('header')).toHaveCSS('display', 'flex')
   await page.evaluate(() => document.fonts.ready)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   expect(statusCalls).toHaveLength(0)
