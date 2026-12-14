@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 600">
+  <title>The Last Light — illustrated film poster</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#af3029"/><stop offset=".32" stop-color="#fa6640"/><stop offset=".64" stop-color="#ffd890"/><stop offset="1" stop-color="#b55543"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".15" y2="1">
+      <stop stop-color="#ffc679"/><stop offset=".24" stop-color="#dd714a"/><stop offset=".76" stop-color="#40353e"/><stop offset="1" stop-color="#112d34"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff6cb"/><stop offset="1" stop-color="#ffc96f"/>
+    </linearGradient>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".6" numOctaves="3" stitchTiles="stitch"/></filter>
+    <path id="pine" d="M0 0-4 18-2 17-7 31-4 30-10 42-5 41-12 54-8 53-15 68-7 65-18 81-8 79-21 93-1 88V99H1V88L21 93 8 77 18 81 8 65 15 68 8 53 12 54 5 40 10 42 4 30 7 31 2 17 4 18Z"/>
+    <g id="forest">
+      <use xlink:href="#pine" transform="translate(0 15) scale(.83)"/>
+      <use xlink:href="#pine" transform="translate(18 30) scale(.72)"/>
+      <use xlink:href="#pine" transform="translate(33 3)"/>
+      <use xlink:href="#pine" transform="translate(47 25) scale(.76)"/>
+      <use xlink:href="#pine" transform="translate(59 12) scale(.92)"/>
+      <use xlink:href="#pine" transform="translate(76 29) scale(.74)"/>
+      <use xlink:href="#pine" transform="translate(84 8) scale(.95)"/>
+      <use xlink:href="#pine" transform="translate(102 18) scale(.87)"/>
+      <path d="M0 88H102V106H0Z"/>
+    </g>
+  </defs>
+  <rect width="400" height="600" fill="url(#sky)"/>
+  <circle cx="204" cy="284" r="104" fill="url(#sun)"/>
+  <path fill="#fff4c0" opacity=".48" d="M0 213l66-3 66 6-34 1-98-2M400 185l-78 2-16 2-30 1 124-1M224 205l38-4h112l-71 4zM64 248l86-2 34 4Z"/>
+  <path fill="#f49053" d="M0 158l25 28 39 25 9 14 33 17 25 24 29 16 17 13 26 9 47-26 10 2 41-41 16-3 68-69 15-6v282H0Z"/>
+  <path fill="#ce5240" d="M0 188l29 30 21 12 13 19 28 16 19 3 20 22 22 3 34 22 30 6 59-24 22-15 12 2 49-37 16-3 26-24v212H0Z"/>
+  <path fill="#9f3f38" d="M0 235l31 40 49 23 16-5 23 7 34 24 57 20 60-21 17-7 25-3 47-39 41-14v162H0Z"/>
+  <path fill="#653339" d="m0 285 20 16 55 6 15 10 42 18 30 2 80 37H0ZM400 315l-42 1-68 25-20-1-79 36h209Z"/>
+  <g fill="#653339">
+    <use xlink:href="#forest" transform="translate(6 255) skewY(17) scale(.55)"/>
+    <use xlink:href="#forest" transform="translate(65 288) skewY(21) scale(.32)"/>
+    <use xlink:href="#forest" transform="translate(105 308) skewY(18) scale(.22)"/>
+    <use xlink:href="#forest" transform="translate(126 321) skewY(17) scale(.2)"/>
+    <use xlink:href="#forest" transform="translate(395 239) skewY(-19) scale(-.81 .81)"/>
+    <use xlink:href="#forest" transform="translate(315 303) skewY(-15) scale(-.4 .4)"/>
+    <use xlink:href="#forest" transform="translate(278 324) skewY(-15) scale(-.2 .2)"/>
+  </g>
+  <rect y="368" width="400" height="232" fill="url(#water)"/>
+  <path fill="#ffdb89" d="M165 370h111l-47 3 21 5-27-1-38 4 18 3-59-3 57-6ZM127 386h130l-58 3 30 3-34 3 36 5-57-1 43-6ZM137 404h99l-49 5h-17ZM176 424l49-3-8 4 21 6-42-3ZM178 462h67l-33 2Z"/>
+  <path fill="#382933" d="M0 300 58 343 83 343 123 366 180 378H0ZM400 322l-49 15-55 34-47 13h151Z"/>
+  <g fill="#382933">
+    <use xlink:href="#forest" transform="translate(3 239) skewY(25) scale(.8)"/>
+    <use xlink:href="#forest" transform="translate(80 302) skewY(22) scale(.5)"/>
+    <use xlink:href="#forest" transform="translate(122 348) skewY(16) scale(.21)"/>
+    <use xlink:href="#forest" transform="translate(400 205) skewY(-25) scale(-1.2 1.2)"/>
+    <use xlink:href="#forest" transform="translate(292 350) skewY(-15) scale(-.28 .28)"/>
+  </g>
+  <path fill="#432d34" opacity=".7" d="M0 375h153L36 395l71 1-77 13 47 5-77 16ZM400 380H275l80 19-59 10 70 6-42 13 76 10Z"/>
+  <path stroke="#e98351" opacity=".7" stroke-width="2" d="M12 386h107m144 4h102m-248 6h34m-12 28H75m-13 6H14m108 10h53m-7 18H86m166-9h91m-73-25h36m-95 74h39m-153-22h50"/>
+  <path fill="#12222c" d="M156 456q47 10 95-4l-18 17h-56Z"/>
+  <path fill="#12222c" d="M200 458v-13l-7-4 4-4 4-10 10-1 6 5 4 24-5 3-10-13 2 13Z"/>
+  <circle cx="205" cy="422" r="6" fill="#12222c"/>
+  <path stroke="#12222c" stroke-width="3" d="m187 432 54 30"/>
+  <path fill="#12222c" opacity=".52" d="M175 472h60l10 4-49-1 31 4h-48l24-2ZM199 489h13l-4 19-4-1Z"/>
+  <path fill="#121e28" d="M0 436l50 42 30-3 74 37 83 12 81-25 82-54v155H0Z"/>
+  <g fill="#121e28">
+    <use xlink:href="#forest" transform="translate(4 311) skewY(26) scale(1.65)"/>
+    <use xlink:href="#forest" transform="translate(392 368) skewY(-24) scale(-1.2 1.2)"/>
+    <use xlink:href="#pine" transform="translate(381 204) scale(3.2)"/>
+  </g>
+  <g fill="#fff1c8" text-anchor="middle">
+    <text x="200" y="44" font-family="Arial,sans-serif" font-size="12" letter-spacing="6">THE</text>
+    <g font-family="Georgia,serif" font-weight="bold" font-size="74" letter-spacing="3">
+      <text x="200" y="105">LAST</text>
+      <text x="200" y="166">LIGHT</text>
+    </g>
+    <text x="200" y="571" font-family="Arial,sans-serif" font-size="10" letter-spacing="4">A REELFERN PICTURE</text>
+  </g>
+  <rect width="400" height="600" filter="url(#grain)" opacity=".24"/>
+</svg>

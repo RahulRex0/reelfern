@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600">
+  <title>Orbit — illustrated film poster</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#13102e"/><stop offset=".48" stop-color="#70549d"/><stop offset=".72" stop-color="#f6878e"/><stop offset="1" stop-color="#392740"/>
+    </linearGradient>
+    <linearGradient id="planet" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#ffc6a5"/><stop offset=".26" stop-color="#fc8697"/><stop offset=".57" stop-color="#b6558d"/><stop offset="1" stop-color="#3f286a"/>
+    </linearGradient>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".6" numOctaves="3" stitchTiles="stitch"/></filter>
+    <pattern id="stars" width="140" height="110" patternUnits="userSpaceOnUse" fill="#fff4ce">
+      <circle cx="12" cy="15" r="1.1"/><circle cx="19" cy="58" r="1.5"/><circle cx="81" cy="22" r=".8"/><circle cx="119" cy="51" r=".8"/><circle cx="47" cy="5" r=".8"/><circle cx="85" cy="93" r="1.1"/>
+      <path d="M58 62l1 5 4 1-4 1-1 5-1-5-4-1 4-1Z"/>
+    </pattern>
+  </defs>
+  <rect width="400" height="600" fill="url(#sky)"/>
+  <rect width="400" height="400" fill="url(#stars)"/>
+  <g transform="translate(165 239) rotate(-28)">
+    <ellipse rx="260" ry="27" fill="none" stroke="#f3989d" stroke-width="14"/>
+    <circle r="109" fill="url(#planet)"/>
+    <path d="M-260 0a260 27 0 0 0 520 0" fill="none" stroke="#ffd9c1" stroke-width="14"/>
+    <path d="M-270 3a270 38 0 0 0 540 0" fill="none" stroke="#ffa6a0" stroke-width="4"/>
+    <path d="M-270 4a270 46 0 0 0 540 0" fill="none" stroke="#ffd9c1" stroke-width="2"/>
+  </g>
+  <circle cx="77" cy="83" r="19" fill="#faafad"/>
+  <path fill="#c25a83" d="M0 441l67-44 31 26 59-14 91 29 91-12 61-40v214H0Z"/>
+  <path fill="#683764" d="M0 386l40 51 41 20 81-27 99 33 16-24 33-26 34 17 56-24v194H0Z"/>
+  <path fill="#1d1b36" d="M0 452l42 27 34-12 80 32 103-17 38 9 49-23 54-33v165H0Z"/>
+  <text x="201" y="552" fill="#ffdfd9" text-anchor="middle" font-family="Arial,sans-serif" font-weight="bold" font-size="72" letter-spacing="11">ORBIT</text>
+  <rect width="400" height="600" filter="url(#grain)" opacity=".26"/>
+</svg>

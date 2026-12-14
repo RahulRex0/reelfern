@@ -1,0 +1,38 @@
+import type { Movie } from '../shared/types'
+
+// Invented titles and IDs for local, offline development only.
+const themes = [
+  ['Valley of Glass', 'Mira Linden', 'Drama', 'lost letters', 'Aster Vale'],
+  ['A Moon in Transit', 'Ira Venn', 'Adventure', 'lunar voyage', 'Nell Breeze'],
+  ['The Copper Tides', 'Sol Keene', 'Mystery', 'ghost ship', 'Yuri Moss'],
+  ['City of Crows', 'Pia Arden', 'Comedy', 'mistaken twins', 'Max Dune'],
+  ['Ice Orchard', 'Avi Wynn', 'Fantasy', 'frozen time', 'Jaya Linden'],
+  ['Silver Frequency', 'Mira Linden', 'Thriller', 'radio silence', 'Remy Shore'],
+] as const
+
+export function fixtureMovie(n: number): Movie {
+  const ordinal = n > 2000 ? n - 2001 : Math.max(0, n - 1)
+  const [title, director, genre, keyword, actor] = themes[ordinal % themes.length]
+  const languages = ['ml', 'en', 'ml', 'ta', 'fr'] as const
+  const language = languages[ordinal % languages.length]
+  const year = n > 2000 && ordinal % 3 !== 2 ? 2026 : 1990 + ((ordinal * 7) % 32)
+  const month = String(1 + (ordinal % 6)).padStart(2, '0')
+  return {
+    id: `tt${String(n).padStart(7, '0')}`,
+    tmdb: 8_000_000 + n,
+    name: `${title} · ${n}`,
+    poster: '/poster.svg',
+    release: `${year}-${month}-01`,
+    genres: [genre, ordinal % 2 ? 'Family' : 'History'],
+    keywords: [keyword, `chapter ${ordinal % 7}`],
+    directors: [director],
+    directorIds: [800 + themes.findIndex((theme) => theme[1] === director)],
+    cast: [actor],
+    language,
+    countries: [language === 'fr' ? 'FR' : language === 'en' ? 'CA' : 'IN'],
+    runtime: 80 + ((ordinal * 13) % 90),
+    popularity: 1 + ((ordinal * 37) % 150),
+    votes: 100 + ((ordinal * 71) % 2000),
+    collection: ordinal % 3 === 0 ? title : undefined,
+  }
+}

@@ -1,0 +1,45 @@
+import {WorkflowEntrypoint,type WorkflowEvent,type WorkflowStep} from 'cloudflare:workers'
+import {advance,continueJob,scheduled,type Payload} from './server/jobs'
+import {api} from './server/api'
+import {tv} from './server/catalog'
+import {ApiError,fixture,local} from './server/common'
+
+export class RefreshWorkflow extends WorkflowEntrypoint<Env,Payload>{
+ async run(event:WorkflowEvent<Payload>,step:WorkflowStep){
+  // Each checkpoint uses <=6 external requests. Hand off before the 50-call
+  // instance ceiling. Durable state is in D1, never a multi-megabyte payload.
+  for(let i=0;i<7;i++){
+   const more=await step.do('checkpoint '+i,{retries:{limit:0,delay:'1 second'}},()=>advance(this.env,event.payload))
+   if(!more)return
+  }
+  await step.do('continue',()=>continueJob(this.env,event.payload))
+ }
+}
+async function fetchWorker(request:Request,env:Env){
+ const url=new URL(request.url)
+ const addon=url.pathname.startsWith('/a/')
+ let response:Response
+ try{
+  if(fixture(env)&&!local(url))throw new ApiError('Local fixtures only.',403)
+  if(addon)response=await tv(request,env,url)
+  else if(url.pathname.startsWith('/api/'))response=await api(request,env,url)
+  else if(url.pathname==='/configure'||url.pathname==='/')response=await env.ASSETS.fetch(new Request(new URL('/',url)))
+  else response=await env.ASSETS.fetch(request)
+ }catch(error){
+  if(fixture(env)&&!(error instanceof ApiError))console.warn('Local request failed',error instanceof Error?error.message:'unknown')
+  response=error instanceof ApiError?Response.json({error:error.message},{status:error.status}):
+   Response.json({error:'Service temporarily unavailable. Try again shortly.'},{status:503})
+ }
+ const result=new Response(response.body,response)
+ result.headers.set('Cache-Control','private, no-store')
+ result.headers.set('X-Content-Type-Options','nosniff')
+ result.headers.set('Referrer-Policy','no-referrer')
+ if(addon){
+  result.headers.set('Access-Control-Allow-Origin','*')
+  result.headers.set('Access-Control-Allow-Methods','GET, OPTIONS')
+ }else{
+  result.headers.set('Content-Security-Policy',"default-src 'self'; img-src 'self' https://image.tmdb.org; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+ }
+ return result
+}
+export default {fetch:fetchWorker,async scheduled(_controller:ScheduledController,env:Env){await scheduled(env)}} satisfies ExportedHandler<Env>

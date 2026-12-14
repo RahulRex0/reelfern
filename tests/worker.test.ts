@@ -1,0 +1,152 @@
+import {env} from 'cloudflare:workers'
+import {expect,it,vi} from 'vitest'
+import worker from '../src/worker'
+import {advance,dispatch,scheduled,type Payload} from '../src/server/jobs'
+import {day,sql} from '../src/server/common'
+import {defaults,ROWS,type Rating,type Status} from '../src/shared/types'
+import {fixtureMovie} from '../src/engine/fixtures'
+import {meter} from './meter'
+
+const origin='http://localhost'
+const profileScores=(good:number):Rating[]=>Array.from({length:36},(_,i)=>({
+ id:fixtureMovie(i+1).id,score:i%6===good?10:1,date:'2020-12-24',kind:'movie'
+}))
+function harness(){
+ const queue:Payload[]=[]
+ const bindings={DB:env.DB,FIXTURES:'local',REFRESH_WORKFLOW:{create:async (options:{params:Payload})=>queue.push(options.params)}} as unknown as Env
+ async function finish(){
+  let count=0
+  for(const payload of queue.splice(0)){
+   while(await advance(bindings,payload))if(count++>100)throw new Error('Infinite job')
+  }
+ }
+ const request=(path:string,cookie='',body?:unknown,csrf='',headers:Record<string,string>={})=>worker.fetch(
+  new Request(new URL(path,origin),{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
+   headers:{cookie,Origin:origin,'content-type':'application/json','x-csrf':csrf,...headers}}),bindings)
+ async function user(key?:string){
+  const r=await request(key?'/api/recover':'/api/create','',key?{key}:{})
+  const header=r.headers.get('Set-Cookie')??''
+  expect(header).toMatch(/Secure; HttpOnly; SameSite=Lax/)
+  const cookie=header.split(';')[0]
+  const first=await r.json() as {manifest:string;key:string}
+  const status=async()=>await (await request('/api/status',cookie)).json() as Status
+  const csrf=(await status()).csrf
+  const post=(path:string,data:unknown={})=>request('/api/'+path,cookie,data,csrf)
+  const load=(ratings:Rating[])=>post('import',{batch:crypto.randomUUID(),total:1,index:0,ratings})
+  return {...first,cookie,status,post,load,csrf}
+ }
+ const page=async(manifest:string,row='for-you',extras='')=>{
+  const response=await request(new URL('catalog/movie/'+row+extras+'.json',manifest).href)
+  expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
+  expect(response.headers.get('Cache-Control')).toContain('no-store')
+  expect(response.status).toBe(200)
+  return (await response.json() as {metas:{id:string;poster:string;releaseInfo:string;name:string;description?:string}[]}).metas
+ }
+ return {queue,bindings,finish,request,user,page}
+}
+it('keeps a digest-only TV credential separate from settings, rejects CSRF and deletes pending data',async()=>{
+ const {request,user,finish}=harness()
+ const a=await user()
+ expect((await request('/api/status')).status).toBe(401)
+ expect((await request('/api/delete',a.cookie,{confirm:true})).status).toBe(403)
+ expect((await request('/api/edit',a.cookie,{},a.csrf,{Origin:'https://example.org'})).status).toBe(403)
+ expect((await request(a.manifest.replace('manifest.json','configure'))).headers.get('Location')).toBe('/configure')
+ expect((await request('/api/recover','',{key:a.manifest.split('/')[4]})).status).toBe(401)
+ const profile=await sql(env,'SELECT recovery,token FROM profiles').first()
+ expect(JSON.stringify(profile)).not.toContain(a.key)
+ expect(JSON.stringify(profile)).not.toContain(a.manifest.split('/')[4])
+ await a.load(profileScores(4))
+ const recover=await user(a.key)
+ expect((await recover.status()).counts.movies).toBe(36)
+ const output=await (await request('/api/export',recover.cookie)).json() as {ratings:Rating[]}
+ expect(output.ratings).toHaveLength(36)
+ expect(JSON.stringify(output)).not.toContain(a.key)
+ expect((await recover.post('delete',{confirm:true})).ok).toBe(true)
+ await finish()
+ for(const table of ['ratings','sessions','jobs','items','chunks','shelves','vectors','contributions']){
+  expect(await sql(env,'SELECT count(*) n FROM '+table).first('n')).toBe(0)
+ }
+ expect((await request(a.manifest)).status).toBe(404)
+})
+it('supports opposing tastes and stable private catalog pages with indexed exclusion reads',async()=>{
+ const {user,request,bindings,page,finish}=harness()
+ const a=await user(), b=await user()
+ await a.load(profileScores(0));await b.load(profileScores(2));await finish()
+ const first=await page(a.manifest),second=await page(b.manifest)
+ expect(first[0].id).not.toBe(second[0].id)
+ expect(first[0].description).toBeUndefined()
+ expect(first[0].poster).toBe(origin+'/poster.svg')
+ const manifest=await (await request(a.manifest)).json() as {catalogs:{name:string;id:string;extra:unknown[]}[]}
+ expect(manifest.catalogs.map(r=>r.id)).toEqual(Object.keys(ROWS))
+ expect(manifest.catalogs[1].name).toBe(ROWS.because)
+ for(const {id} of manifest.catalogs){
+  const first=await page(a.manifest,id)
+  expect((await page(a.manifest,id,'/skip%3D1'))[0]?.id).toBe(first[1]?.id)
+  expect(await page(a.manifest,id,'/skip=9999')).toEqual([])
+ }
+ const bad=(x:string)=>request(new URL('catalog/movie/for-you/'+x+'.json',a.manifest).href)
+ for(const value of ['skip=-1','skip=3.5','skip=2&skip=3','skip=%ZZ','skip=1e3'])expect((await bad(value)).status).toBe(400)
+ const usage=meter(env.DB)
+ bindings.DB=usage.db
+ const spy=vi.spyOn(globalThis,'fetch')
+ try{expect(await page(a.manifest)).toEqual(first);expect(spy).not.toHaveBeenCalled()}finally{spy.mockRestore()}
+ expect(usage.counts.writes).toBe(0)
+ expect(usage.counts.statements).toBe(2)
+ console.log('Catalog read (12 movies)',usage.counts)
+ bindings.DB=env.DB
+ for(const [i,change] of [{score:1},{watched:true},{hidden:true}].entries()){
+  await a.post('edit',{id:first[i].id,...change})
+  expect((await page(a.manifest)).map(m=>m.id)).not.toContain(first[i].id)
+ }
+ await finish()
+ expect((await page(b.manifest))).toEqual(second)
+ const rotated=await (await a.post('rotate')).json() as {manifest:string}
+ expect((await request(a.manifest)).status).toBe(404)
+ expect((await request(rotated.manifest)).status).toBe(200)
+ await a.post('revoke')
+ expect((await request(rotated.manifest)).status).toBe(404)
+ expect((await request(b.manifest)).status).toBe(200)
+})
+it('keeps a published version during quota pressure and coalesces scheduled and manual work',async()=>{
+ const h=harness(),a=await h.user()
+ await h.finish()
+ expect((await a.status()).mode).toBe('discovery')
+ const original=await h.page(a.manifest)
+ const p=await sql(env,'SELECT id FROM profiles').first<string>('id') as string
+ await sql(env,'UPDATE profiles SET next_due=0').run()
+ await scheduled(h.bindings)
+ expect(h.queue.length).toBe(1)
+ expect(await dispatch(h.bindings,p)).toBe(false)
+ expect((await a.post('refresh')).status).toBe(429)
+ await sql(env,"UPDATE counters SET amount=2200 WHERE key LIKE 'steps:%'").run()
+ await h.finish()
+ expect((await a.status()).retryAt).toBe((Math.floor(Date.now()/day)+1)*day)
+ expect(await h.page(a.manifest)).toEqual(original)
+ await sql(env,'DELETE FROM counters').run()
+ await sql(env,'UPDATE profiles SET next_due=0').run()
+ await scheduled(h.bindings)
+ await h.finish()
+ expect((await a.status()).error).toBeNull()
+ expect((await a.post('refresh')).ok).toBe(true)
+ await h.finish()
+ expect((await a.post('refresh')).status).toBe(429)
+})
+it('rejects invalid and conflicting retries, honors edits and row order',async()=>{
+ const h=harness(),a=await h.user()
+ const [row]=profileScores(3)
+ const payload={batch:crypto.randomUUID(),index:0,total:1,ratings:[row]}
+ expect((await a.post('import',payload)).ok).toBe(true)
+ expect((await a.post('import',payload)).ok).toBe(true)
+ expect((await a.post('import',{...payload,ratings:[{...row,score:5}]})).status).toBe(409)
+ for(const data of [{date:'2026-02-30'},{score:0},{score:1.5},{kind:'raw'},{id:'javascript:alert(1)'}]){
+  expect((await a.load([{...row,...data} as Rating])).status).toBe(400)
+ }
+ const prefs={...defaults,rows:['language','for-you'],language:'fr'}
+ await a.post('preferences',prefs)
+ await h.finish()
+ const manifest=await (await h.request(a.manifest)).json() as {catalogs:{id:string;name:string}[]}
+ expect(manifest.catalogs.map(r=>r.id)).toEqual(prefs.rows)
+ expect(manifest.catalogs[0].name).toContain('French')
+ expect((await h.request(new URL('catalog/movie/explore.json',a.manifest).href)).status).toBe(404)
+ expect((await a.post('preferences',{...prefs,rows:['unknown']})).status).toBe(400)
+})

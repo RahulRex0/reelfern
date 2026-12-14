@@ -13,3 +13,4 @@ playwright-report/
 coverage/
 .DS_Store
 private/
+wrangler.live.jsonc

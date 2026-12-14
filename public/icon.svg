@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>ReelFern</title>
+  <rect width="64" height="64" rx="18" fill="#b3f5be"/>
+  <g fill="#0a211c">
+    <path d="M16 11c14 1 23 7 26 16L25 38C16 33 15 23 16 11Z"/>
+    <path d="M50 27C24 37 18 46 18 55c13-3 28-9 32-28Z"/>
+  </g>
+  <path d="M24 42c1-8 13-11 2-20 13 6 9 14 6 16Z" fill="#b3f5be"/>
+</svg>

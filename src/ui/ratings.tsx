@@ -1,0 +1,273 @@
+import {useEffect,useState} from "react";
+import {ArrowRight,ArrowUpRight,ArrowLeft,Check,FileUp,Star,Upload} from "lucide-react";
+import {parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults} from "../shared/csv";
+import type {LibraryItem} from "../shared/types";
+import {api,useProfile} from "./shared";
+
+interface Page {items:LibraryItem[]; total:number}
+type Counts = ReturnType<typeof compareRatings>;
+type Batch = CsvResults & {
+  batch:string;
+  expected:Counts;
+  done:number;
+  result:Omit<Counts,"manual">;
+  complete:boolean;
+}
+const sources=["IMDb CSV","IMDb profile","Manual","Trakt"] as const;
+export function Ratings(){
+  const {status,busy,go}=useProfile();
+  const [source,setSource]=useState<typeof sources[number]>("IMDb CSV");
+  const [revision,setRevision]=useState(0);
+  const rows=()=>go("My rows");
+  const update=()=>setRevision(n=>n+1);
+  return <>
+    <div className="split">
+      <div className="panel stack">
+        <div className="switch">
+          {sources.map(item=><button aria-pressed={source===item} key={item} type="button" disabled={busy} onClick={()=>setSource(item)}>{item}</button>)}
+        </div>
+        <div className="stack" hidden={source!=="IMDb CSV"}><Uploader changed={update}/></div>
+        {source==="IMDb profile"&&<Imdb choose={()=>setSource("IMDb CSV")}/>}
+        {source==="Manual"&&<Manual changed={update}/>}
+        {source==="Trakt"&&<Trakt changed={update}/>}
+      </div>
+      <aside className="stack side">
+        <div className="panel stack">
+          <h2>How to export</h2>
+          <ol className="guide">
+            <li>Open <a href="https://www.imdb.com/list/ratings/" target="_blank" rel="noreferrer">Your Ratings <ArrowUpRight/></a> on IMDb.</li>
+            <li>Select <b>Export</b>. When it’s ready, save the CSV to your computer or the Files app on iPhone.</li>
+            <li>Review your scores here and confirm the import.</li>
+          </ol>
+          <p className="small">Request a fresh export for each update. ReelFern never asks for your IMDb password.</p>
+        </div>
+        <button type="button" disabled={busy} onClick={rows}>Preview my rows <ArrowRight/></button>
+      </aside>
+    </div>
+    <Library revision={revision} changed={update}/>
+    {(status.removals.length>0&&source!=="Trakt")&&<button type="button" disabled={busy} onClick={()=>setSource("Trakt")}>Review missing Trakt ratings</button>}
+  </>;
+}
+
+function Uploader({changed}:{changed:()=>void}){
+  const {run,busy,post,go}=useProfile();
+  const [dragging,setDragging]=useState(false);
+  const [upload,setUpload]=useState<Batch>();
+  const [offset,setOffset]=useState(0);
+  const [reading,setReading]=useState(false);
+
+  async function read(files:File[]){
+    if(!files.length||busy) return;
+    await run(async()=>{
+      if(files.length!==1) throw new Error("Choose one CSV file at a time.");
+      const file=files[0];
+      if(file.size>fileBytes) throw new Error("This CSV exceeds 10 MiB. Split the export into smaller files and repeat the headers.");
+      setReading(true);
+      try{
+        const data = parseRatings(await file.text());
+        const saved:LibraryItem[]=[];
+        // Compare locally against the existing library. No data from the chosen file
+        // (including title IDs) goes to the server until the user confirms.
+        let expectedTotal = 1;
+        while(data.ratings.length && saved.length < expectedTotal){
+          const page=await api<Page>(`library?offset=${saved.length}`);
+          if(!page.items.length && page.total>saved.length) throw new Error("The library changed. Choose the file again.");
+          saved.push(...page.items);
+          expectedTotal=page.total;
+        }
+        setOffset(0);
+        setUpload({...data,batch:crypto.randomUUID(), expected:compareRatings(data.ratings,saved),
+          done:0, result:{added:0,changed:0,duplicate:0,conflict:0}, complete:false});
+      } finally {setReading(false);}
+    });
+  }
+
+  async function submit(current:Batch){
+    const total=Math.ceil(current.ratings.length/chunkSize);
+    let result=current.result;
+    await run(async()=>{
+      for(let i=current.done;i<total;i++){
+        const payload={batch:current.batch,index:i,total,ratings:current.ratings.slice(i*chunkSize,(i+1)*chunkSize)};
+        const part=await post<Batch["result"]&{complete:boolean}>("import",payload);
+        result={added:result.added+part.added,changed:result.changed+part.changed,
+          duplicate:result.duplicate+part.duplicate,conflict:result.conflict+part.conflict};
+        if(i+1===total&&!part.complete) throw new Error("Import incomplete. Retry to verify the remaining records.");
+        setUpload({...current,done:i+1,result,complete:part.complete&&i+1===total});
+      }
+      changed();
+    });
+  }
+  if(!upload) return <>
+    <div><h2>Import your IMDb ratings</h2><p className="small">Check your scores on this device before sending them.</p></div>
+    <label className={`drop${dragging?" drag":""}`}
+      onDragOver={e=>{e.preventDefault();setDragging(true);}}
+      onDragLeave={()=>setDragging(false)}
+      onDrop={event=>{event.preventDefault();setDragging(false);void read(Array.from(event.dataTransfer.files));}}>
+      <FileUp className="big"/>
+      <span>{reading?"Checking your file…":"Drop your ratings CSV here"}</span>
+      <span className="primary button"><Upload/>Choose CSV</span>
+      <span className="small">10 MiB or 4,000 records maximum</span>
+      <input type="file" accept=".csv,text/csv" aria-label="Choose CSV" disabled={busy}
+        onChange={event=>{void read(Array.from(event.currentTarget.files??[]));event.currentTarget.value="";}}/>
+    </label>
+    <p className="small">Newer scores replace earlier CSV ratings. Manual scores always take precedence. Series, episodes and other titles stay separate from your movie recommendations.</p>
+  </>;
+  const {ratings,names,counts,complete,expected,done,result,issues}=upload;
+  const stats=complete ? result : expected;
+  const total=Math.ceil(ratings.length/chunkSize);
+  return <>
+    <h2>{complete?"Import complete":"Review your ratings"}</h2>
+    <div className="stats">
+      <span><b>{stats.added}</b> new</span><span><b>{stats.changed}</b> changed</span>
+      <span><b>{stats.duplicate+upload.duplicate}</b> duplicate</span>
+      <span><b>{upload.invalid}</b> invalid</span>
+      <span><b>{upload.conflict+stats.conflict}</b> conflicts</span>
+      <span><b>{ratings.length-counts.movie}</b> non-movie</span>
+    </div>
+    <p className="small">{counts.movie} movie{counts.movie!==1&&"s"} · {counts.series} series · {counts.episode} episode{counts.episode!==1&&"s"} · {counts.other} other.
+      {" "}{expected.manual>0&&`${expected.manual} manual overrides stay in place. `}
+      {complete?"See scored and unresolved totals above as movie matching progresses.":"Counts are estimates until import. Only IDs, dates, personal scores and title types are sent."}</p>
+    {stats.conflict>0&&<p className="warning">Conflicting same-day ratings keep the saved score. Use a manual rating to override it.</p>}
+    {issues.length>0&&<details className="warning" open>
+      <summary>{issues.length} issues · affected records skipped</summary>
+      <ul className="issues">{issues.map(issue=><li key={issue}>{issue}</li>)}</ul>
+    </details>}
+    {!complete&&ratings.length>0&&<>
+      <div className="scroll"><table><thead><tr><th>Title</th><th>Date rated</th><th>Score</th></tr></thead>
+        <tbody>{ratings.slice(offset,offset+10).map(r=><tr key={r.id}><td>{names.get(r.id)} <small>{r.kind}</small></td><td>{r.date}</td><td>{r.score}/10</td></tr>)}</tbody>
+      </table></div>
+      <Pager offset={offset} total={ratings.length} step={10} change={setOffset}/>
+      {(done>0||busy)&&<label className="stack tight">Uploaded {done} of {total} batches<progress value={done} max={total}/></label>}
+      <p className="small">Keep this tab open until upload finishes. Movie matching continues in the background.</p>
+    </>}
+    <div className="line wrapline">
+      {complete?<button type="button" disabled={busy} className="primary" onClick={()=>go("My rows")}>See my rows <ArrowRight/></button>:
+        ratings.length>0&&<button type="button" className="primary" disabled={busy} onClick={()=>void submit(upload)}><Check/>{done?"Resume import":`Import ${ratings.length} rating${ratings.length===1?"":"s"}`}</button>}
+      <button type="button" disabled={busy} onClick={()=>setUpload(undefined)}>{complete?"Import another file":"Choose another file"}</button>
+    </div>
+  </>;
+}
+
+function Imdb({choose}:{choose:()=>void}){
+  const {status,busy,post,run}=useProfile();
+  const [value,setValue]=useState(status.imdb??"");
+  return <>
+    <div><h2>Automatic IMDb sync unavailable</h2>
+      <p>IMDb hasn’t authorized direct ratings access for this service. Saving a profile ID only records a reference.</p></div>
+    <button className="primary" type="button" disabled={busy} onClick={choose}><Upload/>Import CSV instead</button>
+    <form className="stack" onSubmit={event=>{event.preventDefault();void run(async()=>{
+      const {imdb}=await post<{imdb:string}>("imdb",{id:value.trim()});setValue(imdb);
+    },"IMDb reference saved. Automatic IMDb sync unavailable.");}}>
+      <label className="stack tight">Profile ID or URL<input value={value} required maxLength={1024} onChange={e=>setValue(e.target.value)} placeholder="p.…, ur… or IMDb profile link"/></label>
+      <div className="line wrapline"><button type="submit" disabled={busy||!value.trim()}>Save reference</button>
+        {status.imdb&&<button type="button" disabled={busy} onClick={()=>void run(async()=>{await post("imdb",{id:""});setValue("");},"Reference removed.")}>Clear ID</button>}
+      </div>
+    </form>
+  </>;
+}
+
+function Manual({changed}:{changed:()=>void}){
+  const {busy,post,run}=useProfile();
+  const [id,setId]=useState("");
+  const [score,setScore]=useState("");
+  return <form className="stack" onSubmit={event=>{
+    event.preventDefault();
+    void run(async()=>{
+      await post("edit",{id,...score?{score:Number(score)}:{watched:true}});
+      setScore("");setId("");changed();
+    },score?"Manual rating saved.":"Marked watched without a score.");
+  }}>
+    <h2>Rate a movie</h2>
+    <label className="stack tight">IMDb movie ID<input type="text" pattern="tt[0-9]{7,10}" title="tt followed by 7 to 10 digits" value={id} onChange={event=>setId(event.target.value.trim())} maxLength={12} required placeholder="tt0000001"/></label>
+    <label className="stack tight">Your score<select value={score} onChange={event=>setScore(event.target.value)}>
+      <option value="">Watched without rating</option><Scores/>
+    </select></label>
+    <p className="small">A watched flag excludes the film without changing its score. Undo manual ratings in your library to restore imported scores.</p>
+    <button type="submit" className="primary" disabled={busy}><Star/>{score?"Save rating":"Mark watched"}</button>
+  </form>;
+}
+
+function Trakt({changed}:{changed:()=>void}){
+  const {status,busy,post,run}=useProfile();
+  const [warning,setWarning]=useState("");
+  const [selected,setSelected]=useState<string[]>([]);
+  const missing=status.removals;
+  return <>
+    <h2>Trakt {status.traktConnected?"connected":status.traktEnabled?"":"unavailable"}</h2>
+    <p>Optional read-only sync checks for new movie ratings every 12 hours. Manual and CSV ratings take priority.</p>
+    {!status.traktEnabled?<p className="warning">The operator hasn’t enabled this connector. You can still import a CSV or rate movies manually.</p>:
+      status.traktConnected?<button type="button" disabled={busy} onClick={()=>void run(async()=>{
+        const result=await post<{revoked:boolean}>("trakt/disconnect");
+        if(!result.revoked) setWarning("Disconnected locally. Check Trakt settings and remove ReelFern if it is still authorized.");
+      },"Trakt sync disconnected.")}>Disconnect Trakt</button>:
+      <button className="primary" type="button" disabled={busy} onClick={()=>void run(async()=>{
+        const {url}=await post<{url:string}>("trakt/connect");
+        location.assign(url);
+      })}>Connect Trakt <ArrowUpRight/></button>}
+    {warning&&<p className="warning">{warning}</p>}
+    {missing.length>0&&<div className="stack">
+      <h3>Review missing ratings</h3>
+      <p className="small">These titles were absent from the latest complete Trakt snapshot. Select which Trakt ratings to remove. Other sources remain intact.</p>
+      {missing.map(id=><label key={id} className="line"><input type="checkbox" checked={selected.includes(id)} onChange={e=>setSelected(e.target.checked?[...selected,id]:selected.filter(s=>s!==id))}/>{id}</label>)}
+      <button type="button" disabled={busy||!selected.length} onClick={()=>{
+        if(confirm(`Remove ${selected.length} selected Trakt ratings?`)) void run(async()=>{
+          await post("removals",{ids:selected});setSelected([]);changed();
+        },"Selected Trakt ratings removed.");
+      }}>Remove selected</button>
+    </div>}
+  </>;
+}
+
+function Scores(){return [1,2,3,4,5,6,7,8,9,10].map(n=><option key={n} value={n}>{n}/10</option>);}
+function Pager({offset,total,step,change}:{offset:number;total:number;step:number;change:(offset:number)=>void}){
+  if(total<=step) return null;
+  return <div className="between">
+    <button type="button" aria-label="Previous page" disabled={offset===0} onClick={()=>change(offset-step)}><ArrowLeft/></button>
+    <span>{offset+1}–{Math.min(offset+step,total)} of {total}</span>
+    <button type="button" aria-label="Next page" disabled={offset+step>=total} onClick={()=>change(offset+step)}><ArrowRight/></button>
+  </div>;
+}
+function Library({revision,changed}:{revision:number;changed:()=>void}){
+  const {status,busy,post,run}=useProfile();
+  const [offset,setOffset]=useState(0);
+  const [page,setPage]=useState<Page>();
+  const [error,setError]=useState("");
+  const {counts}=status;
+  const query=`library?offset=${offset}`;
+  const cacheKey=`${revision}-${status.lastUpdate}-${counts.movies}-${counts.scored}-${counts.unresolved}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changes to the remote library invalidate the displayed page.
+  useEffect(()=>{
+    let current=true;
+    setError("");
+    void api<Page>(query).then(data=>{
+      if(!current) return;
+      if(offset>0 && offset>=data.total) setOffset(0);
+      else setPage(data);
+    }).catch(err=>{if(current) setError(err.message);});
+    return ()=>{current=false;};
+  },[query,offset,cacheKey]);
+  function edit(id:string,fields:object){
+    void run(async()=>{await post("edit",{id,...fields});changed();},"Library updated.");
+  }
+  return <section className="panel stack">
+    <div className="between wrapline"><h2>Your library</h2><span className="small">{counts.series} series · {counts.episode} episode{counts.episode!==1&&"s"} · {counts.other} other</span></div>
+    {error?<p role="alert" className="warning">{error}</p>:!page?<p>Loading…</p>:page.total===0?
+      <p>Imported ratings, manual scores, hidden and watched movies will appear here.</p>:
+      <>
+        <p className="small">Select a score to override it. Rated, watched and hidden movies stay out of your recommendations, even while awaiting a match.</p>
+        <div className="library">{page.items.map(item=><div key={item.id} className="record">
+          <div><strong>{item.name??item.id}</strong>
+            <small>{[item.name&&item.id,item.kind,item.date,item.source,item.pending&&"Awaiting match"].filter(Boolean).join(" · ")}</small></div>
+          {item.kind==="movie"?<div className="line wrapline">
+            <select aria-label={`Score for ${item.id}`} value={item.score??""} disabled={busy} onChange={e=>edit(item.id,{score:Number(e.target.value)})}>
+              <option value="" disabled>Unrated</option><Scores/>
+            </select>
+            {item.source==="manual"&&<button type="button" disabled={busy} onClick={()=>edit(item.id,{score:null})}>Undo rating</button>}
+            <label className="line"><input type="checkbox" checked={Boolean(item.watched)} disabled={busy} onChange={()=>edit(item.id,{watched:!item.watched})}/>Watched</label>
+            {item.hidden?<button type="button" disabled={busy} onClick={()=>edit(item.id,{hidden:false})}>Unhide</button>:null}
+          </div>:<span>{item.score}/10</span>}
+        </div>)}</div>
+        <Pager offset={offset} total={page.total} step={100} change={setOffset}/>
+      </>}
+  </section>;
+}

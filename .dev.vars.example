@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local development with real metadata only.
+TMDB_READ_TOKEN=""
+# Optional Trakt PKCE public client and random 32-byte hex key
+TRAKT_CLIENT_ID=""
+TRAKT_ENCRYPTION_KEY=""

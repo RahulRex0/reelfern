@@ -1,0 +1,248 @@
+import {useCallback, useEffect, useRef, useState} from "react";
+import {createRoot} from "react-dom/client";
+import {ArrowRight,ArrowLeft,Star,KeyRound,Clapperboard,TvMinimal,LockKeyhole,LoaderCircle,RefreshCw,Upload,Settings2,TriangleAlert,X} from "lucide-react";
+import type {Status} from "../shared/types";
+import {api, dateLabel, Profile, RequestError, Secret, useProfile, views, type View} from "./shared";
+import {Ratings} from "./ratings";
+import {Rows} from "./rows";
+import {Account, Install} from "./access";
+import "./style.css";
+
+const storageKey="reelfern-manifest";
+async function verifies(value:string,fingerprint:string|null) {
+  if (!fingerprint || !value) return false;
+  const url=new URL(value);
+  const token=url.pathname.match(/^\/a\/([^/]+)\/manifest\.json$/)?.[1];
+  if(!token || url.origin !== location.origin) return false;
+  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(hash).slice(0,8),n=>n.toString(16).padStart(2,"0")).join("")===fingerprint;
+}
+
+const initialTrakt = new URLSearchParams(location.search).get("trakt");
+if(location.pathname !== "/configure" || location.search || location.hash) history.replaceState(null,"","/configure");
+
+function App(){
+  const [status,setStatus]=useState<Status|null>(null);
+  const [initialized,setInitialized]=useState(false);
+  const [loadFailed,setLoadFailed]=useState(false);
+  const [key,setKey]=useState("");
+  const [manifest,setManifest]=useState("");
+  const [view,setView]=useState<View>("Ratings");
+  const [recover,setRecover]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState(initialTrakt==="error"?"Trakt connection failed. Try connecting again from Ratings.":"");
+  const [notice,setNotice]=useState("");
+  const active=useRef(false);
+  const generation=useRef(0);
+  const link=useRef("");
+  const session=useRef("");
+  const remember=useCallback((value:string)=>{
+    link.current=value;
+    setManifest(value);
+    try {
+      if(value) sessionStorage.setItem(storageKey,value);
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* In-memory access still works when storage is blocked. */ }
+  },[]);
+  const signOut=useCallback(()=>{
+    generation.current++;
+    session.current="";
+    setStatus(null);
+    setKey("");
+    remember("");
+    setRecover(false);
+    setView("Ratings");
+    setNotice("");
+  },[remember]);
+  const reload=useCallback(async(expectSession=false)=>{
+    const tick=++generation.current;
+    try {
+      const next=await api<Status>("status");
+      if(tick!==generation.current) return;
+      if(session.current && session.current!==next.csrf) {
+        signOut();
+        setLoadFailed(true);
+        setError("This profile changed in another tab. Reload to continue.");
+        return;
+      }
+      setLoadFailed(false);
+      session.current=next.csrf;
+      setStatus(next);
+      let saved=link.current;
+      try { saved ||= sessionStorage.getItem(storageKey) ?? ""; } catch {}
+      const valid=await verifies(saved,next.linkFingerprint).catch(()=>false);
+      if(tick===generation.current) remember(valid ? saved : "");
+    } catch(err) {
+      if(tick!==generation.current) return;
+      if(err instanceof RequestError && err.code===401) {
+        if(!session.current && expectSession){
+          setError(location.protocol === "https:"
+            ? "The sign-in cookie didn’t reach ReelFern. Save your key, allow first-party cookies and recover your profile."
+            : "This browser requires HTTPS to sign in locally. Save your key, then open the HTTPS setup page to recover your profile.");
+          return;
+        }
+        setLoadFailed(false);
+        if(session.current) setError("Your session has ended. Recover your profile to sign in.");
+        signOut();
+      } else {
+        if(!session.current) setLoadFailed(true);
+        setError(err instanceof Error ? err.message : "Unable to load this profile. Try again.");
+      }
+    } finally { setInitialized(true); }
+  },[signOut,remember]);
+  useEffect(()=>{
+    void reload();
+    const check=()=>{ if(!document.hidden && !active.current && session.current) void reload(); };
+    document.addEventListener("visibilitychange",check);
+    return ()=>document.removeEventListener("visibilitychange",check);
+  },[reload]);
+  const polling=!!status?.progress && !status.retryAt;
+  useEffect(()=>{
+    if(!polling) return;
+    // Status includes a fresh count from D1. Avoid tight polling on long jobs.
+    let cancelled=false;
+    let timer:number;
+    const schedule=(delay:number)=>{
+      timer=window.setTimeout(async()=>{
+        if(!document.hidden && !active.current) await reload();
+        if(!cancelled) schedule(Math.min(60000, delay*2));
+      },delay);
+    };
+    schedule(4000);
+    return ()=>{cancelled=true;window.clearTimeout(timer);};
+  },[polling,reload]);
+
+  function go(next:View){
+    setView(next);
+    setNotice("");
+    setError("");
+    window.scrollTo(0,0);
+    requestAnimationFrame(()=>document.getElementById("heading")?.focus());
+  }
+  async function run(operation:()=>Promise<void>,message=""){
+    if(active.current) return;
+    active.current=true;
+    generation.current++;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await operation();
+      setNotice(message);
+      if(session.current || !status) await reload(!status);
+    } catch(err) {
+      if(status && err instanceof RequestError && err.code===401) signOut();
+      setError(err instanceof Error ? err.message : "Something went wrong. Please retry.");
+      if(status && session.current) await reload();
+    } finally {active.current=false;setBusy(false);}
+  }
+  function enter(recovery?:string){
+    void run(async()=>{
+      const result=await api<{key?:string;manifest?:string}>(recovery===undefined?"create":"recover",recovery===undefined?{}:{key:recovery.trim()});
+      remember(result.manifest??"");
+      setKey(result.key??"");
+      setRecover(false);
+      go("Ratings");
+    });
+  }
+  const signedIn=status && !key;
+  return <>
+    <header className="site wrap">
+      <div className="brand"><img src="/icon.svg" width="36" height="36" alt=""/>ReelFern</div>
+      {signedIn?<nav aria-label="Profile">{views.map((item,i)=>{
+        const Icon=[Upload,Clapperboard,TvMinimal,Settings2][i];
+        return <button type="button" key={item} aria-current={view===item?"page":undefined} disabled={busy} onClick={()=>go(item)}><Icon/>{item}</button>;
+      })}</nav>:!status && !loadFailed && initialized && !key && <button type="button" disabled={busy} onClick={()=>{setRecover(!recover);setError("");}}>{recover?<><ArrowLeft/>Back</>:<><KeyRound/>Recover profile</>}</button>}
+    </header>
+    <main className="wrap">
+      {error&&<div className="alert danger" role="alert"><TriangleAlert/>{error}<button className="bare" type="button" aria-label="Dismiss error" onClick={()=>setError("")}><X/></button></div>}
+      {notice&&<div className="alert" role="status">{notice}<button className="bare" type="button" aria-label="Dismiss message" onClick={()=>setNotice("")}><X/></button></div>}
+      {!initialized?<div className="center" role="status"><LoaderCircle className="spin"/> Loading ReelFern…</div>:
+        key?<div className="panel gate stack"><KeyRound className="big accent"/><h1>Save your recovery key</h1>
+          <p>This is the only time you’ll see it. Store it in a password manager. Anyone with this key can manage your ratings and settings.</p>
+          <Secret label="Recovery key" value={key} copy="Copy key"/>
+          <button type="button" disabled={busy} onClick={()=>{
+            setKey("");
+            if(!status) {
+              // Keep the sign-in error visible. A new profile already exists.
+              setRecover(true);
+              return;
+            }
+            go("Ratings");
+          }}>I’ve saved my key <ArrowRight/></button>
+        </div>:loadFailed&&!status?<div className="gate panel stack"><h1>Unable to load your profile</h1>
+          <button type="button" onClick={()=>location.reload()}>Reload</button>
+        </div>:!status?<Welcome recover={recover} busy={busy} enter={enter}/>:<Profile.Provider value={{status,busy,manifest,remember,go,run,signOut,reload:()=>void reload(),post:(path,body={})=>api(path,body,status.csrf)}}>
+          <Dashboard view={view}/>
+        </Profile.Provider>}
+    </main>
+    <footer className="wrap">
+      <div className="credits"><a href="https://www.themoviedb.org" target="_blank" rel="noreferrer"><img alt="TMDB" width="78" height="11" src="/tmdb.svg"/></a>
+        <span>This product uses the TMDB API but is not endorsed or certified by TMDB.</span></div>
+      <details><summary>Privacy &amp; credits</summary>
+        <p>ReelFern keeps ratings, watched and hidden IDs, preferences, source connections and generated rows in Cloudflare D1. Your CSV stays on this device. Matching sends movie IDs to TMDB. Poster images load from TMDB. Anyone with a TV link can view the rows. Keep both your link and recovery key private.</p>
+        <p>You can export or delete your profile from Account. This catalog add-on leaves playback to your existing providers.</p>
+        {status?.traktEnabled&&<p>ReelFern uses Trakt but is not endorsed or certified by Trakt.</p>}
+      </details>
+    </footer>
+  </>;
+}
+
+function Welcome({recover,busy,enter}:{recover:boolean;busy:boolean;enter:(value?:string)=>void}){
+  if(recover) return <form className="panel gate stack" onSubmit={event=>{event.preventDefault();enter(String(new FormData(event.currentTarget).get("recovery")));}}>
+    <KeyRound className="big accent"/><h1>Recover your profile</h1>
+    <p>Paste the key you saved when you created your profile. Your TV link can only show movie rows.</p>
+    <label className="stack tight">Recovery key<input type="password" required name="recovery" autoComplete="current-password" maxLength={200}/></label>
+    <button type="submit" className="primary" disabled={busy}>Sign in <ArrowRight/></button>
+  </form>;
+  return <>
+    <section className="hero">
+      <div className="intro">
+        <div className="eyebrow"><span/>STREMIO &amp; NUVIO ADD-ON</div>
+        <h1>Your ratings.<br/><em>Your next film.</em></h1>
+        <p>Turn your IMDb ratings into seven personal movie rows on your TV. Discover unseen films and see why each one fits.</p>
+        <button className="primary cta" type="button" disabled={busy} onClick={()=>enter()}>Create profile {busy?<LoaderCircle className="spin"/>:<ArrowRight/>}</button>
+        <span className="small privacy"><LockKeyhole/>Private by default. No email needed.</span>
+      </div>
+      <div className="art" aria-hidden="true">
+        <img className="orbit" alt="" src="/orbit.svg" width="400" height="600"/>
+        <img className="tide" alt="" src="/tide.svg" width="400" height="600"/>
+        <img className="light" alt="" src="/poster.svg" width="400" height="600"/>
+      </div>
+    </section>
+    <section className="steps" aria-label="How it works">
+      <div><Upload/><h2>Import your ratings</h2><p>Choose your IMDb export or rate movies individually.</p></div>
+      <div><Star/><h2>Shape your rows</h2><p>Review matches, pick a language and tune how far to explore.</p></div>
+      <div><TvMinimal/><h2>Connect your TV</h2><p>Install one private link. Your rows update even with your computer off.</p></div>
+    </section>
+  </>;
+}
+
+function Dashboard({view}:{view:View}){
+  const {status,busy,run,post,reload}=useProfile();
+  const {counts,progress,lastUpdate,retryAt,nextDue,error,sourceError}=status;
+  return <div className="stack dashboard">
+    {status.fixture&&<div className="warning">Local test mode · Synthetic movie metadata only. Use test ratings and links on this computer.</div>}
+    <div className="between wrapline">
+      <h1 id="heading" tabIndex={-1}>{({Ratings:"Your ratings","My rows":"Your movie rows",Install:"Connect your TV",Account:"Account settings"})[view]}</h1>
+      {progress&&!retryAt?<button type="button" disabled={busy} onClick={reload}><RefreshCw className="spin"/>Check status</button>:
+      <button type="button" disabled={busy} onClick={()=>void run(()=>post("refresh"),"Refresh requested.")}><RefreshCw/>Refresh</button>}
+    </div>
+    <div className="status">
+      <div className="stats" aria-live="polite">
+        <span><b>{counts.movies}</b> movie{counts.movies!==1&&"s"}</span><span><b>{counts.scored}</b> scored</span><span><b>{counts.unresolved}</b> unresolved</span>
+      </div>
+      <div className="timing"><span>{progress || (lastUpdate?`Updated ${dateLabel(lastUpdate)}`:"Awaiting first update")}</span>
+        <span>{retryAt?`Retry from ${dateLabel(retryAt)}`:`Next check · ${nextDue?dateLabel(nextDue):"Due now"}`}</span></div>
+    </div>
+    {(error||sourceError||!status.tmdb)&&<div role="alert" className="warning stack tight">
+      {!status.tmdb&&<span>Movie matching is unavailable. The operator needs to configure TMDB.</span>}
+      {error&&<span>{error}</span>}{sourceError&&<span>{sourceError}</span>}
+      {lastUpdate&&<span>Previously published rows stay available during retries.</span>}
+    </div>}
+    {view==="Ratings"?<Ratings/>:view==="My rows"?<Rows/>:view==="Install"?<Install/>:<Account/>}
+  </div>;
+}
+
+const root=document.getElementById("root");
+if(root) createRoot(root).render(<App/>);

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600">
+  <title>Blue Tide — illustrated film poster</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#007489"/><stop offset=".55" stop-color="#62d2c1"/><stop offset="1" stop-color="#fbe6a7"/>
+    </linearGradient>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".6" numOctaves="3" stitchTiles="stitch"/></filter>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#149da0"/><stop offset=".48" stop-color="#0d5e6c"/><stop offset="1" stop-color="#081c37"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="600" fill="url(#sky)"/>
+  <circle cx="227" cy="215" r="119" fill="#ffebbf"/>
+  <path fill="#005364" d="m275 134 15 2 10-9-9 13ZM240 167l23 1 15-15-14 21ZM283 173l18 1 12-11-11 16ZM302 205l19 1 12-11-11 16Z"/>
+  <path fill="#1c7381" d="M0 298l82-8 58 14 66-3 63-11 21-19 29-15 22-46 59-50v200H0Z"/>
+  <path fill="#0d3a4d" d="M400 235l-35 13-33 39-15 3-47 28h130Z"/>
+  <path fill="url(#water)" d="M0 304l81 17q34 12 90 4t121-9q62 11 108-6v290H0Z"/>
+  <g fill="none" stroke="#94ded3" stroke-width="4">
+    <path d="M80 343q75-21 140 0t180 8M160 359q97-22 130 2t110-4M79 390q57-33 141-7t180 0"/>
+    <path d="M300 303q-7-2-30-10v6h-13l-21-111v113h-27v-8l-12-21 31-80v109h-48l15 21 46 4 48-8Z" fill="#f9e9c6" stroke="none"/>
+  </g>
+  <path fill="#7ecabe" d="M0 390q40-41 151 2t183-24q-17 45-74 63t-144-10T0 411Z"/>
+  <path fill="#07283c" d="M0 405q45-35 142 18t192-55q34 15 66 0v232H0Z"/>
+  <g fill="#fff1cb" font-family="Georgia,serif" font-style="italic" font-size="72" text-anchor="middle">
+    <text x="254" y="502">Blue</text>
+    <text x="243" y="564">Tide</text>
+  </g>
+  <rect width="400" height="600" filter="url(#grain)" opacity=".23"/>
+</svg>

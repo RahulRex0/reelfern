@@ -1,0 +1,172 @@
+import { env } from 'cloudflare:workers'
+import { afterEach, expect, it, vi } from 'vitest'
+import { fixtureMovie } from '../src/engine/fixtures'
+import { details, find, pool, ProviderDelay } from '../src/providers/tmdb'
+
+const token = 'synthetic-test-value'
+const live = { ...env, DB: env.DB, TMDB_READ_TOKEN: token }
+const movie = {
+  id: 77,
+  imdb_id: 'tt0040001',
+  title: 'Waterline',
+  original_language: 'ml',
+  poster_path: '/demo.jpg',
+  release_date: '2025-02-10',
+  runtime: 124,
+  vote_count: 21,
+  popularity: 0.5,
+  genres: [{ name: 'Drama' }],
+  production_countries: [{ iso_3166_1: 'IN' }],
+  belongs_to_collection: { name: 'Harbor' },
+  credits: {
+    crew: [
+      { job: 'Director', name: 'Ember Tide', id: 78 },
+      { job: 'Writer', name: 'Fin Quill', id: 80 },
+    ],
+    cast: Array.from({ length: 50 }, (_, i) => ({ name: `Actor ${i}` })),
+  },
+  keywords: { keywords: [{ name: 'shipwreck' }] },
+}
+afterEach(() => vi.unstubAllGlobals())
+
+it('uses a bearer header with a verified movie lookup and bounded detail fields', async () => {
+  const fetcher = vi.fn(async (path: string, options: RequestInit) => {
+    expect(new Request(path, options).redirect).toBe('manual')
+    expect(new Headers(options.headers).get('Authorization')).toBe(`Bearer ${token}`)
+    expect(path).not.toContain(token)
+    if (path === 'https://api.themoviedb.org/3/find/tt0040001?external_source=imdb_id')
+      return Response.json({ movie_results: [{ id: 77 }], tv_results: [{ id: 95 }] })
+    expect(path).toBe('https://api.themoviedb.org/3/movie/77?append_to_response=credits,keywords')
+    return Response.json(movie)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const matched = await find(live, movie.imdb_id)
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(matched).toMatchObject({
+    id: movie.imdb_id,
+    tmdb: 77,
+    name: movie.title,
+    release: movie.release_date,
+    genres: ['Drama'],
+    keywords: ['shipwreck'],
+    directors: ['Ember Tide'],
+    directorIds: [78],
+    runtime: 124,
+    votes: 21,
+    popularity: 0.5,
+    language: 'ml',
+    countries: ['IN'],
+    collection: 'Harbor',
+    poster: 'https://image.tmdb.org/t/p/w500/demo.jpg',
+  })
+  expect(matched?.cast).toHaveLength(6)
+})
+
+it('rejects malformed requests and keeps unresolved, ambiguous and mismatched lookups pending', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ movie_results: [], tv_results: [{ id: 1 }] }))
+    .mockResolvedValueOnce(Response.json({ movie_results: [{ id: 1 }, { id: 2 }] }))
+    .mockResolvedValueOnce(Response.json({ movie_results: [{ id: 77 }] }))
+    .mockResolvedValueOnce(Response.json({ ...movie, imdb_id: 'tt0010000' }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ ...movie, imdb_id: null }))
+    .mockResolvedValueOnce(
+      Response.json({ ...movie, poster_path: '//untrusted.example/path', release_date: '2025-02-30' }),
+    )
+  vi.stubGlobal('fetch', fetcher)
+  expect(await find(live, 'http://localhost')).toBeNull()
+  expect(await details(live, -1)).toBeNull()
+  await expect(pool(live, 'en&foo=evil', [])).rejects.toThrow()
+  await expect(details({ ...live, TMDB_READ_TOKEN: undefined }, 77)).rejects.toThrow(/credentials/)
+  expect(fetcher).not.toHaveBeenCalled()
+  for (let i = 0; i < 3; i++) expect(await find(live, movie.imdb_id)).toBeNull()
+  expect(await details(live, 77)).toBeNull()
+  expect(await details(live, 77)).toBeNull()
+  expect(await details(live, 77)).toMatchObject({ poster: '', release: '', id: movie.imdb_id })
+})
+
+it('rejects oversized, invalid or failing responses and omits sensitive error text', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    .mockResolvedValueOnce(new Response('truncated JSON'))
+    .mockResolvedValueOnce(new Response('{}', { headers: { 'Content-Length': '80000000' } }))
+    .mockResolvedValueOnce(Response.json({ ...movie, oversized: '0'.repeat(1024 * 1024) }))
+    .mockRejectedValueOnce(new Error('fetch failure with sensitive content'))
+  vi.stubGlobal('fetch', fetcher)
+  for (let i = 0; i < 5; i++) await expect(details(live, 77)).rejects.toThrow(/^TMDB lookup failed\.$/)
+  expect(fetcher).toHaveBeenCalledTimes(5)
+})
+
+it('stops on 429, honors both Retry-After forms and leaves good cached lists intact', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ results: [{ id: 100 }] }))
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '95' } }))
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 503,
+        headers: { 'Retry-After': new Date(Date.now() + 30000).toUTCString() },
+      }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(pool(live, 'ml', [])).rejects.toMatchObject({ retryAfter: 95000 })
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(await env.DB.prepare('SELECT count(*) AS n FROM pools').first('n')).toBe(1)
+  const pause = await pool(live, 'ml', []).catch((error) => error)
+  expect(pause).toBeInstanceOf(ProviderDelay)
+  expect(pause.retryAfter).toBeGreaterThan(25000)
+  expect(pause.retryAfter).toBeLessThanOrEqual(30000)
+  expect(fetcher.mock.calls[2][0]).toBe(fetcher.mock.calls[1][0])
+  await expect(details(live, 77)).rejects.toMatchObject({ retryAfter: 60000 })
+})
+
+it('interleaves six sources, deduplicates and reuses fresh D1 entries across profiles', async () => {
+  const paths: URL[] = []
+  const fetcher = vi.fn(async (url: string) => {
+    const offset = paths.length * 100
+    paths.push(new URL(url))
+    return Response.json({
+      results: [
+        { id: 9999, adult: true },
+        { id: 9000, video: true },
+        { id: 7000 },
+        ...Array.from({ length: 17 }, (_, i) => ({ id: offset + i + 1 })),
+      ],
+    })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const favorites = [fixtureMovie(1), fixtureMovie(2), fixtureMovie(6)]
+  const first = await pool(live, 'ml', favorites)
+  expect(paths).toHaveLength(6)
+  expect(paths[0].pathname).toBe('/3/movie/popular')
+  expect(paths[1].searchParams.get('vote_count.gte')).toBe('150')
+  expect(paths[2].searchParams.get('primary_release_date.lte')).toBe(new Date().toISOString().slice(0, 10))
+  expect(paths[3].searchParams.get('with_original_language')).toBe('ml')
+  expect(paths[4].pathname).toBe(`/3/movie/${favorites[0].tmdb}/recommendations`)
+  expect(paths[5].searchParams.get('with_crew')).toBe('800|801')
+  expect(first).toHaveLength(60)
+  expect(new Set(first).size).toBe(60)
+  expect(first.slice(0, 7)).toEqual([7000, 1, 101, 201, 301, 401, 501])
+  expect(await pool(live, 'ml', favorites)).toEqual(first)
+  expect(paths).toHaveLength(6)
+  await pool(live, 'ta', favorites)
+  expect(paths).toHaveLength(7)
+  await env.DB.prepare("UPDATE pools SET expires=0 WHERE key='/movie/popular'").run()
+  await pool(live, 'ml', [])
+  expect(paths).toHaveLength(8)
+  expect(paths[7].pathname).toBe('/3/movie/popular')
+})
+
+it('rejects redirects without forwarding application credentials in workerd', async () => {
+  const fetcher=vi.fn(async (url:string, init:RequestInit)=>{
+    const request=new Request(url,init)
+    expect(request.redirect).toBe('manual')
+    return new Response(null,{status:302,headers:{Location:'https://invalid.example/'}})
+  })
+  vi.stubGlobal('fetch',fetcher)
+  await expect(details(live,77)).rejects.toThrow('TMDB lookup failed.')
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
