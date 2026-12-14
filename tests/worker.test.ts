@@ -290,3 +290,28 @@ it('retains private regional choices and never shows a prior language under a di
   }
   expect((await a.post('preferences', { ...defaults, rows: ['country-JP'] })).status).toBe(400)
 })
+
+it('loads ten preview rows in three D1 calls and matches TV exclusions before a refresh', async () => {
+  const h = harness()
+  const a = await h.user()
+  const rows = [...defaults.rows, 'lang-ta', 'country-KR', 'country-JP'] as const
+  const config = { ...defaults, regions: ['lang-ml', 'lang-ta', 'country-KR', 'country-JP'], rows }
+  expect((await a.post('preferences', config)).status).toBe(200)
+  await h.finish()
+  const { db, counts } = meter(env.DB)
+  h.bindings.DB = db
+  const { preview } = await a.status()
+  expect(counts.calls).toBe(3)
+  expect(counts.writes).toBe(0)
+  expect(Object.keys(preview)).toEqual(rows)
+  for (const id of rows) {
+    const page = await h.page(a.manifest, id)
+    expect(preview[id]?.map((movie) => movie.id)).toEqual(page.slice(0, 8).map((movie) => movie.id))
+  }
+  const seen = preview['country-KR']?.[0]
+  expect(seen).toBeDefined()
+  expect((await a.post('edit', { id: seen?.id, watched: true })).status).toBe(200)
+  const pending = await a.status()
+  expect(Object.values(pending.preview).flat().some((movie) => movie?.id === seen?.id)).toBe(false)
+  expect((await h.page(a.manifest, 'country-KR')).some((movie) => movie.id === seen?.id)).toBe(false)
+})

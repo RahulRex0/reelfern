@@ -11,21 +11,22 @@ function label(row: RowId, p: Profile, prefs: Preferences) {
 }
 // Each shelf is a bounded snapshot of up to 24 picks. Look up exclusions by
 // primary key at read time, even before a replacement snapshot is ready.
-export async function picks(env: Env, p: Profile, row: RowId, skip = 0, limit = pageSize) {
-  if (!p.active || skip >= 24) return []
-  const result = await sql(
+export function pickQuery(env: Env, p: Profile, prefs: Preferences, row: RowId, skip = 0, limit = pageSize) {
+  return sql(
     env,
     `SELECT j.value pick FROM shelves s,json_each(s.picks) j
   WHERE s.profile=? AND s.version=? AND s.row=? AND ${excluded("json_extract(j.value,'$.id')")}
   ORDER BY j.key LIMIT ? OFFSET ?`,
     p.id,
     p.active,
-    shelfKey(row, JSON.parse(p.preferences)),
+    shelfKey(row, prefs),
     p.id,
     limit,
     skip,
-  ).all<{ pick: string }>()
-  return result.results.map((x) => JSON.parse(x.pick) as SavedPick)
+  )
+}
+export function readPicks(result: D1Result<Record<string, unknown>>) {
+  return result.results.map((x) => JSON.parse(x.pick as string) as SavedPick)
 }
 export async function tv(request: Request, env: Env, url: URL) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
@@ -71,7 +72,9 @@ export async function tv(request: Request, env: Env, url: URL) {
   }
   check(prefs.rows.includes(row), 'Unknown shelf.', 404)
   check(/^skip=\d{1,10}$/.test(extra), 'Invalid offset.')
-  const page = await picks(env, profile, row, Number(extra.slice(5)))
+  const skip = Number(extra.slice(5))
+  if (!profile.active || skip >= 24) return Response.json({ metas: [] })
+  const page = readPicks(await pickQuery(env, profile, prefs, row, skip).all())
   return Response.json({
     metas: page.map((m) => ({
       id: m.id,

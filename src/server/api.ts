@@ -3,7 +3,7 @@ import { sourceApi, sourceStatus } from '../providers/sources'
 import { check, day, digest, fixture, preferences, random, spend, sql, type Profile } from './common'
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
-import { picks } from './catalog'
+import { pickQuery, readPicks } from './catalog'
 
 const cookie = (sid = '') =>
   `__Host-reelfern=${sid}; Max-Age=${sid ? 2592000 : 0}; Path=/; Secure; HttpOnly; SameSite=Lax`
@@ -19,6 +19,9 @@ const stages: Record<string, string> = {
 }
 async function status(env: Env, p: Profile, csrf: string) {
   const prefs: Preferences = JSON.parse(p.preferences)
+  // One D1 round trip for counts, progress and all enabled previews, even
+  // with four regional rows. Each page uses the same exclusions as the TV.
+  const previewRows = p.active ? prefs.rows : []
   const data = await env.DB.batch<Record<string, unknown>>([
     sql(
       env,
@@ -28,6 +31,7 @@ async function status(env: Env, p: Profile, csrf: string) {
       p.id,
     ),
     sql(env, 'SELECT phase,steps FROM jobs WHERE profile=? AND revision=?', p.id, p.revision),
+    ...previewRows.map((row) => pickQuery(env, p, prefs, row, 0, 8)),
   ])
   const counts = { movies: 0, scored: 0, unresolved: 0, series: 0, episode: 0, other: 0 }
   for (const r of data[0].results) {
@@ -39,12 +43,9 @@ async function status(env: Env, p: Profile, csrf: string) {
   }
   const job = data[1].results[0]
   const preview: Status['preview'] = {}
-  if (p.active)
-    await Promise.all(
-      prefs.rows.map(async (row) => {
-        preview[row] = await picks(env, p, row, 0, 8)
-      }),
-    )
+  previewRows.forEach((row, index) => {
+    preview[row] = readPicks(data[index + 2])
+  })
   return Response.json({
     csrf,
     fixture: fixture(env),
