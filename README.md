@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Personal movie rows for Stremio and Nuvio.</strong><br>
-  Start with IMDb ratings, watch history or a few scores of your own.
+  Start with IMDb ratings or watch history. When you have both, your ratings take priority.
 </p>
 
 <p align="center">
@@ -13,9 +13,13 @@
   <a href="#run-locally">Run locally</a>
 </p>
 
-## Pick your next film
+## Your 2/10 matters, too
 
-Liked *Zodiac* and *Se7en*? In the [interactive sample](https://reelfern.rahulrex551.workers.dev/configure), **For You** suggests *Prisoners* and explains why. Switch to **Outside Your Comfort Zone** for a change of pace with *Past Lives*.
+Say you gave *Zodiac* and *Se7en* **9/10** each. You finished a third thriller just to find out who did it. That one got **2/10**.
+
+Your watch history shows three finished thrillers. Your ratings tell ReelFern which two you’d like more of. The **2/10** counts against similar picks, and ReelFern won’t build a **Because You Watched…** row around that film. [How ratings shape your picks](docs/engine.md#how-watch-history-influences-a-pick)
+
+In the [interactive sample](https://reelfern.rahulrex551.workers.dev/configure), **For You** suggests *Prisoners* and explains why. Switch to **Outside Your Comfort Zone** for a change of pace with *Past Lives*.
 
 <p>
   <a href="https://reelfern.rahulrex551.workers.dev/configure">
@@ -79,7 +83,7 @@ To check an installation, open a row, scroll to more films and open a poster. Ma
 
 ## How it works
 
-ReelFern skips films it recognizes as rated, watched or hidden. Your ratings carry more weight than watch history. Finish a film and give it **2/10**, and similar movies won’t get a boost just because you watched it.
+ReelFern skips films it recognizes as rated, watched or hidden. It looks for different interests in your ratings, so even a handful of favorite Malayalam dramas can influence your picks alongside a long list of Hollywood thrillers.
 
 | Row | What you’ll find |
 | --- | --- |

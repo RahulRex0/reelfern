@@ -87,6 +87,12 @@ h2 { font-size: clamp(2rem, 3.55vw, 3.25rem); margin: 12px 0 14px }
 h3 { font-weight: 725; letter-spacing: -.028em; margin-bottom: 12px; font-size: 1.34rem }
 h3 small { font-size: .8rem; font-weight: 500; color: #aab9b4; letter-spacing: 0; margin-left: 4px }
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 32px; padding: 0 }
+.example { max-width: 72ch; font-size: clamp(1rem, 1.35vw, 1.1rem) }
+.example + .example { margin-top: 12px }
+.example strong { color: var(--mint); white-space: nowrap }
+.example b { color: var(--ink) }
+.sample-label { margin-top: 22px }
+.picks { margin-top: 18px }
 .picks article { padding: clamp(20px, 2.3vw, 30px); background: #15201f; border: 1px solid var(--line); border-radius: 18px }
 .grid p { font-size: .95rem }
 .grid .row { color: var(--mint); font-size: .84rem; font-weight: 650; margin-bottom: 18px }
