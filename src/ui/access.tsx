@@ -138,7 +138,10 @@ export function Install() {
           )}
         </section>
       </div>
-      <p className="small">ReelFern recommends movies. Keep your existing playback providers installed.</p>
+      <p className="small">
+        ReelFern recommends movies only (TV series are not included yet). Keep your existing playback providers
+        installed.
+      </p>
     </div>
   )
 }

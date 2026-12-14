@@ -493,7 +493,7 @@ function Welcome({
         <div className="intro">
           <div className="eyebrow">
             <span />
-            STREMIO &amp; NUVIO ADD-ON
+            STREMIO &amp; NUVIO MOVIE ADD-ON
           </div>
           <h1>
             Your ratings.
@@ -502,7 +502,8 @@ function Welcome({
           </h1>
           <p>
             Turn your IMDb ratings, Stremio, and Nuvio watch history into personal movie rows on your TV.
-            Already-watched films stay hidden, and every pick explains why it fits.
+            Already-watched films stay hidden, every pick explains why it fits, and catalogs focus on
+            movies only (TV series are not included yet).
           </p>
           <button className="primary cta" type="button" disabled={busy} onClick={() => enter()}>
             Create profile {busy ? <LoaderCircle className="spin" /> : <ArrowRight />}

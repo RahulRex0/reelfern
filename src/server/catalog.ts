@@ -35,8 +35,8 @@ export async function tv(request: Request, env: Env, url: URL) {
     return Response.json({
       id,
       version: '1.1.0',
-      name: 'ReelFern',
-      description: `Personal movie shelves from your IMDb ratings, Stremio and Nuvio watch history. Configure at ${url.origin}/configure`,
+      name: 'ReelFern · Personal Movie Rows',
+      description: `Personal movie recommendations from your IMDb ratings, Stremio and Nuvio watch history (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
       logo: `${url.origin}/icon.svg`,
       types: ['movie'],
       resources: ['catalog'],
@@ -60,8 +60,8 @@ export async function tv(request: Request, env: Env, url: URL) {
     return Response.json({
       id,
       version: '1.1.0',
-      name: 'ReelFern',
-      description: `Your personal movie shelves. Configure at ${url.origin}/configure`,
+      name: 'ReelFern · Personal Movie Rows',
+      description: `Your personal movie recommendation rows (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
       logo: `${url.origin}/icon.svg`,
       types: ['movie'],
       resources: ['catalog'],
