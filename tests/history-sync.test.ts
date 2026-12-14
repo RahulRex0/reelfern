@@ -1,0 +1,366 @@
+import { env } from 'cloudflare:workers'
+import { afterEach, expect, it, vi } from 'vitest'
+import worker from '../src/worker'
+import { advance, scheduled, type Payload } from '../src/server/jobs'
+import { day, sql } from '../src/server/common'
+import type { LibraryItem, Status } from '../src/shared/types'
+import { fixtureMovie } from '../src/engine/fixtures'
+import { meter } from './meter'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+const origin = 'https://example.test'
+const cred = { index: 2, access: 'synthetic-nuvio-access', refresh: 'synthetic-nuvio-refresh' }
+const watched = (content_id: string, watched_at = 1_760_000_000_001) => ({
+  content_id,
+  watched_at,
+  content_type: 'movie',
+  profile_id: 2,
+})
+const event = (event_id: number, content_id: string, operation = 'upsert') => ({
+  ...watched(content_id),
+  event_id,
+  operation,
+})
+
+async function setup() {
+  let now = Date.UTC(2026, 11, 14)
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const { db, counts } = meter(env.DB)
+  const queue: Payload[] = []
+  const bindings = {
+    ...env,
+    DB: db,
+    FIXTURES: undefined,
+    TMDB_READ_TOKEN: 'test',
+    HISTORY_ENCRYPTION_KEY: 'cf'.repeat(32),
+    REFRESH_WORKFLOW: { create: async ({ params }: { params: Payload }) => queue.push(params) },
+  } as unknown as Env
+  const provider = {
+    snapshot: [
+      watched('tt0000001'),
+      watched('tmdb:8000002'),
+      { ...watched('tt0000003'), content_type: 'series' },
+    ],
+    delta: [event(8, 'tt0000004')],
+    calls: [] as string[],
+    cursors: [] as number[],
+    stremio: [
+      { id: 'tt0000001', mtime: 5000, count: 1 },
+      { id: 'tt0000003', mtime: 4000, count: 0 },
+      { id: 'tt0000008', mtime: 2000, count: 1 },
+    ],
+    fetched: [] as string[][],
+    partial: false,
+    locked: false,
+    limited: false,
+    during: async () => {},
+  }
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const u = new URL(url)
+    if (u.host === 'api.themoviedb.org') {
+      if (u.pathname.startsWith('/3/find/'))
+        return Response.json({ movie_results: [{ id: 8_000_000 + Number(u.pathname.slice(10)) }] })
+      const match = u.pathname.match(/^\/3\/movie\/(\d+)$/)
+      if (match) {
+        const m = fixtureMovie(Number(match[1]) - 8_000_000)
+        return Response.json({
+          id: m.tmdb,
+          imdb_id: m.id,
+          title: m.name,
+          release_date: m.release,
+          poster_path: '/film.jpg',
+          original_language: 'ml',
+          genres: [{ name: 'Drama' }],
+        })
+      }
+      return Response.json({ results: Array.from({ length: 20 }, (_, i) => ({ id: 8000001 + i })) })
+    }
+    if (u.origin === 'https://api.strem.io') {
+      const body = JSON.parse(String(init.body))
+      if (body.authKey !== 'synthetic-stremio-session') throw Error('Wrong session')
+      if (u.pathname === '/api/getUser') return Response.json({ result: { _id: 'sample-owner' } })
+      if (body.collection !== 'libraryItem') throw Error('Wrong collection')
+      if (u.pathname === '/api/datastoreMeta')
+        return Response.json({ result: provider.stremio.map((r) => [r.id, r.mtime]) })
+      if (u.pathname === '/api/datastoreGet') {
+        provider.fetched.push(body.ids)
+        const items = provider.stremio
+          .filter((r) => body.ids.includes(r.id))
+          .map((r) => ({ _id: r.id, _mtime: r.mtime, type: 'movie', state: { timesWatched: r.count } }))
+        return Response.json({ result: provider.partial ? items.slice(1) : items })
+      }
+      throw Error('Unexpected Stremio write')
+    }
+    if (u.origin !== 'https://api.nuvio.tv') throw Error('Unexpected host')
+    const name = u.pathname.split('/').pop() ?? ''
+    provider.calls.push(name)
+    const body = JSON.parse(String(init.body))
+    if (name === 'token')
+      return Response.json({
+        access_token: 'rotated.access',
+        refresh_token: 'rotated.refresh',
+        expires_in: 3600,
+      })
+    if (name === 'sync_pull_profiles')
+      return Response.json([
+        { user_id: 'owner', id: 'slot', name: 'Cinema', profile_index: 2, pin_enabled: provider.locked },
+      ])
+    if (body.p_profile_id !== 2) throw Error('Wrong profile')
+    if (name === 'sync_get_watched_items_delta_cursor') return Response.json(7)
+    if (name === 'sync_pull_watched_items') {
+      await provider.during()
+      return Response.json(provider.snapshot.slice((body.p_page - 1) * 100, body.p_page * 100))
+    }
+    if (name === 'sync_pull_watched_items_delta') {
+      provider.cursors.push(body.p_since_event_id)
+      if (provider.limited) return new Response(null, { status: 429, headers: { 'Retry-After': '7200' } })
+      return Response.json(provider.delta.filter((e) => e.event_id > body.p_since_event_id).slice(0, 100))
+    }
+    throw Error('Unexpected write')
+  })
+  let cookie = '',
+    csrf = ''
+  const request = (path: string, body?: unknown) =>
+    worker.fetch(
+      new Request(new URL(path, origin), {
+        headers: { cookie, origin, 'X-CSRF': csrf, 'Content-Type': 'application/json' },
+        method: body ? 'POST' : 'GET',
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+      bindings,
+    )
+  const api = (path: string, body?: unknown) => request(`/api/${path}`, body)
+  const status = async () => (await (await api('status')).json()) as Status
+  const create = await api('create', {})
+  const { manifest } = (await create.json()) as { manifest: string }
+  cookie = create.headers.get('set-cookie')?.split(';')[0] ?? ''
+  csrf = (await status()).csrf
+  const catalog = async () =>
+    (
+      (await (await request(new URL('catalog/movie/for-you.json', manifest).href)).json()) as {
+        metas: { id: string }[]
+      }
+    ).metas.map((m) => m.id)
+  const library = async () => ((await (await api('library')).json()) as { items: LibraryItem[] }).items
+  const finish = async () => {
+    let steps = 0
+    while (queue.length) {
+      const payload = queue.shift()
+      if (!payload) throw Error('Missing workflow payload')
+      while (await advance(bindings, payload)) {
+        if (++steps > 110) throw Error('Runaway job')
+      }
+    }
+    const end = await status()
+    if (end.error) throw Error(end.error)
+    return end
+  }
+  const tick = async (hours: number) => {
+    now += (day * hours) / 24
+    await scheduled(bindings)
+    return finish()
+  }
+  return { api, status, provider, finish, tick, catalog, library, counts, queue, bindings }
+}
+
+it('connects, reads the snapshot then deltas, excludes all identities, refreshes automatically and unlinks safely', async () => {
+  const h = await setup()
+  const { api, provider, finish, catalog, library, tick, status } = h
+  await api('import', {
+    batch: crypto.randomUUID(),
+    index: 0,
+    total: 1,
+    ratings: [{ id: 'tt0000001', score: 10, date: '2026-02-01', kind: 'movie' }],
+  })
+  await api('edit', { id: 'tt0000002', watched: true })
+  expect((await api('nuvio/connect', cred)).status).toBe(200)
+  expect((await api('nuvio/connect', cred)).status).toBe(409)
+  const first = await finish()
+  expect(first.nuvio).toMatchObject({ name: 'Cinema', watched: 3, pending: 0, error: null, syncing: false })
+  expect(first.counts.scored).toBe(1)
+  expect(first.nextDue).toBe(Date.now() + day / 2)
+  expect(provider.calls.indexOf('sync_get_watched_items_delta_cursor')).toBeLessThan(
+    provider.calls.indexOf('sync_pull_watched_items'),
+  )
+  expect(provider.cursors).toEqual([7])
+  const original = await catalog()
+  expect(original.length).toBeGreaterThan(0)
+  for (const id of ['tt0000001', 'tt0000002', 'tt0000004']) expect(original).not.toContain(id)
+  const list = await library()
+  expect(list.filter((m) => m.nuvio)).toHaveLength(3)
+  expect(list.find((m) => m.id === 'tt0000001')).toMatchObject({ score: 10, source: 'csv' })
+  expect(list.find((m) => m.id === 'tt0000002')).toMatchObject({ watched: true, nuvio: true, score: null })
+  const dump = await (await api('export')).text()
+  const sealed = await sql(env, 'SELECT sealed FROM history_accounts').first<string>('sealed')
+  for (const secret of [cred.access, cred.refresh]) {
+    expect(dump + JSON.stringify(await status()) + sealed).not.toContain(secret)
+  }
+  expect(JSON.parse(dump).history).toHaveLength(3)
+  provider.delta = [event(9, 'tt0000004', 'delete'), event(10, original[0]), event(11, original[0])]
+  await tick(11)
+  expect(provider.cursors).toEqual([7])
+  const again = await tick(1)
+  expect(provider.cursors).toEqual([7, 8])
+  expect(provider.calls.filter((c) => c === 'sync_pull_watched_items')).toHaveLength(1)
+  expect(again.nuvio.watched).toBe(3)
+  expect(again.nuvio.lastSync).toBe(Date.now())
+  expect((await library()).find((m) => m.id === 'tt0000004')).toBeUndefined()
+  expect(await catalog()).not.toContain(original[0])
+  expect((await api('nuvio/disconnect', {})).ok).toBe(true)
+  const off = await finish()
+  expect(off.nuvio).toMatchObject({ name: null, watched: 0 })
+  expect((await library()).map((m) => m.id)).toEqual(['tt0000001', 'tt0000002'])
+  expect((await library())[1].watched).toBe(true)
+  expect(off.counts.scored).toBe(1)
+  expect(await sql(env, 'SELECT count(*) n FROM history_accounts').first('n')).toBe(0)
+  const calls = provider.calls.length
+  await tick(25)
+  expect(provider.calls).toHaveLength(calls)
+})
+
+it('protects a saved feed during provider throttling and resumes at the prior event cursor', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const a = await h.finish()
+  expect(a.mode).toBe('personalized')
+  h.provider.limited = true
+  const b = await h.tick(12)
+  expect(b.nuvio.error).toContain('paused')
+  expect(b.nuvio.watched).toBe(a.nuvio.watched)
+  expect(b.nuvio.lastSync).toBe(a.nuvio.lastSync)
+  expect(b.nextDue).toBe(Date.now() + 7200000)
+  const calls = h.provider.calls.length
+  await h.tick(1)
+  expect(h.provider.calls.length).toBe(calls)
+  h.provider.limited = false
+  h.provider.delta = [event(9, 'tt0000002'), event(10, 'tt0000005')]
+  const c = await h.tick(1)
+  expect(c.nuvio.watched).toBe(4)
+  expect(c.nuvio.error).toBeNull()
+  expect(h.provider.cursors).toEqual([7, 8, 8])
+})
+
+it('handles paged history and paged deltas, keeps older exclusions and forgets history on deletion', async () => {
+  const h = await setup()
+  h.provider.snapshot = Array.from({ length: 200 }, (_, i) => ({
+    ...watched('show:1'),
+    season: 1,
+    episode: i + 1,
+    content_type: 'series',
+  }))
+  h.provider.snapshot.push(watched('tmdb:8000009', 1))
+  h.provider.delta = Array.from({ length: 101 }, (_, i) =>
+    event(8 + i, `tt${String(100 + i).padStart(7, '0')}`),
+  )
+  await h.api('nuvio/connect', cred)
+  const s = await h.finish()
+  expect(h.provider.cursors).toEqual([7, 107])
+  expect(s.nuvio.watched).toBe(102)
+  expect(s.nuvio.pending).toBe(61)
+  expect(await sql(env, "SELECT id FROM history_watches WHERE content_id='tmdb:8000009'").first('id')).toBe(
+    'tt0000009',
+  )
+  expect(await h.catalog()).not.toContain('tt0000009')
+  expect((await h.api('delete', { confirm: true })).ok).toBe(true)
+  for (const table of ['history_watches', 'history_accounts', 'items'])
+    expect(await sql(env, `SELECT count(*) n FROM ${table}`).first('n')).toBe(0)
+})
+
+it('refuses a locked profile and discards a page that arrived after disconnect', async () => {
+  const h = await setup()
+  h.provider.locked = true
+  expect((await h.api('nuvio/connect', cred)).status).toBe(422)
+  h.provider.locked = false
+  await h.api('nuvio/connect', cred)
+  h.provider.during = async () => {
+    await h.api('nuvio/disconnect', {})
+  }
+  const end = await h.finish()
+  expect(end.nuvio).toMatchObject({ name: null, watched: 0 })
+  expect(await h.library()).toEqual([])
+  expect(h.provider.cursors).toEqual([])
+})
+
+const stremioSession = { authKey: 'synthetic-stremio-session', profileId: 'sample-owner' }
+it('automatically checks Stremio for changes including backdated watches and retains a film watched in either app', async () => {
+  const h = await setup()
+  expect((await h.api('nuvio/connect', cred)).status).toBe(200)
+  expect((await h.api('stremio/connect', stremioSession)).status).toBe(200)
+  const linked = await h.finish()
+  expect(linked.stremio).toMatchObject({ name: 'Main profile', watched: 2, error: null })
+  expect(linked.nuvio.watched).toBe(3)
+  expect(h.provider.fetched).toHaveLength(1)
+  const first = await h.library()
+  expect(first).toHaveLength(4)
+  expect(first.find((r) => r.id === 'tt0000001')).toMatchObject({ nuvio: true, stremio: true, score: null })
+  expect(first.some((r) => r.id === 'tt0000003')).toBe(false)
+  expect(await h.catalog()).not.toContain('tt0000008')
+  expect(await (await h.api('export')).text()).not.toContain(stremioSession.authKey)
+  await h.tick(12)
+  expect(h.provider.fetched).toHaveLength(1)
+  h.provider.stremio[0].count = 0
+  h.provider.stremio[0].mtime = 5200
+  h.provider.stremio.push({ id: 'tt0000015', mtime: 3000, count: 2 })
+  await h.tick(12)
+  expect(h.provider.fetched[1]).toEqual(['tt0000001', 'tt0000015'])
+  expect((await h.library()).find((r) => r.id === 'tt0000001')).toMatchObject({ nuvio: true, stremio: false })
+  expect(await h.catalog()).not.toContain('tt0000015')
+  await h.api('nuvio/disconnect', {})
+  const left = await h.finish()
+  expect(left.stremio.watched).toBe(2)
+  expect(left.nuvio.watched).toBe(0)
+  expect((await h.library()).map((m) => m.id)).toEqual(['tt0000008', 'tt0000015'])
+  await h.api('stremio/disconnect', {})
+  await h.finish()
+  expect(await h.library()).toHaveLength(0)
+})
+
+it('pages Stremio watches, preserves the prior state on incomplete responses and retries', async () => {
+  const h = await setup()
+  h.provider.stremio = Array.from({ length: 175 }, (_, i) => ({
+    id: `tt${String(i + 1).padStart(7, '0')}`,
+    mtime: i + 1,
+    count: i === 0 ? 1 : 0,
+  }))
+  await h.api('stremio/connect', stremioSession)
+  const ready = await h.finish()
+  expect(ready.stremio.watched).toBe(1)
+  expect(h.provider.fetched.map((r) => r.length)).toEqual([80, 80, 15])
+  h.provider.stremio[0] = { id: 'tt0000001', mtime: 200, count: 0 }
+  h.provider.partial = true
+  const paused = await h.tick(12)
+  expect(paused.stremio.error).toContain('paused')
+  expect(paused.stremio.watched).toBe(1)
+  expect(await h.catalog()).not.toContain('tt0000001')
+  h.provider.partial = false
+  const ok = await h.tick(1)
+  expect(ok.stremio.watched).toBe(0)
+  expect(ok.stremio.error).toBeNull()
+  expect(h.provider.fetched.slice(-2)).toEqual([['tt0000001'], ['tt0000001']])
+})
+
+it('rebuilds the Stremio index after a queued film disappears between pages', async () => {
+  const h = await setup()
+  h.provider.stremio = Array.from({ length: 81 }, (_, i) => ({
+    id: `tt${String(i + 1).padStart(7, '0')}`,
+    mtime: i + 1,
+    count: i === 0 ? 1 : 0,
+  }))
+  await h.api('stremio/connect', stremioSession)
+  for (const job of h.queue) {
+    if (await advance(h.bindings, job)) break
+  }
+  expect(h.provider.fetched[0]).toHaveLength(80)
+  h.provider.stremio.pop()
+  const interrupted = await h.finish()
+  expect(interrupted.stremio.error).toContain('paused')
+  expect(interrupted.stremio.watched).toBe(1)
+  const recovered = await h.tick(1)
+  expect(recovered.stremio.error).toBeNull()
+  expect(recovered.stremio.watched).toBe(1)
+  expect(h.provider.fetched.map((ids) => ids.length)).toEqual([80, 1, 80])
+})

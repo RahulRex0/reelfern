@@ -2,7 +2,10 @@ import type { Movie } from '../shared/types'
 
 // Bump whenever either feature extraction or weighting changes. Never mix
 // vectors from different vocabularies, even for an incremental edit.
-export const FEATURE_VERSION = 1
+export const FEATURE_VERSION = 2
+// Format and adaptation tags occur across unrelated stories. Never use
+// them to claim a creative link, either in a score or its explanation.
+export const meaningful = (word:string) => !/^(sequel|prequel|remake|reboot|spin[ -]?off|based on .+|duringcreditsstinger|aftercreditsstinger|post-credit(s)? scene|woman director|independent film|3d|imax|new york city|london, england|los angeles, california)$/i.test(word.trim())
 export type Vector = Record<string, number>
 
 export interface Aggregate {
@@ -35,7 +38,7 @@ export function features(movie: Movie): Vector {
     if (value.trim()) x[`${kind}:${value.trim()}`] = weight
   }
   for (const director of movie.directors) include('director', director, 3.2)
-  for (const keyword of movie.keywords.slice(0, 12)) include('keyword', keyword, 2.4)
+  for (const keyword of movie.keywords.slice(0, 12)) if (meaningful(keyword)) include('keyword', keyword, 2.4)
   for (const actor of movie.cast.slice(0, 6)) include('cast', actor, 1.9)
   for (const genre of movie.genres) include('genre', genre, 1.35)
   include('language', movie.language, 1.2)

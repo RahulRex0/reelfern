@@ -6,10 +6,10 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 
 | Scenario | HTTP calls | Cron calls | Workflow instances | Steps | External calls | D1 reads | D1 writes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First import, cold caches | 2 | 0 | 7 | 53 | 190 | 3,926 | 1,316 |
-| Same export again | 2 | 0 | 2 | 10 | 0 | ~2,139 | 110 |
-| One day with one due profile | 0 | 24 | 2 | 11 | 6 | 2,147 | 110 |
-| One For You page, 12 films | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
+| First import, cold caches | 2 | 0 | 8 | 60 | 256 | 7,441 | 1,539 |
+| Same export again | 2 | 0 | 2 | 11 | 0 | 4,117 | 109 |
+| One day with one due profile | 0 | 24 | 2 | 12 | 12 | 4,131 | 122 |
+| One For You page, 20 films | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
 
 The first import starts from an existing empty profile with no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, six candidate-list requests and 60 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest measured step makes 14 D1 calls, counting a SQL batch once. The first import executes 863 SQL statements in 367 D1 calls across the HTTP requests and workflows.
 
@@ -76,3 +76,31 @@ The dispatcher uses eight-minute leases. Daily reservations stop new processing 
 The service limits new profiles to 60 per day and import chunks to 320 per day across users. A chunk holds at most 40 records. A profile can submit 120 import chunks or 30 edits and preference changes per minute. Creation and recovery share a limit of 12 attempts per IP every ten minutes. These controls limit spikes and do not guarantee enough daily capacity to process the maximum for every account.
 
 Allow headroom for all account traffic. If usage approaches a hard limit, pause onboarding, reduce work or wait for the quota reset. Never upgrade the plan automatically.
+
+## Hybrid AI workload benchmarks (100 – 1,000 profiles)
+
+Run `npx tsx scripts/benchmark-capacity.ts` to reproduce both the **measured local primitives** and the **projected daily scaling** below. See [Workers AI budget controls](ai-budget.md) for the verified free-tier limits (`10,000` Neurons/day account limit; `8,000` Neuron local ceiling; `154` microNeurons/token for `embeddinggemma-2` and `1,542` input / `10,158` output microNeurons/token for `granite-4.0-h-micro`).
+
+### Measured local values (Node 26, single profile)
+
+- `scoreBatch(90)` with 128-dim semantic scoring: **1.209 ms** median, **1.421 ms** p95 CPU wall time (safely below Cloudflare's 10 ms step CPU budget).
+- `calibrate` + `selectSpecificRows` (4 rows): **0.967 ms** median, **1.922 ms** p95.
+- Storage footprint: **172 bytes** per packed embedding (`movie_embeddings`), **473 bytes** per sample movie JSON, **7,004 bytes** average per published 24-pick shelf.
+- Scheduler optimization: batching `score` at 90 candidates, `publish` at 4 rows, and `scheduled` cron dispatch at `LIMIT 10` cuts a warm daily refresh to ~12–15 workflow steps (~240 refreshes/day cron throughput).
+
+### Projected daily workloads (theoretical estimates from measured unit costs)
+
+| Active profiles | Scenario | Embed cache hit | Explain cache hit | AI Neurons / day | Workflow steps / day | D1 reads / day | D1 writes / day | D1 storage | Fits Workers Free? |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 100 | Cold onboarding (same day) | 75% | 0% | 5,144 | 4,200 | 810,000 | 162,000 | 19.8 MB | No (steps & D1 writes) |
+| **100** | **Steady daily refresh** | **95%** | **88%** | **628** | **1,500** | **460,000** | **15,500** | **17.9 MB** | **Yes (~3,000 monthly active)** |
+| 250 | Cold onboarding | 75% | 0% | 12,860 | 10,500 | 2,025,000 | 405,000 | 48.1 MB | No |
+| 250 | Steady daily refresh | 95% | 88% | 1,570 | 3,750 | 1,150,000 | 38,750 | 43.5 MB | No (Workflow steps > 3,000) |
+| 500 | Cold onboarding | 75% | 0% | 25,719 | 21,000 | 4,050,000 | 810,000 | 95.2 MB | No |
+| 500 | Steady daily refresh | 95% | 88% | 3,140 | 7,500 | 2,300,000 | 77,500 | 86.0 MB | No (Workflow steps > 3,000) |
+| 1,000 | Cold onboarding | 75% | 0% | 51,439 | 42,000 | 8,100,000 | 1,620,000 | 179.3 MB | No |
+| 1,000 | Steady daily refresh | 95% | 88% | 6,279 | 15,000 | 4,600,000 | 155,000 | 171.0 MB | No (Workflow steps & D1 writes) |
+
+**Realistic Free-plan capacity & remaining limitations:**
+- **Daily & monthly capacity:** On Workers Free, **~100–140 steady-state daily-refreshing profiles** fit comfortably within all limits (~628 AI Neurons/day = 6.3% of the 10,000 Neuron cap, ~1,500 Workflow steps/day = 50% of the 3,000 step cap, ~15,500 D1 writes/day = 15.5% of the 100k cap). Staggering onboarding across days supports **~1,500–3,000 monthly active users** (assuming periodic rather than daily refreshes for casual viewers); pushing **250+ profiles all refreshing on the exact same day** hits Cloudflare's 3,000 Workflow steps/day ceiling before hitting the AI Neuron or D1 storage ceilings.
+- **Remaining limitations:** Onboarding 100 profiles simultaneously in a single 24-hour window exceeds the 3,000 Workflow steps/day limit (`spend('steps', 2200, day)` defers excess jobs cleanly until UTC midnight without losing saved rows). Obscure/non-English films lacking TMDB `overview` text rely on genres/keywords/credits for embeddings and deterministic explanations. Local benchmarks measure Node 26 wall time and local D1 counts rather than live Cloudflare edge CPU microseconds.

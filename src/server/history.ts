@@ -1,0 +1,385 @@
+import {
+  connectNuvio,
+  nuvioEnabled,
+  NuvioError,
+  PAGE_SIZE,
+  resumeNuvio,
+  type NuvioEvent,
+} from '../providers/nuvio'
+import {
+  connectStremio,
+  resumeStremio,
+  STREMIO_PAGE_SIZE,
+  stremioEnabled,
+  StremioError,
+} from '../providers/stremio'
+import type { Status } from '../shared/types'
+import { ApiError, check, day, digest, sql, tt, type Job } from './common'
+import { dirty } from './library'
+
+type HistorySource = 'nuvio' | 'stremio'
+const enabled = (env: Env, source: HistorySource) =>
+  source === 'nuvio' ? nuvioEnabled(env) : stremioEnabled(env)
+const interval = day / 2
+const hour = day / 24
+type HistoryAccount = {
+  sealed: string
+  cursor: number | null
+  page: number
+  previous_page: string | null
+  attempts: number
+}
+
+// Browser credentials go directly to the selected service. This protected endpoint receives
+// only the dedicated session after the user confirms which profile to link.
+export async function linkHistory(
+  env: Env,
+  profile: string,
+  source: HistorySource,
+  body: Record<string, unknown>,
+) {
+  check(enabled(env, source), 'This history source is disabled.', 503)
+  const { access, refresh, index, authKey, profileId } = body
+  let connection: { name: string; sealed: string }
+  try {
+    if (source === 'nuvio') {
+      check(
+        typeof access === 'string' && typeof refresh === 'string' && typeof index === 'number',
+        'Choose a Nuvio profile.',
+      )
+      connection = await connectNuvio(env, profile, access, refresh, index)
+    } else {
+      check(typeof authKey === 'string' && typeof profileId === 'string', 'Choose a Stremio profile.')
+      connection = await connectStremio(env, profile, authKey, profileId)
+    }
+  } catch (error) {
+    if (error instanceof NuvioError || error instanceof StremioError)
+      throw new ApiError(error.message, error.reason === 'temporary' ? 503 : 422)
+    throw error
+  }
+  const result = await env.DB.batch([
+    sql(
+      env,
+      'INSERT OR IGNORE INTO history_accounts(profile,source,sealed,name) VALUES(?,?,?,?)',
+      profile,
+      source,
+      connection.sealed,
+      connection.name,
+    ),
+    sql(
+      env,
+      'UPDATE profiles SET revision=revision+1,next_due=0,error=NULL,retry_at=NULL WHERE id=? AND changes()=1',
+      profile,
+    ),
+  ])
+  check(
+    result[0].meta.changes === 1,
+    'Disconnect the current profile for this service before linking another.',
+    409,
+  )
+}
+
+export async function unlinkHistory(env: Env, profile: string, source: HistorySource) {
+  // Do not call a global logout endpoint that could sign the user out of their TV.
+  // Removing the connection and advancing the revision invalidate in-flight reads.
+  await env.DB.batch([
+    sql(env, 'DELETE FROM history_accounts WHERE profile=? AND source=?', profile, source),
+    sql(env, 'DELETE FROM history_watches WHERE profile=? AND source=?', profile, source),
+    dirty(env, profile),
+  ])
+}
+
+export const historyStatusQuery = (env: Env, profile: string) =>
+  sql(
+    env,
+    `SELECT source,name,last_sync,error,
+    (SELECT count(DISTINCT coalesce(w.id,w.content_id)) FROM history_watches w WHERE w.profile=a.profile AND w.source=a.source) watched,
+    (SELECT count(DISTINCT coalesce(w.id,w.content_id)) FROM history_watches w LEFT JOIN movies m ON w.id=m.id
+       WHERE w.profile=a.profile AND w.source=a.source AND m.data IS NULL) pending
+    FROM history_accounts a WHERE profile=?`,
+    profile,
+  )
+
+export function historyStatus(
+  env: Env,
+  source: HistorySource,
+  data: Record<string, unknown> | undefined,
+  active: boolean,
+): Status['nuvio'] {
+  return {
+    enabled: enabled(env, source),
+    name: typeof data?.name === 'string' ? data.name : null,
+    watched: Number(data?.watched ?? 0),
+    pending: Number(data?.pending ?? 0),
+    lastSync: data?.last_sync ? Number(data.last_sync) : null,
+    error: typeof data?.error === 'string' ? data.error : null,
+    syncing: !!data && active,
+  }
+}
+
+function eventStatements(env: Env, profile: string, source: HistorySource, events: NuvioEvent[]) {
+  const latest = new Map<string, NuvioEvent>()
+  for (const event of events) {
+    if (!event.movie) continue
+    const previous = latest.get(event.contentId)
+    if (!previous || event.eventId !== undefined || previous.watchedAt < event.watchedAt)
+      latest.set(event.contentId, event)
+  }
+  const removed: string[] = []
+  const additions = []
+  for (const [key, event] of latest) {
+    if (event.deleted) removed.push(key)
+    else
+      additions.push({
+        key,
+        id: tt.test(key) ? key : null,
+        tmdb:
+          /^tmdb:[1-9]\d{0,9}$/.test(key) && Number(key.slice(5)) <= 2147483647 ? Number(key.slice(5)) : null,
+        at: event.watchedAt,
+      })
+  }
+  const writes: D1PreparedStatement[] = []
+  if (removed.length)
+    writes.push(
+      sql(
+        env,
+        'DELETE FROM history_watches WHERE profile=? AND source=? AND content_id IN (SELECT value FROM json_each(?))',
+        profile,
+        source,
+        JSON.stringify(removed),
+      ),
+    )
+  // Known IMDb matches are excluded immediately, including cached TMDB aliases.
+  if (additions.length)
+    writes.push(
+      sql(
+        env,
+        `INSERT INTO history_watches(profile,source,content_id,id,watched_at,tmdb)
+      SELECT ?,?,j.value->>'key',coalesce(j.value->>'id',m.id),j.value->>'at',j.value->>'tmdb'
+      FROM json_each(?) j LEFT JOIN movies m ON m.tmdb=(j.value->>'tmdb') AND m.data IS NOT NULL WHERE true
+      ON CONFLICT(profile,source,content_id) DO UPDATE SET
+        watched_at=excluded.watched_at,id=coalesce(excluded.id,history_watches.id)
+      WHERE history_watches.watched_at<>excluded.watched_at OR
+            (history_watches.id IS NULL AND excluded.id IS NOT NULL)`,
+        profile,
+        source,
+        JSON.stringify(additions),
+      ),
+    )
+  return { writes, writeCost: latest.size * 7 }
+}
+
+function guardedUpdate(env: Env, query: D1PreparedStatement) {
+  return [query, sql(env, 'INSERT INTO guard VALUES(changes())'), sql(env, 'DELETE FROM guard')]
+}
+
+async function nuvioPage(env: Env, profile: string, account: HistoryAccount, claim: string) {
+  const source = await resumeNuvio(env, profile, account.sealed, async (sealed) => {
+    // A rotated token is single-use and must survive an unrelated profile edit.
+    const result = await sql(
+      env,
+      "UPDATE history_accounts SET sealed=? WHERE profile=? AND source='nuvio' AND claim=?",
+      sealed,
+      profile,
+      claim,
+    ).run()
+    if (!result.meta.changes) throw new NuvioError('credentials')
+  })
+  const cursor = account.cursor ?? (await source.cursor())
+  const snapshot = account.page > 0
+  const events = snapshot ? await source.snapshot(account.page) : await source.delta(cursor)
+  const full = events.length === PAGE_SIZE
+  const fingerprint = snapshot && full ? await digest(JSON.stringify(events)) : null
+  if (fingerprint && fingerprint === account.previous_page) throw new NuvioError('incomplete')
+  const nextCursor = snapshot ? cursor : (events.at(-1)?.eventId ?? cursor)
+  const nextPage = snapshot && full ? account.page + 1 : 0
+  const finished = !snapshot && !full
+
+  return { nextCursor, nextPage, fingerprint, finished, events, staged: [] as D1PreparedStatement[], cost: 0 }
+}
+
+async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
+  const client = await resumeStremio(env, profile, account.sealed)
+  const nextCursor = account.cursor ?? 0
+  const staged: D1PreparedStatement[] = []
+  let cost = 0
+  const queue = await sql(
+    env,
+    'SELECT idx,ids FROM stremio_pages WHERE profile=? ORDER BY idx LIMIT 2',
+    profile,
+  ).all<{ idx: number; ids: string }>()
+  let ids: string[], finished: boolean
+  if (queue.results.length) {
+    const page = queue.results[0]
+    ids = JSON.parse(page.ids)
+    finished = queue.results.length === 1
+    staged.push(sql(env, 'DELETE FROM stremio_pages WHERE profile=? AND idx=?', profile, page.idx))
+  } else {
+    // Stremio records modifications per library item. A new watch can be
+    // backdated, so a global latest-time watermark would silently skip it.
+    const meta = await client.meta()
+    const previous = await sql(
+      env,
+      "SELECT meta_index FROM history_accounts WHERE profile=? AND source='stremio'",
+      profile,
+    ).first<string>('meta_index')
+    const old: Record<string, number> = JSON.parse(previous ?? '{}')
+    const index: Record<string, number> = {}
+    const changed: string[] = []
+    for (const item of meta) {
+      if (old[item.id] !== item.modified) changed.push(item.id)
+      index[item.id] = item.modified
+    }
+    // A missing item isn't evidence of an explicit unwatch. Save the new
+    // index and outstanding ID batches atomically with the first good page.
+    if (changed.length)
+      staged.push(
+        sql(
+          env,
+          "UPDATE history_accounts SET meta_index=? WHERE profile=? AND source='stremio'",
+          JSON.stringify(index),
+          profile,
+        ),
+      )
+    ids = changed.slice(0, STREMIO_PAGE_SIZE)
+    finished = changed.length <= STREMIO_PAGE_SIZE
+    if (!finished) {
+      const pages: string[][] = []
+      for (let i = STREMIO_PAGE_SIZE; i < changed.length; i += STREMIO_PAGE_SIZE)
+        pages.push(changed.slice(i, i + STREMIO_PAGE_SIZE))
+      staged.push(
+        sql(
+          env,
+          'INSERT INTO stremio_pages(profile,idx,ids) SELECT ?,key,value FROM json_each(?)',
+          profile,
+          JSON.stringify(pages),
+        ),
+      )
+      cost += pages.length
+    }
+  }
+  const records = ids.length ? await client.get(ids) : []
+  const events: NuvioEvent[] = records.map((r) => ({
+    contentId: r.id,
+    movie: r.movie,
+    watchedAt: r.watchedAt,
+    deleted: !r.watched,
+  }))
+  return { nextCursor, nextPage: 0, fingerprint: null, finished, events, staged, cost }
+}
+
+// The caller commits one page, its cursor, and the workflow checkpoint in the
+// same guarded D1 transaction. Never infer an unwatch from an absent page.
+export async function historyPage(env: Env, job: Job, source: HistorySource, following: string) {
+  const profile = job.profile
+  const claim = crypto.randomUUID()
+  const account = await sql(
+    env,
+    `UPDATE history_accounts SET claim=?,lease_until=?
+    WHERE profile=? AND source=? AND lease_until<=? AND retry_at<=?
+      AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND revision=?)
+    RETURNING sealed,cursor,page,previous_page,attempts`,
+    claim,
+    Date.now() + 90000,
+    profile,
+    source,
+    Date.now(),
+    Date.now(),
+    job.id,
+    job.owner,
+    job.revision,
+  ).first<HistoryAccount>()
+  if (!account) return { phase: following }
+  try {
+    const { events, finished, nextCursor, nextPage, fingerprint, staged, cost } =
+      source === 'nuvio'
+        ? await nuvioPage(env, profile, account, claim)
+        : await stremioPage(env, profile, account)
+    const now = Date.now()
+    const { writes, writeCost } = eventStatements(env, profile, source, events)
+    writes.push(...staged)
+    writes.push(
+      ...guardedUpdate(
+        env,
+        sql(
+          env,
+          `UPDATE history_accounts SET claim=NULL,lease_until=0,
+      cursor=?,page=?,previous_page=?,last_sync=coalesce(?,last_sync),next_sync=?,retry_at=0,error=NULL,attempts=0
+      WHERE profile=? AND source=? AND claim=?`,
+          nextCursor,
+          nextPage,
+          fingerprint,
+          finished ? now : null,
+          finished ? now + interval : 0,
+          profile,
+          source,
+          claim,
+        ),
+      ),
+    )
+    return { phase: finished ? following : source, writes, writeCost: writeCost + cost }
+  } catch (error) {
+    if (!(error instanceof NuvioError || error instanceof StremioError)) throw error
+    // An offline or expired source must not block IMDb imports and normal recommendations.
+    const relink = error.reason === 'locked' || error.reason === 'credentials'
+    const wait = Math.max(relink ? interval : hour * 2 ** Math.min(3, account.attempts), error.retryAfter)
+    const retry = Date.now() + wait
+    const message = relink
+      ? 'Reconnect your profile to resume sync. Saved watches are preserved.'
+      : 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.'
+    const writes = guardedUpdate(
+      env,
+      sql(
+        env,
+        `UPDATE history_accounts SET claim=NULL,lease_until=0,
+      retry_at=?,next_sync=?,error=?,attempts=attempts+1 WHERE profile=? AND source=? AND claim=?`,
+        retry,
+        retry,
+        message,
+        profile,
+        source,
+        claim,
+      ),
+    )
+    // An item can disappear between the index and a queued read. Rebuild the
+    // queue from a fresh index next time, retaining all confirmed watches.
+    if (error instanceof StremioError && error.reason === 'incomplete') {
+      writes.push(
+        sql(
+          env,
+          `UPDATE history_accounts SET meta_index=NULL WHERE profile=? AND source='stremio'
+          AND EXISTS (SELECT 1 FROM stremio_pages WHERE profile=?)`,
+          profile,
+          profile,
+        ),
+        sql(env, 'DELETE FROM stremio_pages WHERE profile=?', profile),
+      )
+    }
+    return { phase: following, writes }
+  }
+}
+
+// Resolve cached aliases in bounded groups. Candidate lookups can supply a
+// match for an old watch even when it is outside the personalization window.
+export async function resolveHistory(env: Env, profile: string, next: string) {
+  const rows = await sql(
+    env,
+    `SELECT DISTINCT w.content_id FROM history_watches w JOIN movies m ON m.tmdb=w.tmdb
+     WHERE w.profile=? AND w.id IS NULL AND m.data IS NOT NULL LIMIT 100`,
+    profile,
+  ).all<{ content_id: string }>()
+  if (!rows.results.length) return { phase: next }
+  return {
+    phase: rows.results.length === 100 ? 'resolve' : next,
+    writeCost: rows.results.length * 14,
+    writes: [
+      sql(
+        env,
+        `UPDATE history_watches SET id=(SELECT id FROM movies m WHERE m.tmdb=history_watches.tmdb AND m.data IS NOT NULL)
+      WHERE profile=? AND id IS NULL AND content_id IN (SELECT value FROM json_each(?))`,
+        profile,
+        JSON.stringify(rows.results.map((r) => r.content_id)),
+      ),
+    ],
+  }
+}

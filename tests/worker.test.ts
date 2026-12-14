@@ -115,6 +115,7 @@ it('supports opposing tastes and stable private catalog pages with indexed exclu
   await finish()
   const first = await page(a.manifest),
     second = await page(b.manifest)
+  expect(first).toHaveLength(20)
   expect(first[0].id).not.toBe(second[0].id)
   expect(first[0].description).toBeUndefined()
   expect(first[0].poster).toBe(`${origin}/poster.svg`)
@@ -142,7 +143,7 @@ it('supports opposing tastes and stable private catalog pages with indexed exclu
   }
   expect(usage.counts.writes).toBe(0)
   expect(usage.counts.statements).toBe(2)
-  console.log('Catalog read (12 movies)', usage.counts)
+  console.log('Catalog read (20 movies)', usage.counts)
   bindings.DB = env.DB
   for (const [i, change] of [{ score: 1 }, { watched: true }, { hidden: true }].entries()) {
     await a.post('edit', { id: first[i].id, ...change })
@@ -306,7 +307,7 @@ it('loads ten preview rows in three D1 calls and matches TV exclusions before a 
   expect(Object.keys(preview)).toEqual(rows)
   for (const id of rows) {
     const page = await h.page(a.manifest, id)
-    expect(preview[id]?.map((movie) => movie.id)).toEqual(page.slice(0, 8).map((movie) => movie.id))
+    expect(preview[id]?.map((movie) => movie.id)).toEqual(page.slice(0, 20).map((movie) => movie.id))
   }
   const seen = preview['country-KR']?.[0]
   expect(seen).toBeDefined()

@@ -1,6 +1,6 @@
 export const ROWS = {
   'for-you': 'For You',
-  because: 'Because You Rated…',
+  because: 'Because You Watched…',
   'hidden-gems': 'Hidden Gems',
   'new-releases': 'New Releases for You',
   directors: 'From Your Favourite Directors',
@@ -27,6 +27,8 @@ export interface Movie {
   votes: number
   directorIds?: number[]
   collection?: string
+  overview?: string
+  semanticKey?: string
 }
 export interface Preferences {
   regions?: RegionId[]
@@ -59,10 +61,24 @@ export interface LibraryItem {
   date: string | null
   kind: Kind
   source: string | null
+  nuvio?: boolean
+  stremio?: boolean
+  /** Includes ratings and both history providers. Only manualWatched is editable. */
   watched: boolean
+  manualWatched?: boolean
+  watchedAt?: number | null
   hidden: boolean
   name?: string | null
   pending: boolean
+}
+export interface HistoryStatus {
+  enabled: boolean
+  name: string | null
+  lastSync: number | null
+  error: string | null
+  watched: number
+  pending: number
+  syncing: boolean
 }
 export interface Status {
   csrf: string
@@ -83,9 +99,12 @@ export interface Status {
     other: number
   }
   preview: Partial<Record<RowId, SavedPick[]>>
+  semantic?: boolean
   mode: string
   favorite?: string
   imdb: string | null
+  nuvio: HistoryStatus
+  stremio: HistoryStatus
   traktEnabled: boolean
   traktConnected: boolean
   removals: string[]

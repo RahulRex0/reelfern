@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { details, find, pool, ProviderDelay } from '../src/providers/tmdb'
+import { details, directorPool, expandPool, find, pool, ProviderDelay } from '../src/providers/tmdb'
 
 const token = 'synthetic-test-value'
 const live = { ...env, DB: env.DB, TMDB_READ_TOKEN: token }
@@ -147,8 +147,8 @@ it('interleaves six sources, deduplicates and reuses fresh D1 entries across pro
   expect(paths[3].searchParams.get('with_original_language')).toBe('ml')
   expect(paths[4].pathname).toBe(`/3/movie/${favorites[0].tmdb}/recommendations`)
   expect(paths[5].searchParams.get('with_crew')).toBe('800|801')
-  expect(first).toHaveLength(60)
-  expect(new Set(first).size).toBe(60)
+  expect(first).toHaveLength(103)
+  expect(new Set(first).size).toBe(103)
   expect(first.slice(0, 7)).toEqual([7000, 1, 101, 201, 301, 401, 501])
   expect(await pool(live, 'ml', favorites)).toEqual(first)
   expect(paths).toHaveLength(6)
@@ -191,4 +191,110 @@ it('fetches each selected region separately and keeps country distinct from lang
   await pool(live, ['country-IN'], [])
   expect(paths.length).toBe(7)
   expect(await details(live, 77)).toMatchObject({ language: 'ml', countries: ['IN'], origins: ['SG'] })
+})
+
+it('keeps all first pages and expands four regions, releases and related films within the request budget', async () => {
+  const paths: URL[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    const start = 20 * paths.length
+    paths.push(new URL(url))
+    return Response.json({ results: Array.from({ length: 20 }, (_, i) => ({ id: start + i + 1 })) })
+  })
+  const favorites = [fixtureMovie(1)]
+  const regions = ['lang-ta', 'lang-hi', 'country-IN', 'country-KR'] as const
+  const first = await pool(live, [...regions], favorites)
+  expect(paths).toHaveLength(9)
+  expect(first).toHaveLength(180)
+  const second = await expandPool(live, [...regions], favorites, first)
+  expect(paths).toHaveLength(15)
+  expect(second.slice(0, 180)).toEqual(first)
+  expect(new Set(second).size).toBe(300)
+  const pages = paths.slice(9)
+  expect(pages.every((url) => url.searchParams.get('page') === '2')).toBe(true)
+  expect(pages.filter((u) => u.searchParams.has('with_original_language'))).toHaveLength(2)
+  expect(pages.filter((u) => u.searchParams.has('with_origin_country'))).toHaveLength(2)
+  expect(pages[0].searchParams.has('primary_release_date.gte')).toBe(true)
+  expect(pages.at(-1)?.pathname).toBe(`/3/movie/${favorites[0].tmdb}/recommendations`)
+  expect(await expandPool(live, [...regions], favorites, first)).toEqual(second)
+  await expect(expandPool(live, ['country-IN&x=1'], favorites, first)).rejects.toThrow()
+  expect(paths).toHaveLength(15)
+})
+
+it('only adds released, non-adult film directing credits for recurring favorites and caches them', async () => {
+  const paths: URL[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    paths.push(new URL(path))
+    const movie = { job: 'Director', release_date: '2020-01-01', poster_path: '/synthetic.jpg' }
+    return Response.json({
+      crew: [
+        { ...movie, id: 1 },
+        { ...movie, id: 2, job: 'Writer' },
+        { ...movie, id: 3, adult: true },
+        { ...movie, id: 4, video: true },
+        { ...movie, id: 5, release_date: '2999-10-12' },
+        { ...movie, id: 6, release_date: '' },
+        { ...movie, id: 7, poster_path: null },
+        { ...movie, id: 8 },
+        { ...movie, id: 8 },
+        { ...movie, id: -1 },
+      ],
+      cast: [{ ...movie, id: 9 }],
+    })
+  })
+  const a = { ...fixtureMovie(1), directorIds: [24, 24, 30] }
+  const b = { ...fixtureMovie(2), directorIds: [24, 40] }
+  expect(await directorPool(live, [a, a], [1])).toEqual([1])
+  expect(paths).toHaveLength(0)
+  expect(await directorPool(live, [a, b], [1])).toEqual([1, 8])
+  expect(await directorPool(live, [b, a], [1])).toEqual([1, 8])
+  expect(paths.map((p) => p.pathname)).toEqual(['/3/person/24/movie_credits'])
+})
+
+it('balances three recurring directors and caps the combined candidate list at 340', async () => {
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    paths.push(new URL(url).pathname)
+    const start = 1000 * paths.length
+    return Response.json({
+      crew: Array.from({ length: 110 }, (_, i) => ({
+        id: start + i,
+        job: 'Director',
+        release_date: '2010-12-01',
+        vote_count: i,
+      })),
+    })
+  })
+  const favorites = [
+    { ...fixtureMovie(1), directorIds: [9, 8, 7, 6] },
+    { ...fixtureMovie(2), directorIds: [7, 8, 6, 9] },
+    { ...fixtureMovie(3), directorIds: [9] },
+  ]
+  const base = Array.from({ length: 300 }, (_, i) => i + 1)
+  const ids = await directorPool(live, favorites, base)
+  expect(paths).toEqual([
+    '/3/person/9/movie_credits',
+    '/3/person/6/movie_credits',
+    '/3/person/7/movie_credits',
+  ])
+  expect(ids).toHaveLength(340)
+  expect(ids.slice(300, 303)).toEqual([1109, 2109, 3109])
+  expect(await directorPool(live, favorites, [])).toHaveLength(60)
+  expect(paths).toHaveLength(3)
+})
+
+it('keeps earlier candidates when optional pages or credits are missing and stops promptly on a provider pause', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '12' } }))
+    .mockResolvedValueOnce(Response.json({ results: [{ id: 9 }, { id: 1 }] }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+  vi.stubGlobal('fetch', fetcher)
+  const favorites = [fixtureMovie(1), fixtureMovie(6)]
+  await expect(expandPool(live, ['lang-ml'], favorites, [1])).rejects.toMatchObject({ retryAfter: 12000 })
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(await expandPool(live, ['lang-ml'], favorites, [1])).toEqual([1, 9])
+  expect(await directorPool(live, favorites, [1, 9])).toEqual([1, 9])
+  expect(fetcher).toHaveBeenCalledTimes(5)
 })

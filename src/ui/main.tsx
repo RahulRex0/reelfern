@@ -334,6 +334,11 @@ function App() {
             You can export or delete your profile from Account. This catalog add-on leaves playback to your
             existing providers.
           </p>
+          <p>
+            History sync is optional. ReelFern encrypts each connected account session and reads watched
+            movies from your chosen Nuvio profile or your Stremio account. To remove a session and its synced
+            watches, open Ratings, select the app and disconnect it.
+          </p>
           {status?.traktEnabled && <p>ReelFern uses Trakt but is not endorsed or certified by Trakt.</p>}
         </details>
       </footer>
@@ -471,6 +476,16 @@ function Dashboard({ view }: { view: View }) {
           <span>
             <b>{counts.unresolved}</b> unresolved
           </span>
+          {status.stremio.name && (
+            <span>
+              <b>{status.stremio.watched}</b> watched on Stremio
+            </span>
+          )}
+          {status.nuvio.name && (
+            <span>
+              <b>{status.nuvio.watched}</b> watched on Nuvio
+            </span>
+          )}
         </div>
         <div className="timing">
           <span>
@@ -483,11 +498,13 @@ function Dashboard({ view }: { view: View }) {
           </span>
         </div>
       </div>
-      {(error || sourceError || !status.tmdb) && (
+      {(error || sourceError || status.nuvio.error || status.stremio.error || !status.tmdb) && (
         <div role="alert" className="warning stack tight">
           {!status.tmdb && <span>Movie matching is unavailable. The operator needs to configure TMDB.</span>}
           {error && <span>{error}</span>}
           {sourceError && <span>{sourceError}</span>}
+          {status.nuvio.error && <span>Nuvio · {status.nuvio.error}</span>}
+          {status.stremio.error && <span>Stremio · {status.stremio.error}</span>}
           {lastUpdate && <span>Previously published rows stay available during retries.</span>}
         </div>
       )}

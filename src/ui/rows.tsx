@@ -22,7 +22,10 @@ export function Rows() {
     <div className="stack">
       <section className="panel stack">
         <div className="between wrapline">
-          <h2>Catalog preview</h2>
+          <div>
+            <h2>Catalog preview</h2>
+            <span className="small">{films.length} {films.length===1?'film':'films'}{status.semantic ? ' · Semantic matching on' : ''}</span>
+          </div>
           <select
             value={shown}
             aria-label="Preview row"
@@ -44,10 +47,11 @@ export function Rows() {
         )}
         {shown === 'because' && favorite && (
           <p>
-            Based on your rating of <strong>{favorite}</strong>.{' '}
+            Inspired by recent watches, starting with <strong>{favorite}</strong>.{' '}
             {preferences.exposeFavorite ? 'This title is visible on your TV.' : 'This title stays private.'}
           </p>
         )}
+        {shown === 'explore' && <p className="small">A different direction with a link to your taste. Films in For You stay out of this row.</p>}
         {films.length ? (
           <div className="picks">
             {films.map((film) => (
@@ -158,6 +162,7 @@ export function Rows() {
               <span>Closer matches</span>
               <span>More variety</span>
             </span>
+            <span className="small">Adjusts variety within each row. Outside Your Comfort Zone always has separate picks.</span>
           </label>
           <div className="stack tight">
             <label className="line">
@@ -167,7 +172,7 @@ export function Rows() {
                 checked={draft.exposeFavorite}
                 onChange={(e) => setDraft({ ...draft, exposeFavorite: e.target.checked })}
               />
-              Show my favorite’s title in the “Because You Rated…” TV label
+              Show my recent watch in the “Because You Watched…” TV label
             </label>
             <p className="small">
               Anyone with your TV link can see that label. Explanations stay in this dashboard.

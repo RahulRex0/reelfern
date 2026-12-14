@@ -3,6 +3,7 @@ import { sourceApi, sourceStatus } from '../providers/sources'
 import { check, day, digest, fixture, preferences, random, spend, sql, type Profile } from './common'
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
+import { historyStatus, historyStatusQuery, linkHistory, unlinkHistory } from './history'
 import { pickQuery, readPicks } from './catalog'
 
 const cookie = (sid = '') =>
@@ -10,10 +11,19 @@ const cookie = (sid = '') =>
 const manifest = (origin: string, token: string) => `${origin}/a/${token}/manifest.json`
 const stages: Record<string, string> = {
   sync: 'Checking rating sources',
+  nuvio: 'Syncing Nuvio watch history',
+  stremio: 'Syncing Stremio watch history',
+  recent: 'Matching watched movies',
+  resolve: 'Checking watched movie IDs',
   match: 'Matching your movies',
   aggregate: 'Updating taste profile',
   pool: 'Finding candidates',
+  expand: 'Finding more regional and related films',
+  directors: 'Checking directing credits',
   details: 'Checking movie details',
+  embed: 'Matching movie themes',
+  taste: 'Learning from your ratings',
+  explain: 'Preparing explanations',
   score: 'Scoring candidates',
   publish: 'Saving your rows',
 }
@@ -31,7 +41,8 @@ async function status(env: Env, p: Profile, csrf: string) {
       p.id,
     ),
     sql(env, 'SELECT phase,steps FROM jobs WHERE profile=? AND revision=?', p.id, p.revision),
-    ...previewRows.map((row) => pickQuery(env, p, prefs, row, 0, 8)),
+    historyStatusQuery(env, p.id),
+    ...previewRows.map((row) => pickQuery(env, p, prefs, row)),
   ])
   const counts = { movies: 0, scored: 0, unresolved: 0, series: 0, episode: 0, other: 0 }
   for (const r of data[0].results) {
@@ -44,7 +55,7 @@ async function status(env: Env, p: Profile, csrf: string) {
   const job = data[1].results[0]
   const preview: Status['preview'] = {}
   previewRows.forEach((row, index) => {
-    preview[row] = readPicks(data[index + 2])
+    preview[row] = readPicks(data[index + 3])
   })
   return Response.json({
     csrf,
@@ -58,6 +69,19 @@ async function status(env: Env, p: Profile, csrf: string) {
     retryAt: p.retry_at,
     counts,
     preview,
+    nuvio: historyStatus(
+      env,
+      'nuvio',
+      data[2].results.find((x) => x.source === 'nuvio'),
+      job?.phase === 'nuvio' && !p.retry_at,
+    ),
+    stremio: historyStatus(
+      env,
+      'stremio',
+      data[2].results.find((x) => x.source === 'stremio'),
+      job?.phase === 'stremio' && !p.retry_at,
+    ),
+    semantic: Boolean(p.semantic),
     mode: p.mode,
     favorite: p.favorite ?? undefined,
     hasLink: !!p.token,
@@ -179,7 +203,17 @@ export async function api(req: Request, env: Env, url: URL) {
     if (ready) await dispatch(env, p.id)
     return Response.json(result)
   }
-  if (path === '/api/edit') await edit(env, p.id, b)
+  const historySource = path.startsWith('/api/stremio/') ? 'stremio' : 'nuvio'
+  if (path === `/api/${historySource}/connect`) {
+    check(url.protocol === 'https:', 'Use the HTTPS setup page to connect watch history.', 403)
+    check(
+      await spend(env, `history-link:${p.id}`, 6, 600000),
+      'Please wait before linking another profile.',
+      429,
+    )
+    await linkHistory(env, p.id, historySource, b)
+  } else if (path === `/api/${historySource}/disconnect`) await unlinkHistory(env, p.id, historySource)
+  else if (path === '/api/edit') await edit(env, p.id, b)
   else if (path === '/api/preferences')
     await env.DB.batch([
       sql(env, 'UPDATE profiles SET preferences=? WHERE id=?', JSON.stringify(preferences(b)), p.id),

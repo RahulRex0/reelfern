@@ -1,0 +1,40 @@
+.library-tools {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.library-tools label {
+  flex: 0 1 13rem;
+}
+.library-tools > span {
+  align-self: end;
+  margin-left: auto;
+  padding-block: 10px;
+}
+.library .record > :first-child {
+  flex: 1 1 18rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.library .record > .line {
+  max-width: 100%;
+}
+.library-watched {
+  font-size: 0.94rem;
+  font-weight: 650;
+  gap: 5px;
+}
+@media (max-width: 640px) {
+  .library-tools label {
+    flex: 1 1 8rem;
+  }
+  .library-tools > span {
+    flex-basis: 100%;
+    padding: 0;
+  }
+  .library-tools select {
+    padding-inline: 6px;
+    width: 100%;
+  }
+}

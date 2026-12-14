@@ -3,6 +3,8 @@ import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Star, Upload } from
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
 import type { LibraryItem } from '../shared/types'
 import { api, useProfile } from './shared'
+import { HistoryConnection, HistoryGuide } from './history'
+import './library.css'
 
 interface Page {
   items: LibraryItem[]
@@ -16,18 +18,19 @@ type Batch = CsvResults & {
   result: Omit<Counts, 'manual'>
   complete: boolean
 }
-const sources = ['IMDb CSV', 'IMDb profile', 'Manual', 'Trakt'] as const
+const sources = ['IMDb CSV', 'Nuvio', 'Stremio', 'Manual', 'IMDb profile', 'Trakt'] as const
 export function Ratings() {
   const { status, busy, go } = useProfile()
   const [source, setSource] = useState<(typeof sources)[number]>('IMDb CSV')
   const [revision, setRevision] = useState(0)
+  const history = source === 'Nuvio' || source === 'Stremio'
   const rows = () => go('My rows')
   const update = () => setRevision((n) => n + 1)
   return (
     <>
       <div className="split">
         <div className="panel stack">
-          <div className="switch">
+          <div className="switch rating-sources">
             {sources.map((item) => (
               <button
                 aria-pressed={source === item}
@@ -44,30 +47,35 @@ export function Ratings() {
             <Uploader changed={update} />
           </div>
           {source === 'IMDb profile' && <Imdb choose={() => setSource('IMDb CSV')} />}
+          {history && <HistoryConnection key={source} source={source} changed={update} />}
           {source === 'Manual' && <Manual changed={update} />}
           {source === 'Trakt' && <Trakt changed={update} />}
         </div>
         <aside className="stack side">
-          <div className="panel stack">
-            <h2>How to export</h2>
-            <ol className="guide">
-              <li>
-                Open{' '}
-                <a href="https://www.imdb.com/list/ratings/" target="_blank" rel="noreferrer">
-                  Your Ratings <ArrowUpRight />
-                </a>{' '}
-                on IMDb.
-              </li>
-              <li>
-                Select <b>Export</b>. When it’s ready, save the CSV to your computer or the Files app on
-                iPhone.
-              </li>
-              <li>Review your scores here and confirm the import.</li>
-            </ol>
-            <p className="small">
-              Request a fresh export for each update. ReelFern never asks for your IMDb password.
-            </p>
-          </div>
+          {history ? (
+            <HistoryGuide source={source} />
+          ) : (
+            <div className="panel stack">
+              <h2>How to export</h2>
+              <ol className="guide">
+                <li>
+                  Open{' '}
+                  <a href="https://www.imdb.com/list/ratings/" target="_blank" rel="noreferrer">
+                    Your Ratings <ArrowUpRight />
+                  </a>{' '}
+                  on IMDb.
+                </li>
+                <li>
+                  Select <b>Export</b>. When it’s ready, save the CSV to your computer or the Files app on
+                  iPhone.
+                </li>
+                <li>Review your scores here and confirm the import.</li>
+              </ol>
+              <p className="small">
+                Request a fresh export for each update. ReelFern never asks for your IMDb password.
+              </p>
+            </div>
+          )}
           <button type="button" disabled={busy} onClick={rows}>
             Preview my rows <ArrowRight />
           </button>
@@ -405,8 +413,8 @@ function Manual({ changed }: { changed: () => void }) {
         </select>
       </label>
       <p className="small">
-        A watched flag excludes the film without changing its score. Undo manual ratings in your library to
-        restore imported scores.
+        Rating a movie marks it watched. You can also mark it watched without a score. Undo a manual rating in
+        your library to restore the imported score.
       </p>
       <button type="submit" className="primary" disabled={busy}>
         <Star />
@@ -546,14 +554,41 @@ function Pager({
     </div>
   )
 }
+const sourceLabels: Record<string, string> = {
+  csv: 'IMDb CSV',
+  imdb: 'IMDb',
+  trakt: 'Trakt',
+  manual: 'Manual rating',
+}
+const watchDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+
 function Library({ revision, changed }: { revision: number; changed: () => void }) {
   const { status, busy, post, run } = useProfile()
   const [offset, setOffset] = useState(0)
   const [page, setPage] = useState<Page>()
   const [error, setError] = useState('')
-  const { counts } = status
-  const query = `library?offset=${offset}`
-  const cacheKey = `${revision}-${status.lastUpdate}-${counts.movies}-${counts.scored}-${counts.unresolved}`
+  const { counts, nuvio, stremio } = status
+  const [sort, setSort] = useState('recent')
+  const [filter, setFilter] = useState('all')
+  const query = `library?offset=${offset}&sort=${sort}&filter=${filter}`
+  function selectView(nextSort: string, nextFilter: string) {
+    setOffset(0)
+    setSort(nextSort)
+    setFilter(nextFilter)
+    setPage(undefined)
+  }
+  const cacheKey = [
+    revision,
+    status.lastUpdate,
+    counts.movies,
+    counts.scored,
+    counts.unresolved,
+    ...[nuvio, stremio].flatMap((connection) => [
+      connection.lastSync,
+      connection.watched,
+      connection.pending,
+    ]),
+  ].join('-')
   // biome-ignore lint/correctness/useExhaustiveDependencies: changes to the remote library invalidate the displayed page.
   useEffect(() => {
     let current = true
@@ -586,6 +621,36 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
           other
         </span>
       </div>
+      <div className="library-tools">
+        <label className="stack tight">
+          Sort library
+          <select value={sort} onChange={(event) => selectView(event.target.value, filter)}>
+            <option value="recent">Most recent</option>
+            <option value="oldest">Oldest first</option>
+            <option value="rated">Recently rated</option>
+            <option value="high">Highest score</option>
+            <option value="low">Lowest score</option>
+            <option value="title">Title A–Z</option>
+            <option value="title-desc">Title Z–A</option>
+            <option value="id">IMDb ID</option>
+          </select>
+        </label>
+        <label className="stack tight">
+          Show
+          <select value={filter} onChange={(event) => selectView(sort, event.target.value)}>
+            <option value="all">All titles</option>
+            <option value="movies">Movies</option>
+            <option value="rated">Rated</option>
+            <option value="unrated">Watched, unrated</option>
+            <option value="hidden">Hidden</option>
+            {(nuvio.name || filter === 'nuvio') && <option value="nuvio">Nuvio</option>}
+            {(stremio.name || filter === 'stremio') && <option value="stremio">Stremio</option>}
+          </select>
+        </label>
+        <span role="status" className="small">
+          {page && `${page.total} title${page.total === 1 ? '' : 's'}`}
+        </span>
+      </div>
       {error ? (
         <p role="alert" className="warning">
           {error}
@@ -593,12 +658,22 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
       ) : !page ? (
         <p>Loading…</p>
       ) : page.total === 0 ? (
-        <p>Imported ratings, manual scores, hidden and watched movies will appear here.</p>
+        filter === 'all' ? (
+          <p>Imported ratings, manual scores, hidden and watched movies will appear here.</p>
+        ) : (
+          <div className="line wrapline">
+            <p>No titles match this filter.</p>
+            <button type="button" className="plain" onClick={() => selectView(sort, 'all')}>
+              Show all titles
+            </button>
+          </div>
+        )
       ) : (
         <>
           <p className="small">
-            Select a score to override it. Rated, watched and hidden movies stay out of your recommendations,
-            even while awaiting a match.
+            Rated movies count as watched. Watched and hidden movies stay out of recommendations.
+            {(sort === 'recent' || sort === 'oldest') &&
+              ' This order uses the last watch date when available, then the rating date.'}
           </p>
           <div className="library">
             {page.items.map((item) => (
@@ -609,8 +684,13 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                     {[
                       item.name && item.id,
                       item.kind,
-                      item.date,
-                      item.source,
+                      item.source && (sourceLabels[item.source] ?? item.source),
+                      item.date && `Rated ${item.date}`,
+                      item.nuvio && 'Watched on Nuvio',
+                      item.stremio && 'Watched on Stremio',
+                      item.manualWatched && 'Marked manually',
+                      item.watchedAt != null && `Last watched ${watchDate.format(item.watchedAt)}`,
+                      item.hidden && 'Hidden',
                       item.pending && 'Awaiting match',
                     ]
                       .filter(Boolean)
@@ -635,15 +715,33 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                         Undo rating
                       </button>
                     )}
-                    <label className="line">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(item.watched)}
-                        disabled={busy}
-                        onChange={() => edit(item.id, { watched: !item.watched })}
-                      />
-                      Watched
-                    </label>
+                    {item.score !== null || item.nuvio || item.stremio ? (
+                      <>
+                        <span className="line accent library-watched">
+                          <Check aria-hidden="true" /> Watched
+                        </span>
+                        {item.manualWatched && (
+                          <button
+                            type="button"
+                            className="plain"
+                            disabled={busy}
+                            onClick={() => edit(item.id, { watched: false })}
+                          >
+                            Remove manual mark
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <label className="line">
+                        <input
+                          type="checkbox"
+                          checked={item.watched}
+                          disabled={busy}
+                          onChange={() => edit(item.id, { watched: !item.watched })}
+                        />
+                        Watched
+                      </label>
+                    )}
                     {item.hidden ? (
                       <button type="button" disabled={busy} onClick={() => edit(item.id, { hidden: false })}>
                         Unhide

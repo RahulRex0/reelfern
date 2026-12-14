@@ -1,4 +1,5 @@
 import { isRegionId, type RegionId, type Movie } from '../shared/types'
+import { movieSignature } from '../engine/semantic'
 import { day, sql, tt } from '../server/common'
 
 const API = 'https://api.themoviedb.org/3'
@@ -91,7 +92,8 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     .filter((c) => /^[A-Z]{2}$/.test(c))
   const name = text(data.title, 200) || text(data.original_title, 200)
   if (!name) return null
-  return {
+  const movie:Movie = {
+    overview: text(data.overview, 1450),
     id: data.imdb_id,
     tmdb,
     name,
@@ -120,6 +122,8 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     votes: numeric(data.vote_count),
     collection: text(object(data.belongs_to_collection).name) || undefined,
   }
+  movie.semanticKey = await movieSignature(movie)
+  return movie
 }
 
 export async function find(env: Env, id: string): Promise<Movie | null> {
@@ -133,12 +137,33 @@ export async function find(env: Env, id: string): Promise<Movie | null> {
   return movie?.id === id ? movie : null
 }
 
-/** Up to nine public query results. No profile identifiers, ratings or credentials are cached. */
-function queries(regions: RegionId[], favorites: Movie[], now: number) {
-  const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
-  const list = [
-    '/movie/popular',
-    '/discover/movie?sort_by=vote_average.desc&vote_count.gte=150',
+const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
+const maxCandidates = 340
+
+// Count separate films rather than credit entries. Duplicate credits and
+// repeated exemplars cannot turn a one-off director into a recurring favorite.
+function creators(favorites: Movie[], minimum: number) {
+  const films = new Map<number, Set<number>>()
+  for (const movie of favorites) {
+    if (!validId(movie.tmdb)) continue
+    for (const id of movie.directorIds ?? []) {
+      if (!validId(id)) continue
+      const directed = films.get(id) ?? new Set<number>()
+      directed.add(movie.tmdb)
+      films.set(id, directed)
+    }
+  }
+  return [...films]
+    .filter(([, movies]) => movies.size >= minimum)
+    .sort((a, b) => b[1].size - a[1].size || a[0] - b[0])
+    .slice(0, 3)
+    .map(([id]) => id)
+}
+
+// Up to four regions plus recent releases and one related-title query.
+function pagedQueries(regions: RegionId[], favorites: Movie[], now: number) {
+  if (regions.length > 4 || !regions.every(isRegionId)) throw new Error('Expected valid regional catalogs.')
+  const paths = [
     `/discover/movie?sort_by=popularity.desc&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`,
     ...regions.map((area) => {
       const filter = area.startsWith('lang-') ? 'with_original_language' : 'with_origin_country'
@@ -146,27 +171,38 @@ function queries(regions: RegionId[], favorites: Movie[], now: number) {
     }),
   ]
   const favorite = favorites.find((m) => validId(m.tmdb))
-  if (favorite) list.push(`/movie/${favorite.tmdb}/recommendations`)
-  const counts = new Map<number, number>()
-  for (const movie of favorites) {
-    for (const id of new Set(movie.directorIds)) if (validId(id)) counts.set(id, (counts.get(id) ?? 0) + 1)
-  }
-  const creators = [...counts]
-    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
-    .slice(0, 3)
-    .map(([id]) => id)
-  if (creators.length) {
-    const params = new URLSearchParams({ with_crew: creators.join('|'), sort_by: 'popularity.desc' })
-    list.push(`/discover/movie?${params}`)
-  }
-  return list
+  if (favorite) paths.push(`/movie/${favorite.tmdb}/recommendations`)
+  return paths
 }
 
-export async function pool(env: Env, language: string | RegionId[], favorites: Movie[]): Promise<number[]> {
-  const regions: RegionId[] = typeof language === 'string' ? [`lang-${language}`] : language
-  if (regions.length > 4 || !regions.every(isRegionId)) throw new Error('Expected valid regional catalogs.')
-  const now = Date.now()
-  const paths = queries(regions, favorites, now)
+function listIds(path: string, response: Data | null, today: string): number[] {
+  // A deleted title or missing second page must not discard the other lists.
+  if (!response) return []
+  const credits = path.startsWith('/person/')
+  const data = credits ? response.crew : response.results
+  if (!Array.isArray(data)) throw new Error('Missing TMDB discovery results.')
+  const entries = records(credits ? data : data.slice(0, 20)).filter((movie) => {
+    if (movie.adult || movie.video || movie.poster_path === null || !validId(movie.id)) return false
+    if (credits && movie.job !== 'Director') return false
+    // Some endpoints omit dates. Full details remain mandatory before ranking.
+    return (
+      movie.release_date === undefined ||
+      (typeof movie.release_date === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+        movie.release_date <= today)
+    )
+  })
+  // Credits can contain a long, unordered filmography and unrelated crew jobs.
+  if (credits)
+    entries.sort((a, b) => numeric(b.vote_count) - numeric(a.vote_count) || numeric(a.id) - numeric(b.id))
+  return [...new Set(entries.map((movie) => movie.id).filter(validId))].slice(0, credits ? 80 : 20)
+}
+
+// Store public ID lists only. No profile identifiers, ratings or credentials.
+// Serialize calls so a 429 stops the batch and retries can reuse earlier lists.
+async function collect(env: Env, paths: string[], existing: number[], limit: number, now: number) {
+  const ids = new Set(existing.filter(validId).slice(0, limit))
+  if (!paths.length || ids.size >= limit) return [...ids]
   const cached = await sql(
     env,
     'SELECT key,ids FROM pools WHERE key IN (SELECT value FROM json_each(?)) AND expires > ?',
@@ -174,35 +210,60 @@ export async function pool(env: Env, language: string | RegionId[], favorites: M
     now,
   ).all<{ key: string; ids: string }>()
   const byPath = new Map(cached.results.map((row) => [row.key, JSON.parse(row.ids) as number[]]))
-  // Serialize requests so a rate-limit response stops the rest of the batch.
   for (const path of paths) {
     if (byPath.has(path)) continue
-    const response = await get(env, path)
-    if (!response || !Array.isArray(response.results)) throw new Error('Missing TMDB discovery results.')
-    const ids = records(response.results)
-      .slice(0, 20)
-      .filter((item) => !item.adult && !item.video)
-      .map((item) => item.id)
-      .filter(validId)
-    byPath.set(path, ids)
+    const additions = listIds(path, await get(env, path), iso(now))
+    byPath.set(path, additions)
     await sql(
       env,
       `INSERT INTO pools(key,ids,expires) VALUES(?,?,?) ON CONFLICT(key)
       DO UPDATE SET ids=excluded.ids,expires=excluded.expires`,
       path,
-      JSON.stringify(ids),
+      JSON.stringify(additions),
       (Math.floor(now / day) + 1) * day,
     ).run()
   }
-  // Round robin prevents the first few sources from monopolizing a small pool.
-  const ids = new Set<number>()
-  for (let i = 0; i < 20; i++) {
-    for (const path of paths) {
-      const id = byPath.get(path)?.[i]
+  // Round robin gives each source room when the combined pool approaches the cap.
+  const lists = paths.map((path) => byPath.get(path) ?? [])
+  const depth = Math.max(...lists.map((list) => list.length))
+  for (let i = 0; i < depth; i++) {
+    for (const list of lists) {
+      const id = list[i]
       if (validId(id)) ids.add(id)
-      if (ids.size === 60) return [...ids]
+      if (ids.size === limit) return [...ids]
     }
   }
-  if (!ids.size) throw new Error('No movie candidates returned.')
   return [...ids]
+}
+
+export async function pool(env: Env, language: string | RegionId[], favorites: Movie[]): Promise<number[]> {
+  const regions: RegionId[] = typeof language === 'string' ? [`lang-${language}`] : language
+  const now = Date.now()
+  const paths = [
+    '/movie/popular',
+    '/discover/movie?sort_by=vote_average.desc&vote_count.gte=150',
+    ...pagedQueries(regions, favorites, now),
+  ]
+  const directors = creators(favorites, 1)
+  if (directors.length) {
+    const params = new URLSearchParams({ with_crew: directors.join('|'), sort_by: 'popularity.desc' })
+    paths.push(`/discover/movie?${params}`)
+  }
+  const ids = await collect(env, paths, [], 180, now)
+  if (!ids.length) throw new Error('No movie candidates returned.')
+  return ids
+}
+
+export async function expandPool(env: Env, regions: RegionId[], favorites: Movie[], existing: number[]) {
+  const now = Date.now()
+  const paths = pagedQueries(regions, favorites, now).map(
+    (path) => `${path}${path.includes('?') ? '&' : '?'}page=2`,
+  )
+  return collect(env, paths, existing, maxCandidates, now)
+}
+
+export async function directorPool(env: Env, favorites: Movie[], existing: number[]) {
+  const paths = creators(favorites, 2).map((id) => `/person/${id}/movie_credits`)
+  // Leave room to filter out rated films, overlaps, and missing IMDb references.
+  return collect(env, paths, existing, Math.min(maxCandidates, existing.length + 60), Date.now())
 }

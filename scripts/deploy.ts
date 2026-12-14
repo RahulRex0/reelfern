@@ -44,6 +44,8 @@ if (process.argv.includes('--init')) {
   )
     throw Error('Create and bind a dedicated D1 database first.')
   config.d1_databases[0].database_id = db.uuid
+  // No remote inference in local dev. Only bind after verifying Workers Free.
+  if (process.env.REELFERN_AI !== 'off') config.ai = { binding: 'AI' }
   writeFileSync(live, `${JSON.stringify(config, null, 2)}\n`)
   const workers = await cloud<{ id: string }[]>('/workers/scripts')
   const existing = workers.some((x) => x.id === name)

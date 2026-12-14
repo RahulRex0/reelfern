@@ -1028,3 +1028,58 @@ td small,
     gap: 7px;
   }
 }
+
+/* Rating and watch history sources */
+.rating-sources {
+  grid-template-columns: 1.15fr 0.9fr 1fr 0.95fr 1.3fr 0.8fr;
+}
+.history-profiles {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.history-profiles legend {
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  padding: 0 0 12px;
+}
+.history-profile {
+  padding: 10px;
+  border-radius: 10px;
+  min-height: 48px;
+  cursor: pointer;
+}
+.history-profile:has(:checked) {
+  background: #20362b;
+  color: var(--green);
+}
+.history-profile:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+.history-profiles input {
+  min-height: 0;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--green);
+}
+.history-profiles .small {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  gap: 5px;
+}
+.sync-details {
+  border-radius: 13px;
+  padding: 16px;
+  background: var(--dim);
+}
+@media (max-width: 600px), (min-width: 801px) and (max-width: 1060px) {
+  .rating-sources {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

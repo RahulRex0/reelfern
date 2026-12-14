@@ -1,9 +1,14 @@
-import { FEATURE_VERSION, selectRows, type ScoredBatch } from '../engine'
+import { FEATURE_VERSION, selectSpecificRows, type ScoredBatch } from '../engine'
+import { aiEnabled } from '../providers/ai'
+import {calibrate} from '../engine/semantic'
+import {embeddings,tastePage} from './semantic'
+import {explainShelves} from './explanations'
+import { historyPage, resolveHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
-import { details, find, pool, ProviderDelay } from '../providers/tmdb'
-import { regionOf, shelfKey, type RowId, type Movie, type Preferences, type SavedPick } from '../shared/types'
-import { changes, exemplars, resetAggregate, score } from './aggregate'
+import { details, find, pool, expandPool, directorPool, ProviderDelay } from '../providers/tmdb'
+import { regionOf, shelfKey, type Movie, type Preferences, type SavedPick } from '../shared/types'
+import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
 import { day, fixture, sql, spend, mutationBudget, type Job, type Profile } from './common'
 
 const leaseMs = 8 * 60000
@@ -43,9 +48,16 @@ export async function dispatch(env: Env, profile: string, sync = false) {
     sql(
       env,
       `INSERT OR IGNORE INTO jobs(id,profile,revision,phase)
-   SELECT ?,id,revision,? FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,
+   SELECT ?,id,revision,
+    CASE WHEN ? THEN 'sync'
+         WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='nuvio' AND a.next_sync<=?) THEN 'nuvio'
+         WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='stremio' AND a.next_sync<=?) THEN 'stremio'
+         ELSE 'match' END
+    FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,
       job,
-      sync ? 'sync' : 'match',
+      Number(sync),
+      now,
+      now,
       profile,
       now,
       Number(fixture(env)),
@@ -90,7 +102,7 @@ export async function scheduled(env: Env) {
     env,
     `SELECT p.id FROM profiles p WHERE p.next_due<=? AND p.fixture=? AND NOT EXISTS
  (SELECT 1 FROM jobs j WHERE j.profile=p.id AND j.revision=p.revision AND j.lease>?)
- ORDER BY p.next_due,p.id LIMIT 5`,
+ ORDER BY p.next_due,p.id LIMIT 10`,
     now,
     Number(fixture(env)),
     now,
@@ -124,19 +136,27 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
   const ids: number[] = JSON.parse(j.candidates)
   const prefs: Preferences = JSON.parse(p.preferences)
   const writes: D1PreparedStatement[] = []
+  const afterDetails=aiEnabled(env)?'embed':'score'
   switch (j.phase) {
     case 'sync':
-      return { phase: (await syncPage(env, p.id, j.id)) ? 'match' : 'sync' }
+      if (!(await syncPage(env, p.id, j.id))) return { phase: 'sync' }
+      return { phase: p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : 'match' }
+    case 'nuvio':
+      return historyPage(env, j, 'nuvio', p.stremio ? 'stremio' : 'match')
+    case 'stremio':
+      return historyPage(env, j, 'stremio', 'match')
     case 'match': {
       const size = local ? 40 : 3
       const rows = await sql(
         env,
         `SELECT l.id FROM library l LEFT JOIN movies m ON l.id=m.id
-   WHERE l.profile=? AND l.id>? AND l.kind='movie' AND l.score IS NOT NULL AND (m.expires IS NULL OR m.expires<=?)
+   WHERE l.profile=? AND l.id>? AND l.kind='movie' AND (l.score IS NOT NULL OR l.watched=1) AND (m.expires IS NULL OR m.expires<=?
+     OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL))
    ORDER BY l.id LIMIT ?`,
         p.id,
         j.cursor,
         Date.now(),
+        Number(aiEnabled(env)),
         size,
       ).all<{ id: string }>()
       for (const { id } of rows.results) {
@@ -152,41 +172,100 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
     case 'aggregate': {
       const delta = await changes(env, j)
       return {
-        phase: delta.more ? 'aggregate' : 'pool',
+        phase: delta.more ? 'aggregate' : p.nuvio || p.stremio ? 'recent' : 'pool',
         cursor: delta.more ? delta.cursor : '',
         writes: delta.writes,
         writeCost: delta.writeCost,
       }
     }
+    case 'recent': {
+      // Match a bounded window for taste. All older watches still exclude
+      // candidates by ID, even if we have never fetched their full metadata.
+      const watches = await sql(
+        env,
+        `WITH recent AS (
+         SELECT min(w.id) id,max(w.tmdb) tmdb FROM history_watches w
+         WHERE w.profile=? AND (w.id IS NOT NULL OR w.tmdb IS NOT NULL)
+           AND NOT EXISTS(SELECT 1 FROM library l WHERE l.profile=w.profile AND l.id=w.id
+             AND (l.score IS NOT NULL OR l.hidden=1))
+         GROUP BY coalesce(w.id,w.content_id) ORDER BY max(w.watched_at) DESC,min(w.id) LIMIT 40)
+        SELECT r.id,r.tmdb FROM recent r LEFT JOIN movies a ON a.id=r.id
+        LEFT JOIN movies b ON b.tmdb=r.tmdb
+        WHERE coalesce(a.expires,b.expires,0)<=? LIMIT 3`,
+        p.id,
+        Date.now(),
+      ).all<{ id: string | null; tmdb: number | null }>()
+      for (const { id, tmdb } of watches.results) {
+        const movie = tmdb ? await details(env, tmdb) : id ? await find(env, id) : null
+        if (movie) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${movie.tmdb}`))
+        writes.push(store(env, movie, movie?.id ?? id ?? `missing-${tmdb}`, movie?.tmdb ?? tmdb))
+      }
+      return { phase: watches.results.length === 3 ? 'recent' : 'pool', writes }
+    }
     case 'pool': {
       const ids = local
-        ? Array.from({ length: 80 }, (_, i) => 8002001 + i)
+        ? Array.from({ length: 160 }, (_, i) => 8002001 + i)
         : await pool(
             env,
             prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
-            (await exemplars(env, p.id)).map((x) => x.movie),
+            await seedMovies(env,p.id),
           )
-      return { phase: 'details', ids }
+      return { phase: local ? 'details' : 'expand', ids }
     }
+    case 'expand': {
+      const expanded = await expandPool(
+        env,
+        prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
+        await seedMovies(env,p.id),
+        ids,
+      )
+      return { phase: prefs.rows.includes('directors') ? 'directors' : 'details', ids: expanded }
+    }
+    case 'directors':
+      return { phase: 'details', ids: await directorPool(env, await directorExamples(env, p.id), ids) }
     case 'details': {
       const missing = await sql(
         env,
         `SELECT k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
-    WHERE m.expires IS NULL OR m.expires<=? LIMIT ?`,
+    WHERE m.expires IS NULL OR m.expires<=? OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL) LIMIT ?`,
         j.candidates,
         Date.now(),
-        local ? 40 : 4,
+        Number(aiEnabled(env)),
+        local ? 40 : 6,
       ).all<{ tmdb: number }>()
       for (const { tmdb } of missing.results) {
         const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb)
         if (m) writes.push(sql(env, 'DELETE FROM movies WHERE id=?', `missing-${tmdb}`))
         writes.push(store(env, m, m?.id ?? `missing-${tmdb}`, tmdb))
       }
-      return { phase: missing.results.length === (local ? 40 : 4) ? 'details' : 'score', writes }
+      return {
+        phase:
+          missing.results.length === (local ? 40 : 6)
+            ? 'details'
+            : p.nuvio || p.stremio
+              ? 'resolve'
+              : afterDetails,
+        writes,
+      }
     }
+    case 'resolve':
+      return resolveHistory(env, p.id, afterDetails)
+    case 'embed':
+      return embeddings(env,j)
+    case 'taste':
+      return tastePage(env,j)
     case 'score': {
       const start = Number(j.cursor)
-      const scored = await score(env, p.id, ids.slice(start, start + 15))
+      const size = 90
+      const scored = await score(env,p.id,ids.slice(start,start+size), j.taste?JSON.parse(j.taste):undefined,true)
+      // The final pass needs only ranking, diversity and public display fields.
+      for (const { movie } of scored.items) {
+        movie.cast = []
+        movie.keywords = []
+        delete movie.directorIds
+        delete movie.overview
+        delete movie.semanticKey
+      }
       writes.push(
         sql(
           env,
@@ -197,24 +276,32 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           JSON.stringify(scored),
         ),
       )
-      return { phase: start + 15 < ids.length ? 'score' : 'publish', cursor: String(start + 15), writes }
+      return start + size < ids.length
+        ? { phase: 'score', cursor: String(start + size), writes }
+        : { phase: 'publish', writes }
     }
     case 'publish': {
       const results = await sql(
         env,
-        'SELECT picks FROM shelves WHERE profile=? AND version=? ORDER BY CAST(substr(row,2) AS INTEGER)',
+        "SELECT picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)='_' ORDER BY CAST(substr(row,2) AS INTEGER)",
         p.id,
         j.id,
       ).all<{ picks: string }>()
       const batches = results.results.map((r) => JSON.parse(r.picks) as ScoredBatch)
       if (!batches.length) throw new Error('Missing scoring checkpoint.')
-      const ranked = selectRows(
-        { ...batches[0], items: batches.flatMap((b) => b.items) },
+      const start = Number(j.cursor)
+      const requested = prefs.rows.slice(start, start + 4)
+      const items=batches.flatMap(b=>b.items)
+      const semantic=calibrate(items)
+      const ranked = selectSpecificRows(
+        { ...batches[0], items },
         prefs,
         local ? Date.UTC(2026, 11, 14) : Date.now(),
+        requested,
       )
-      const now = Date.now()
-      for (const [key, movies] of Object.entries(ranked.rows)) {
+      for (const key of requested) {
+        const movies = ranked.rows[key]
+        if (!movies) throw new Error('Missing ranked row.')
         // Do not duplicate cast, credits and feature data into each TV snapshot.
         const saved: SavedPick[] = movies.map(({ id, name, poster, release, genres, reason }) => ({
           id,
@@ -227,20 +314,53 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         writes.push(
           sql(
             env,
-            'INSERT INTO shelves VALUES(?,?,?,?)',
+            'INSERT OR REPLACE INTO shelves VALUES(?,?,?,?)',
             p.id,
             j.id,
-            shelfKey(key as RowId, prefs),
+            shelfKey(key, prefs),
             JSON.stringify(saved),
           ),
         )
       }
+      // Keep the previous snapshot visible until every enabled row is saved.
+      const cursor = start + requested.length
+      if (cursor < prefs.rows.length) return { phase: 'publish', cursor: String(cursor), writes }
+      const summary={favorite:ranked.favorite,mode:ranked.mode,semantic}
+      if(aiEnabled(env) && ranked.mode==='personalized')
+        return {phase:'explain',cursor:JSON.stringify(summary),writes}
+      return complete(env,j,p,summary,writes)
+    }
+    case 'explain': {
+      const summary = JSON.parse(j.cursor) as {
+        mode: string
+        favorite?: string
+        semantic: boolean
+        offset?: number
+      }
+      const result = await explainShelves(env, j, summary.offset ?? 0)
+      if (!result.done) {
+        return {
+          phase: 'explain',
+          cursor: JSON.stringify({ ...summary, offset: result.nextOffset }),
+          writes: result.writes,
+          writeCost: result.writeCost,
+        }
+      }
+      return { ...complete(env, j, p, summary, result.writes), writeCost: result.writeCost }
+    }
+    default:
+      throw new Error('Unknown refresh stage.')
+  }
+}
+function complete(env:Env,j:Job,p:Profile,ranked:{mode:string,favorite?:string,semantic:boolean},writes:D1PreparedStatement[]):Stage{
+  const now=Date.now()
       writes.push(
         sql(
           env,
-          `UPDATE profiles SET active=?,last_update=?,next_due=?+
+          `UPDATE profiles SET active=?,last_update=?,next_due=min(?+
    CASE WHEN EXISTS(SELECT 1 FROM source_accounts WHERE profile=? AND tokens IS NOT NULL) THEN ? ELSE ? END,
-   favorite=?,mode=?,error=NULL,retry_at=NULL WHERE id=?`,
+   coalesce((SELECT min(next_sync) FROM history_accounts WHERE profile=profiles.id),9223372036854775807)),
+   favorite=?,mode=?,semantic=?,error=NULL,retry_at=NULL WHERE id=?`,
           j.id,
           now,
           now,
@@ -249,16 +369,13 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           day,
           ranked.favorite ?? null,
           ranked.mode,
+          Number(ranked.semantic),
           p.id,
         ),
         sql(env, "DELETE FROM shelves WHERE profile=? AND (version<>? OR substr(row,1,1)='_')", p.id, j.id),
         sql(env, 'DELETE FROM jobs WHERE id=?', j.id),
       )
-      return { phase: 'done', writes }
-    }
-    default:
-      throw new Error('Unknown refresh stage.')
-  }
+  return {phase:'done',writes}
 }
 async function delay(env: Env, j: Job, message: string, at: number, failed = false) {
   await env.DB.batch([
@@ -292,12 +409,14 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
   if (!j) return false
   const p = await sql(
     env,
-    'SELECT * FROM profiles WHERE id=? AND revision=?',
+    `SELECT *, EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='nuvio') nuvio,
+       EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='stremio') stremio
+       FROM profiles WHERE id=? AND revision=?`,
     j.profile,
     j.revision,
   ).first<Profile>()
   if (!p || p.fixture !== Number(fixture(env))) return false
-  const cost = j.phase === 'publish' ? 64 : fixture(env) && ['match', 'details'].includes(j.phase) ? 140 : 28
+  const cost = ['publish','explain'].includes(j.phase) ? 64 : fixture(env) && ['match','details'].includes(j.phase)?140: ['match','recent','details'].includes(j.phase)?36:j.phase==='score'?12:22
   if (
     !(await spend(env, 'steps', 2200, day)) ||
     !(await spend(env, 'mutations', mutationBudget, day, cost))
@@ -310,7 +429,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     return false
   }
   try {
-    if (!fixture(env) && ['match', 'pool', 'details'].includes(j.phase)) {
+    if (!fixture(env) && ['match', 'recent', 'pool', 'expand', 'directors', 'details'].includes(j.phase)) {
       const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>(
         'expires',
       )

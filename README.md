@@ -1,8 +1,8 @@
 # ReelFern
 
-[Set up ReelFern](https://reelfern.rahulrex551.workers.dev/configure) · [Ratings sources](docs/sources.md) · [How recommendations work](docs/engine.md) · [Free-plan measurements](docs/usage.md)
+[Set up ReelFern](https://reelfern.rahulrex551.workers.dev/configure) · [Ratings and watch history](docs/sources.md) · [How recommendations work](docs/engine.md) · [Free-plan measurements](docs/usage.md) · [Workers AI budget](docs/ai-budget.md)
 
-ReelFern turns your movie ratings into personal catalogs for Stremio and Nuvio. Pick languages and countries, see why a film fits, and install one private link. Cloudflare updates the rows while your computer is off. Your existing providers handle playback.
+ReelFern turns your movie ratings and optional watch history into personal catalogs for Stremio and Nuvio. Pick languages and countries, see why a film fits, and install one private link. Cloudflare updates the rows while your computer is off. Your existing providers handle playback.
 
 This is a small, noncommercial, MIT-licensed project. The hosted instance uses a single server-side TMDB application token. Viewers need no API key, server or Trakt account.
 
@@ -11,10 +11,17 @@ This is a small, noncommercial, MIT-licensed project. The hosted instance uses a
 1. Open [the setup page](https://reelfern.rahulrex551.workers.dev/configure) on a phone or computer. Choose **Create profile**. Save the recovery key in a password manager. You see the key once and need it to sign in again.
 2. On IMDb, request [Your Ratings → Export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV). Save the downloaded CSV to Files on iPhone or to your computer.
 3. In **Ratings → IMDb CSV**, choose the file or drop it on the page. Check the preview and confirm the import. **Manual** also accepts individual scores and watched flags. Undoing a manual override restores the imported score when available.
-4. Check **My rows** for a preview and explanations. You can hide a film, change the exploration slider and choose the rows to show. Press **Save preferences** before leaving the page.
-5. In **Install**, use **Copy link**. Keep the full private HTTPS address ending in `manifest.json` safe before closing the tab. The public setup URL alone cannot install your profile.
+4. To include movies you’ve watched, open **Ratings → Nuvio** or **Ratings → Stremio**. Nuvio uses email/password directly to Nuvio; Stremio supports both direct sign-in and a Stremio pairing link (including Facebook-linked accounts). You can also sort and mark movies watched in your library; rated movies automatically count as watched.
+5. Check **My rows** for a preview, semantic matching status, and personalized explanations. You can hide a film, change the exploration slider and choose the rows to show. Press **Save preferences** before leaving the page.
+6. In **Install**, use **Copy link**. Keep the full private HTTPS address ending in `manifest.json` safe before closing the tab. The public setup URL alone cannot install your profile.
 
-A new profile starts in discovery mode. Every matched movie score from 1 through 10 contributes to ranking. Rated, watched and hidden titles stay out of the results, including titles still waiting to be matched. Rows may be short or empty when there are few unseen matches. **Account** shows the last successful refresh, next check and retries.
+A new profile starts in discovery mode. Every matched movie score from 1 through 10 contributes to ranking. ReelFern excludes rated, watched and hidden movies it can identify. The web preview and the first TV page aim for **20 movies per row**. A row can be shorter or empty if too few unseen films meet its criteria. **Account** shows the last successful refresh, next check and retries.
+
+## Sync watched movies
+
+Installing the add-on alone gives it no access to your history. Each connection needs your permission once. Use **Nuvio Sync** on your TV or mark movies watched in your Stremio account. ReelFern checks the selected profiles about every 12 hours, including when the setup page is closed. Use **Refresh** to check sooner. Go back to the source under **Ratings** to see the last sync, watched count and movies awaiting details.
+
+Your IMDb ratings carry more weight than watch history. ReelFern uses up to 40 recent, matched, unrated watches for a small boost to similar movies. Watching the same movie in both apps counts once. A rating on that film replaces the watch signal. Older identifiable watches stay excluded. Partial plays, series and episodes do not shape movie picks. See [connection permissions and supported profiles](docs/sources.md#watch-history).
 
 **Automatic IMDb sync unavailable.** Saving a profile ID records a reference only. Request a new export to pick up changes. Reimporting a file preserves manual edits and does not delete missing titles. [IMDb's conditions](https://www.imdb.com/conditions/) and [software rules](https://help.imdb.com/article/imdb/general-information/can-i-use-imdb-data-in-my-software/G5JTRESSHJBBHTGX) restrict automated collection. The optional read-only Trakt connector is disabled on this installation. See [source behavior and setup](docs/sources.md).
 
@@ -27,7 +34,7 @@ Open **My rows → Regional catalogs**. Select up to four choices across both ta
 
 Search by name or two-letter code. Malayalam is the starting choice. To replace it, select another language or country first and then remove Malayalam. Under **TV row order**, uncheck any regional rows you want to hide, or move them with the arrows. At least one TV row must stay enabled. Select **Save preferences** and wait for the refresh. The same private link keeps working.
 
-The six other rows are **For You**, **Because You Rated…**, **Hidden Gems**, **New Releases for You**, **From Your Favourite Directors** and **Outside Your Comfort Zone**. The Because row only reveals your favorite's title on TV if you opt in. The setup preview keeps explanations private.
+The six other rows are **For You**, **Because You Watched…**, **Hidden Gems**, **New Releases for You**, **From Your Favourite Directors** and **Outside Your Comfort Zone**. **Outside Your Comfort Zone** automatically excludes every film (and franchise collection) selected in **For You**. The Because row only reveals your recent watch's title on TV if you opt in. When Cloudflare Workers AI is bound, ReelFern blends 60% metadata scoring with 40% semantic embeddings (`@cf/google/embeddinggemma-2`) and generates concise explanations (`@cf/ibm-granite/granite-4.0-h-micro`) in the dashboard preview while leaving TV endpoints zero-AI and cached. See [how hybrid recommendations work](docs/engine.md) and [Workers AI budget controls](docs/ai-budget.md).
 
 ## Install on Android TV
 
@@ -43,10 +50,11 @@ Reopen the app on Android TV. Check that ReelFern appears, open a row, scroll to
 ## Privacy and recovery
 
 - The browser parses the CSV locally. It sends validated IDs, personal scores, dates and title types in groups of up to 40. The raw file stays on the device. Use UTF-8 with the headers `Const`, `Your Rating`, `Date Rated` and `Title Type`. File limits are 10 MiB and 4,000 records. Split larger exports and repeat the headers.
+- When linking history, the browser sends the password and any Stremio PIN directly to the provider. **Connect & sync** shares a session with ReelFern. That session can grant wider account access than reading watch history. Only connect to an operator you trust. ReelFern encrypts the session in D1 and only reads from the provider. **Ratings → Nuvio** or **Ratings → Stremio** lets you disconnect and remove that session and its watches from ReelFern.
 - D1 stores profile data, saved rows and job state. Public movie metadata is shared across profiles. TMDB receives movie identifiers and discovery queries. Poster requests go to TMDB's image service. Cloudflare serves and processes requests. A digest of the connecting IP is used to throttle profile creation and sign-in.
 - A secure, HttpOnly cookie authorizes settings. The separate TV link grants read access to your rows to anyone holding it, including the TV apps you install it in. Keep both the link and recovery key out of screenshots, logs and support tickets.
 - The server stores digests of the key and link token. The page keeps a copy of the link in the tab session when possible. Recovering your profile leaves the installed link valid. **Install → Replace link** invalidates installed copies. Install the replacement everywhere. **Revoke link** stops access without issuing a new link.
-- **Account → Export profile** downloads a personal JSON archive. Keep the original IMDb CSV for reimport. There is no JSON restore screen. **Delete profile** removes the active profile, library, jobs, saved rows and access links. Historical backups can retain older data until they expire.
+- **Account → Export profile** downloads a personal JSON archive including synced watch records. It omits provider sessions. Keep the original IMDb CSV for reimport. There is no JSON restore screen. **Delete profile** removes the active profile, library, linked sessions, watch records, jobs, saved rows and access links. Historical backups can retain older data until they expire.
 
 ## Run locally on macOS
 
@@ -137,7 +145,9 @@ read -r WORKER_ORIGIN
 npm run smoke -- "$WORKER_ORIGIN"
 ```
 
-For future releases from this checkout, run `npm run deploy`. The existing secret stays on the Worker. When moving to a fresh checkout, restore the trusted ignored live configuration or use `npx wrangler d1 list` to verify the existing database UUID and replace the placeholder in a private copy of `wrangler.jsonc` named `wrangler.live.jsonc`. Do not reinitialize the database. Keep credentials, personal exports and private links out of Git.
+To offer optional Nuvio and Stremio sync, follow the [one-time history key setup](docs/sources.md#enable-history-sync-on-your-worker) after the first deployment. Both connectors stay off until you set the key. They use the existing D1 database, workflow and hourly schedule.
+
+For future releases from this checkout, run `npm run deploy` (set `REELFERN_AI=off` if you ever need to disable the Workers AI binding while rolling out or rolling back). Existing secrets stay on the Worker. When moving to a fresh checkout, restore the trusted ignored live configuration or use `npx wrangler d1 list` to verify the existing database UUID and replace the placeholder in a private copy of `wrangler.jsonc` named `wrangler.live.jsonc`. Do not reinitialize the database. Keep credentials, personal exports and private links out of Git. Operators can inspect live AI neuron consumption, cache hit rates, fallback counts and checkpoint usage with `npx tsx scripts/admin.ts --remote`.
 
 ## Backup and rollback
 
@@ -173,13 +183,13 @@ npx wrangler d1 time-travel restore reelfern --bookmark="$BOOKMARK" --config wra
 | Location | Responsibility |
 | --- | --- |
 | [src/ui](src/ui) and [src/shared](src/shared) | React and Vite setup, local CSV parsing, shared types and regional preferences |
-| [src/worker.ts](src/worker.ts) and [src/server](src/server) | Fetch routes, sessions, manifest, saved pages, import batches, sparse aggregates and refresh jobs |
-| [src/providers](src/providers) | TMDB lookups, IMDb ID validation, source reconciliation and optional Trakt OAuth |
-| [src/engine](src/engine) | Numerical ranking, diversity, explanations, synthetic films and offline evaluation |
-| [migrations](migrations) and [wrangler.jsonc](wrangler.jsonc) | D1 schema, static assets, workflow and hourly UTC trigger |
-| [tests](tests), [e2e](e2e) and [scripts](scripts) | Workers integration, browser checks, deployment and smoke tests |
+| [src/worker.ts](src/worker.ts) and [src/server](src/server) | Fetch routes, sessions, manifest, saved pages, library sorting, semantic embeddings, AI explanations and refresh jobs |
+| [src/providers](src/providers) | TMDB lookups, IMDb ID validation, Nuvio and Stremio history, Cloudflare Workers AI adapter, source reconciliation and optional Trakt OAuth |
+| [src/engine](src/engine) | Numerical ranking, semantic taste calibration, diversity, explanations, synthetic films and offline evaluation |
+| [migrations](migrations) and [wrangler.jsonc](wrangler.jsonc) | D1 schema (including shared embeddings, explanations and AI usage ledger), static assets, workflow and hourly UTC trigger |
+| [tests](tests), [e2e](e2e) and [scripts](scripts) | Workers integration, browser checks, hybrid evaluation, capacity benchmarks, operator telemetry, deployment and smoke tests |
 
-The stable add-on ID is `io.github.rahulrex0.reelfern`. The manifest follows the [Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) and [Nuvio](https://nuvio.tv/docs/addon-protocol) catalog protocols. The first regional row retains the ID `language`. Extra rows use IDs such as `lang-ta` and `country-KR`. TV reads use indexed saved rows, recheck exclusions and return up to 12 results per page.
+The stable add-on ID is `io.github.rahulrex0.reelfern`. The manifest follows the [Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) and [Nuvio](https://nuvio.tv/docs/addon-protocol) catalog protocols. The first regional row retains the ID `language`. Extra rows use IDs such as `lang-ta` and `country-KR`. A refresh considers up to 340 candidate movies across all rows. Each row saves up to 24 picks. TV reads use indexed saved rows, recheck exclusions and return up to 20 results per page.
 
 The hourly UTC dispatcher checks up to five due profiles. Profiles normally refresh daily, or every 12 hours for an authorized connected source. A manual refresh has a five-minute cooldown. Workflows save checkpoints in D1 and publish a complete new version atomically. An expired lease lets later runs resume interrupted work. A changed profile revision invalidates stale work.
 

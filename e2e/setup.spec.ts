@@ -139,8 +139,7 @@ test('phone-sized setup, IMDb fallback, file picker, manual override and recover
   await expect(score).toHaveValue('1')
   await button(page, 'Undo rating').click()
   await expect(score).toHaveValue('8')
-  await page.getByLabel('Watched', { exact: true }).click()
-  await expect(page.getByLabel('Watched', { exact: true })).toBeChecked()
+  await expect(page.locator('.record').getByText('Watched', { exact: true })).toBeVisible()
   await button(page, 'Account').click()
   await fits(page)
   await button(page, 'Sign out').click()
@@ -148,7 +147,7 @@ test('phone-sized setup, IMDb fallback, file picker, manual override and recover
   await page.getByLabel('Recovery key').fill(key)
   await button(page, 'Sign in').click()
   await expect(score).toHaveValue('8')
-  await expect(page.getByLabel('Watched', { exact: true })).toBeChecked()
+  await expect(page.locator('.record').getByText('Watched', { exact: true })).toBeVisible()
   await button(page, 'Install').click()
   await expect(page.getByText(/installed link still works/)).toBeVisible()
   await fits(page)
@@ -224,5 +223,241 @@ test('phone-sized regional catalogs preserve language, country, order and visibi
   expect(catalogs.at(-3).name).toBe('Tamil Movies for You')
   expect(catalogs.at(-2).name).toBe('Movies from South Korea')
   expect(catalogs.at(-1).name).toBe('Movies from India')
+  await remove(page)
+})
+
+test('phone-sized Nuvio sign-in keeps the password on the provider and waits for profile consent', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await start(page)
+  await button(page, 'Nuvio').click()
+  await expect(page.getByRole('heading', { name: 'Nuvio sync unavailable' })).toBeVisible()
+  await expect(page.getByLabel('Nuvio password')).toHaveCount(0)
+
+  // Replace the provider and the connector entirely. The actual local Worker
+  // always rejects Nuvio connections and never sees the test credentials.
+  const email = 'test@example.invalid'
+  const password = 'fake-browser-only-password'
+  const access = 'synthetic-access'
+  const refresh = 'synthetic-refresh'
+  let linked = false
+  let attempts = 0
+  let leaked = false
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.origin === 'https://api.nuvio.tv') return
+    const body = request.postData() || ''
+    if ([email, password].some((value) => body.includes(value) || url.href.includes(value))) leaked = true
+  })
+  await page.route('https://api.nuvio.tv/**', async (route) => {
+    const req = route.request()
+    const headers = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'apikey, authorization, content-type',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    }
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    if (req.url().endsWith('/token?grant_type=password')) {
+      expect(req.postDataJSON()).toEqual({ email, password })
+      if (!attempts++) return route.fulfill({ status: 400, json: { error: password }, headers })
+      return route.fulfill({ json: { access_token: access, refresh_token: refresh }, headers })
+    }
+    expect(req.url()).toContain('sync_pull_profiles')
+    expect(await req.headerValue('authorization')).toBe(`Bearer ${access}`)
+    return route.fulfill({
+      headers,
+      json: [
+        { user_id: 'viewer', id: 'one', profile_index: 1, name: 'Family', pin_enabled: true },
+        { user_id: 'viewer', id: 'two', profile_index: 2, name: 'Cinema', pin_enabled: false },
+      ],
+    })
+  })
+  await page.route('**/api/status', async (route) => {
+    const response = await route.fetch()
+    const status = await response.json()
+    status.nuvio = {
+      enabled: true,
+      name: linked ? 'Cinema' : null,
+      lastSync: linked ? Date.now() : null,
+      watched: linked ? 7 : 0,
+      pending: 0,
+      error: null,
+      syncing: false,
+    }
+    await route.fulfill({ response, json: status })
+  })
+  await page.route('**/api/nuvio/connect', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ access, refresh, index: 2 })
+    linked = true
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/nuvio/disconnect', async (route) => {
+    linked = false
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.reload()
+  await button(page, 'Nuvio').click()
+  const login = async () => {
+    await page.getByLabel('Nuvio email').fill(email)
+    await page.getByLabel('Nuvio password').fill(password)
+    await button(page, 'Sign in to Nuvio').click()
+  }
+  await login()
+  await expect(page.getByRole('alert')).toContainText('Check your email')
+  await expect(page.getByRole('alert')).not.toContainText(password)
+  await expect(page.getByLabel('Nuvio password')).toHaveValue('')
+  await login()
+  await expect(page.getByRole('radio', { name: /Family/ })).toBeDisabled()
+  await expect(button(page, 'Connect & sync')).toBeDisabled()
+  await page.getByRole('radio', { name: 'Cinema' }).check()
+  await fits(page)
+  await button(page, 'Cancel').click()
+  await expect(page.getByLabel('Nuvio email')).toHaveValue('')
+  expect(linked).toBe(false)
+  await login()
+  await page.getByRole('radio', { name: 'Cinema' }).check()
+  await button(page, 'Connect & sync').click()
+  await expect(page.getByText('Connected to Cinema')).toBeVisible()
+  await expect(page.getByText('7 watched', { exact: true })).toBeVisible()
+  await fits(page)
+  const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
+  expect([email, password, access, refresh].some((s) => persisted.includes(s))).toBe(false)
+  page.once('dialog', (dialog) => dialog.accept())
+  await button(page, 'Disconnect Nuvio').click()
+  await expect(button(page, 'Sign in to Nuvio')).toBeVisible()
+  expect(linked).toBe(false)
+  expect(leaked).toBe(false)
+  await remove(page)
+})
+
+test('phone-sized Stremio sync keeps the PIN in Stremio and the Nuvio session separate', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await start(page)
+  await button(page, 'Stremio').click()
+  await expect(page.getByRole('heading', { name: 'Stremio sync unavailable' })).toBeVisible()
+
+  const email = 'person@example.invalid'
+  const password = 'synthetic-stremio-password'
+  const pin = '0318'
+  const primary = 'example-authorization'
+  const chosen = 'example-profile-session'
+  let linked = false
+  let selected = false
+  await page.route('https://api.strem.io/**', async (route) => {
+    const req = route.request()
+    const headers = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'content-type',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    }
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    if (req.url().endsWith('/login')) {
+      expect(req.postDataJSON()).toMatchObject({ email, password })
+      const userProfiles = { owner: { name: 'Main' }, second: { name: 'Movies', hasPin: true } }
+      return route.fulfill({
+        headers,
+        json: { result: { authKey: primary, user: { _id: 'owner', premiumPrefs: { userProfiles } } } },
+      })
+    }
+    expect(req.url()).toContain('/authenticateProfile')
+    expect(req.postDataJSON()).toMatchObject({ authKey: primary, profileId: 'second', pin })
+    selected = true
+    return route.fulfill({
+      headers,
+      json: { result: { authKey: chosen, user: { _id: 'second', parent_id: 'owner' } } },
+    })
+  })
+  await page.route('**/api/status', async (route) => {
+    const response = await route.fetch()
+    const status = await response.json()
+    status.nuvio = { ...status.nuvio, enabled: true, name: 'Cinema', watched: 7, lastSync: Date.now() }
+    status.stremio = {
+      ...status.stremio,
+      enabled: true,
+      name: linked ? 'Movies' : null,
+      watched: linked ? 4 : 0,
+      lastSync: linked ? Date.now() : null,
+    }
+    await route.fulfill({ response, json: status })
+  })
+  await page.route('**/api/stremio/connect', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ authKey: chosen, profileId: 'second' })
+    linked = true
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/stremio/disconnect', async (route) => {
+    linked = false
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.reload()
+  await button(page, 'Stremio').click()
+  await page.getByLabel('Stremio email').fill(email)
+  await page.getByLabel('Stremio password').fill(password)
+  await button(page, 'Sign in to Stremio').click()
+  await page.getByRole('radio', { name: 'Main' }).check()
+  await expect(page.getByLabel('Stremio profile PIN')).toHaveCount(0)
+  await page.getByRole('radio', { name: /Movies/ }).check()
+  await page.getByLabel('Stremio profile PIN').fill(pin)
+  expect(selected).toBe(false)
+  expect(linked).toBe(false)
+  await button(page, 'Connect & sync').click()
+  await expect(page.getByText('Connected to Movies')).toBeVisible()
+  await expect(page.getByText('4 watched on Stremio')).toBeVisible()
+  await expect(page.getByText('7 watched on Nuvio')).toBeVisible()
+  await fits(page)
+  const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
+  expect([email, password, primary, chosen].some((s) => persisted.includes(s))).toBe(false)
+  page.once('dialog', (dialog) => dialog.accept())
+  await button(page, 'Disconnect Stremio').click()
+  await expect(button(page, 'Sign in to Stremio')).toBeVisible()
+  await button(page, 'Nuvio').click()
+  await expect(page.getByText('Connected to Cinema')).toBeVisible()
+  expect(selected).toBe(true)
+  expect(linked).toBe(false)
+  await remove(page)
+})
+
+test('phone-sized library treats ratings as watched and sorts and filters independent manual marks', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await start(page)
+  const rows = [header, '7,First,2,2025-01-02,Movie,tt0000001', '7,Second,9,2025-01-01,Movie,tt0000002']
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'ratings.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(rows.join('\n')),
+  })
+  await button(page, 'Import 2 ratings').click()
+  const records = page.locator('.record')
+  const ids = (id: string) => page.getByLabel(`Score for ${id}`)
+  await expect(records).toHaveCount(2)
+  await expect(records.first()).toContainText('tt0000001')
+  await expect(records.getByText('Watched', { exact: true })).toHaveCount(2)
+  await expect(records.getByRole('checkbox')).toHaveCount(0)
+  const order = page.getByLabel('Sort library')
+  await order.selectOption('high')
+  await expect(records.first()).toContainText('tt0000002')
+  await order.selectOption('low')
+  await expect(records.first()).toContainText('tt0000001')
+  const filter = page.locator('.library-tools').getByLabel('Show')
+  await filter.selectOption('unrated')
+  await expect(page.getByText('No titles match this filter.')).toBeVisible()
+  await button(page, 'Manual').click()
+  await page.getByLabel('IMDb movie ID').fill('tt0000003')
+  await button(page, 'Mark watched').click()
+  await expect(ids('tt0000003')).toBeVisible()
+  await expect(records.getByRole('checkbox')).toBeChecked()
+  await ids('tt0000003').selectOption('5')
+  await expect(page.getByText('No titles match this filter.')).toBeVisible()
+  await button(page, 'Show all titles').click()
+  await expect(records).toHaveCount(3)
+  await fits(page)
+  await button(page, 'Remove manual mark').click()
+  await expect(button(page, 'Remove manual mark')).toHaveCount(0)
+  await expect(records.getByText('Watched', { exact: true })).toHaveCount(3)
+  await button(page, 'Undo rating').click()
+  await expect(records).toHaveCount(2)
   await remove(page)
 })

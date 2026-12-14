@@ -41,6 +41,7 @@ function reply(url: URL) {
       },
     })
   }
+  if (path.startsWith('/person/')) return Response.json({ crew: [] })
   const list =
     path === '/movie/popular'
       ? 0
@@ -165,7 +166,7 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
     }>()
   await upload()
   const cold = report('cold')
-  expect(cold.upstream).toBe(62 * 2 + 6 + 60)
+  expect(cold.upstream).toBe(62 * 2 + 12 + 120)
   expect(cold.writes).toBeGreaterThan(62)
   const first = await current()
   expect(first?.error).toBeNull()
@@ -192,7 +193,7 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
   }
   for (let i = 0; i < 24; i++) await tick(1)
   const normal = report('day')
-  expect(normal.upstream).toBe(6)
+  expect(normal.upstream).toBe(12)
   expect(normal.cron).toBe(24)
   const published = await current()
   expect(published?.active).not.toBe(second?.active)
@@ -204,7 +205,7 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
   )
   requests.api++
   expect(catalog.status).toBe(200)
-  expect(((await catalog.json()) as { metas: unknown[] }).metas).toHaveLength(12)
+  expect(((await catalog.json()) as { metas: unknown[] }).metas).toHaveLength(20)
   expect(report('tv')).toMatchObject({ upstream: 0, writes: 0, workflows: 0, steps: 0 })
 
   rateLimited = true

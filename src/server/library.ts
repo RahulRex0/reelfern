@@ -1,5 +1,5 @@
 import type { LibraryItem, Rating } from '../shared/types'
-import { check, day, digest, mutationBudget, spend, sql, tt, visible } from './common'
+import { check, day, digest, mutationBudget, spend, sql, synced, tt, visible } from './common'
 
 export const dirty = (env: Env, p: string) =>
   sql(env, 'UPDATE profiles SET revision=revision+1,next_due=0,retry_at=NULL,error=NULL WHERE id=?', p)
@@ -18,11 +18,14 @@ export async function edit(env: Env, p: string, b: Record<string, unknown>) {
       env,
       `UPDATE items SET manual=CASE WHEN ? THEN ? ELSE manual END,
     manual_date=CASE WHEN ? THEN ? ELSE manual_date END,
+    watched_at=CASE ? WHEN 1 THEN coalesce(watched_at,?) WHEN 0 THEN NULL ELSE watched_at END,
     watched=coalesce(?,watched),hidden=coalesce(?,hidden) WHERE profile=? AND id=?`,
       Number(score !== undefined),
       score ?? null,
       Number(score !== undefined),
       score ? new Date().toISOString().slice(0, 10) : null,
+      watched === undefined ? null : Number(watched),
+      Date.now(),
       watched === undefined ? null : Number(watched),
       hidden === undefined ? null : Number(hidden),
       p,
@@ -195,40 +198,83 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
   result.complete = all[all.length - 2].results.length > 0
   return { result, dispatch: result.complete }
 }
+// Keep the default ID order stable for paged CSV comparisons. The UI chooses
+// a library-wide order explicitly. Prefer a known watch over the date rated.
+const activity = 'coalesce(watchedAt,unixepoch(date)*1000)'
+const orders = new Map([
+  ['id', 'id'],
+  ['recent', `${activity} DESC NULLS LAST, id`],
+  ['oldest', `${activity} ASC NULLS LAST, id`],
+  ['rated', 'date DESC NULLS LAST, id'],
+  ['high', 'score DESC NULLS LAST, id'],
+  ['low', 'score ASC NULLS LAST, id'],
+  ['title', 'name COLLATE NOCASE ASC NULLS LAST, id'],
+  ['title-desc', 'name COLLATE NOCASE DESC NULLS LAST, id'],
+])
+const fromNuvio = `EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id AND w.source='nuvio')`
+const fromStremio = `EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id AND w.source='stremio')`
+const filters = new Map([
+  ['all', visible],
+  ['movies', `l.kind='movie' AND ${visible}`],
+  ['rated', 'l.score IS NOT NULL'],
+  ['unrated', `l.kind='movie' AND l.score IS NULL AND (l.watched=1 OR ${synced})`],
+  ['hidden', 'l.hidden=1'],
+  ['nuvio', fromNuvio],
+  ['stremio', fromStremio],
+])
+
 export async function library(env: Env, p: string, url: URL) {
   const offset = Number(url.searchParams.get('offset') || '0')
   const ids = url.searchParams.get('ids')?.split(',')
+  const order = orders.get(url.searchParams.get('sort') ?? 'id')
+  const filter = filters.get(url.searchParams.get('filter') ?? 'all')
   check(
-    Number.isSafeInteger(offset) &&
+    order &&
+      filter &&
+      Number.isSafeInteger(offset) &&
       offset >= 0 &&
       (!ids || (ids.length <= 100 && ids.every((x) => tt.test(x)))),
   )
-  const rows = await sql(
+  // The count and page share one D1 snapshot. Only allowlisted constants reach
+  // SQL syntax. A single IMDb ID can have multiple watches across both services.
+  const page = sql(
     env,
-    `SELECT l.*,json_extract(m.data,'$.name') name,
-   (l.kind='movie' AND l.score IS NOT NULL AND m.data IS NULL) pending FROM library l
-   LEFT JOIN movies m ON l.id=m.id WHERE profile=? AND ${visible}
-   ${ids ? 'AND l.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY l.id LIMIT 100 OFFSET ?`,
+    `WITH entries AS (
+       SELECT l.id,l.kind,l.source,l.date,l.score,l.hidden,l.watched AS manualWatched,
+              ${fromNuvio} AS nuvio, ${fromStremio} AS stremio,
+              nullif(max(coalesce(i.watched_at,-1),coalesce((
+                SELECT max(w.watched_at) FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id
+              ),-1)),-1) AS watchedAt,
+              json_extract(m.data,'$.name') AS name,
+              (l.kind='movie' AND l.score IS NOT NULL AND m.data IS NULL) AS pending
+       FROM library l JOIN items i ON i.profile=l.profile AND i.id=l.id
+       LEFT JOIN movies m ON l.id=m.id
+       WHERE l.profile=? AND ${filter}
+       ${ids ? 'AND l.id IN (SELECT value FROM json_each(?))' : ''}
+    )
+    SELECT * FROM entries ORDER BY ${order} LIMIT 100 OFFSET ?`,
     p,
     ...(ids ? [JSON.stringify(ids)] : []),
     offset,
-  ).all<LibraryItem>()
-  const total = ids
-    ? rows.results.length
-    : await sql(env, `SELECT count(*) n FROM library WHERE profile=? AND ${visible}`, p).first<number>('n')
+  )
+  const [rows, count] = await env.DB.batch<LibraryItem & { total?: number }>(
+    ids
+      ? [page]
+      : [page, sql(env, `SELECT count(*) total FROM library l WHERE l.profile=? AND ${filter}`, p)],
+  )
   return {
-    items: rows.results.map(({ id, name, kind, source, date, score, watched, hidden, pending }) => ({
-      id,
-      name,
-      kind,
-      source,
-      date,
-      score,
-      watched: !!watched,
-      hidden: !!hidden,
-      pending: !!pending,
+    items: rows.results.map((item) => ({
+      ...item,
+      watched:
+        item.kind === 'movie' &&
+        (item.score !== null || !!item.manualWatched || !!item.nuvio || !!item.stremio),
+      manualWatched: !!item.manualWatched,
+      nuvio: !!item.nuvio,
+      stremio: !!item.stremio,
+      hidden: !!item.hidden,
+      pending: !!item.pending,
     })),
-    total,
+    total: count?.results[0]?.total ?? rows.results.length,
   }
 }
 export async function exportData(env: Env, p: string) {
@@ -236,15 +282,21 @@ export async function exportData(env: Env, p: string) {
     sql(env, 'SELECT id,score,source,date,kind FROM ratings WHERE profile=? ORDER BY id', p),
     sql(
       env,
-      'SELECT id,manual,manual_date,watched,hidden FROM items WHERE profile=? AND (watched OR hidden OR manual IS NOT NULL)',
+      'SELECT id,manual,manual_date,watched,watched_at,hidden FROM items WHERE profile=? AND (watched OR hidden OR manual IS NOT NULL)',
       p,
     ),
     sql(env, 'SELECT imdb FROM source_accounts WHERE profile=?', p),
     sql(env, 'SELECT preferences FROM profiles WHERE id=?', p),
+    sql(
+      env,
+      'SELECT source,content_id,id,watched_at FROM history_watches WHERE profile=? ORDER BY watched_at DESC',
+      p,
+    ),
   ])
   return Response.json(
     {
       ratings: parts[0].results,
+      history: parts[4].results,
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
       preferences: JSON.parse(parts[3].results[0].preferences as string),

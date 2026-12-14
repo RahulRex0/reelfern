@@ -3,3 +3,5 @@ TMDB_READ_TOKEN=""
 # Optional Trakt PKCE public client and random 32-byte hex key
 TRAKT_CLIENT_ID=""
 TRAKT_ENCRYPTION_KEY=""
+# Optional, 32 random bytes as 64 hex characters, separate from Trakt
+HISTORY_ENCRYPTION_KEY=""

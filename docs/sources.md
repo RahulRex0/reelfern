@@ -1,4 +1,61 @@
-# Ratings sources
+# Ratings and watch history
+
+## Watch history
+
+Installing a ReelFern catalog lets a TV read recommendations. To share watched movies in the other direction, connect the account you actually watch with. You can connect one profile per service. Both services are optional and work independently of IMDb and Trakt.
+
+1. Open **Ratings** in your existing ReelFern profile. Choose **Nuvio** or **Stremio**.
+2. Sign in with **Use Stremio Link** for Facebook or an existing Stremio sign-in. You can also use a Stremio or Nuvio email and password. Your browser sends credentials directly to the provider. The profile chooser expires after five minutes.
+3. Choose your TV profile, read the session permissions and select **Connect & sync**. Repeat for the second service if you use both.
+4. Check **Ratings** under the same service for its status, last successful sync, watched count and number without movie details. A first sync can take several pages. The TV link stays the same.
+
+| Service | What to check on the TV | What ReelFern reads |
+| --- | --- | --- |
+| Nuvio | Enable **Nuvio Sync** and select the same unlocked profile. PIN-protected Nuvio profiles are unsupported. | The [Nuvio server API](https://nuvio.tv/docs/server-api) supplies profile details and watched items. ReelFern saves a change cursor before reading the initial history in pages of 100, then reads later changes including explicit deletions. |
+| Stremio | Use a signed-in account. Choose **Main profile** if that is your only option. A profile PIN, when required, goes directly to Stremio. Locked profiles are unavailable. | ReelFern checks the [library modification index](https://github.com/Stremio/stremio-api-client/blob/c303559b9e314b691484cc6cfc07c141cef17767/apiStore.js) and reads changed records in groups of up to 80. It follows [Stremio’s watched flag](https://github.com/Stremio/stremio-core/blob/d3bb18ea5808e15cd8abf397817c5f32d31ef3f1/src/types/library/library_item.rs#L71-L75), `state.timesWatched > 0`. Setting it to zero clears that watch. Removing a library entry alone does not clear it. The connector accepts an index of up to 10,000 entries. |
+
+The add-on cannot see activity kept only on a device. Bookmarks and partial playback alone do not count. Both connectors use movie records only. Series and episodes stay out of the model. ReelFern can exclude movies by IMDb ID, and by a TMDB movie ID once it maps to an IMDb ID. Other ID formats can remain unmatched. An IMDb ID can be excluded while the title still lacks details. Some older watches may never need a metadata lookup.
+
+The [ranking model](engine.md#how-watch-history-influences-a-pick) uses up to 40 distinct recent matched watches without a rating or hidden flag. An explicit score always wins for that movie. A movie watched in both services counts once in the model even though both services include it in their individual counts. Marking a movie watched manually excludes it without adding an inferred preference.
+
+### Facebook and Stremio Link
+
+In **Ratings → Stremio**, choose **Use Stremio Link → Open Stremio**. Select **Login with Facebook** on [Stremio’s sign-in page](https://www.stremio.com/login) if prompted and approve the device link. Return to the original tab and select **Check Stremio sign-in**. Check the masked account hint if available, choose the right profile and press **Connect & sync**. Never type your Facebook password into ReelFern.
+
+[Stremio’s device link protocol](https://github.com/Stremio/stremio-core/blob/d3bb18ea5808e15cd8abf397817c5f32d31ef3f1/src/types/api/request.rs#L430-L458) issues a private link directly to your browser. Keep it private. ReelFern’s pairing window closes after three minutes. If the link expires or the wrong account appears, cancel, check which account is signed in on Stremio and request a fresh link. Closing or cancelling the pairing screen discards local access. If you already approved the link, you can also manage the session in [Stremio’s account settings](https://stremio.zendesk.com/hc/en-us/articles/9622025235346-How-to-log-out-on-all-devices).
+
+If pairing is unavailable, [Stremio explains how to set a separate password for a Facebook-created account](https://stremio.zendesk.com/hc/en-us/articles/9877172192786-How-to-use-Facebook-created-account-with-email-and-password). This retains your existing Stremio account and Facebook login.
+
+### Sync timing and recovery
+
+Connecting queues a first sync. Cloudflare checks for due work hourly. A successful history sync schedules the next one about 12 hours later. **Refresh** requests an earlier check when no refresh is running and the five-minute cooldown has passed. Provider throttling and daily Free limits can delay work.
+
+Each page commits together with its progress. A temporary failure keeps saved watches and schedules a retry. If the service asks you to reconnect, use **Disconnect** and sign in again. This also lets you switch to a different profile. Disconnecting removes that service’s session, pending pages and imported watches from ReelFern. The other service, manual flags and ratings remain intact. Disconnecting leaves the provider account and TV sign-in alone. A movie remains excluded while any source still marks it watched, rated or hidden.
+
+### Permissions and stored data
+
+The browser holds the provider session in memory during profile selection. **Connect & sync** sends the session and selected profile reference to the ReelFern Worker over HTTPS. A Nuvio session can access the whole account. A Stremio session can grant permissions beyond history, too. Connect only if you trust the operator. ReelFern verifies the selected profile, reads history and refreshes the Nuvio session when needed. It never posts views, ratings or library edits to either service.
+
+D1 holds the encrypted provider session, profile display name, movie identifiers, watch times, sync status and progress. For Stremio, progress includes supported library IDs and modification times, even for items that do not count as watches. Only the session is encrypted with the history key. **Account → Export profile** includes watch IDs, sources and timestamps. It excludes session credentials. Deleting the profile removes these records from the active database. Protect backups, which may retain old records.
+
+### Enable history sync on your Worker
+
+After the [initial Free deployment](../README.md#deploy-your-own-free-instance), confirm the Wrangler account, Worker name and existing secret names. A valid `HISTORY_ENCRYPTION_KEY` enables both connectors. Fixture mode always disables them.
+
+```sh
+npx wrangler whoami
+npx wrangler secret list --config wrangler.live.jsonc
+```
+
+If the key is absent, run this **once**. It creates 32 random bytes and passes the 64 hexadecimal characters directly to Wrangler without printing them.
+
+```sh
+openssl rand -hex 32 | npx wrangler secret put HISTORY_ENCRYPTION_KEY --config wrangler.live.jsonc
+```
+
+If your backup plan requires recovering the key, generate and save the same format in a password manager and enter it at the hidden prompt from `npx wrangler secret put HISTORY_ENCRYPTION_KEY --config wrangler.live.jsonc` instead. Use an independent key for this purpose. Changing it makes existing connections unreadable and requires everyone to reconnect. The Worker encrypts sessions with AES-256-GCM, a fresh random nonce and authenticated data tied to the service and ReelFern profile.
+
+The connectors use the [Nuvio public client configuration](https://nuvio.tv/docs/server-api#publishable-key) and [Stremio client requests](https://github.com/Stremio/stremio-core/blob/d3bb18ea5808e15cd8abf397817c5f32d31ef3f1/src/types/api/request.rs). They need no operator account with either provider. These interfaces can change. Run `npm test -- tests/nuvio-api.test.ts tests/stremio-api.test.ts tests/history-sync.test.ts tests/history-ranking.test.ts` to check simulated provider responses, database updates and scoring. A live profile still requires a separate sign-in.
 
 ## IMDb
 
@@ -28,7 +85,7 @@ The second command prompts for the registered client ID. The third sends a rando
 
 The [PKCE flow](https://developer.trakt.tv/docs/pkce) uses a fresh S256 challenge. OAuth state expires after ten minutes, belongs to the signed-in profile and can be consumed once. The verifier and tokens are encrypted with AES-256-GCM using per-record random nonces and profile-specific authenticated data. A D1 lease protects [single-use token rotation](https://developer.trakt.tv/docs/authentication-oauth). Revoked credentials require a new sign-in. Disconnect immediately clears local credentials and staged pages, then attempts server-side token revocation. If that fails, remove ReelFern in Trakt settings. Disconnect keeps previously imported personal ratings. Deleting the profile removes all local source data and credentials through D1 cascades. You may also remove the app in Trakt settings.
 
-## Sync behavior
+### Trakt sync behavior
 
 Connection queues a refresh. The scheduler checks connected profiles every 12 hours by default. A manual refresh is rate limited. The source adapter reads one page at a time, requesting 100 movie ratings and checking the actual [pagination headers](https://developer.trakt.tv/docs/pagination). The free deployment currently accepts a complete snapshot of up to 4,000 ratings. Oversize snapshots, missing IMDb IDs, invalid dates or scores, changed totals, duplicate titles, repeated cursors, empty results and private profiles leave the previous library intact.
 

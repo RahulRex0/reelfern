@@ -1,0 +1,262 @@
+import { env } from 'cloudflare:workers'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { connectNuvio, NuvioError, nuvioEnabled, PAGE_SIZE, resumeNuvio } from '../src/providers/nuvio'
+import { loginNuvio } from '../src/shared/nuvio'
+
+const enabled: Env = { ...env, FIXTURES: undefined, HISTORY_ENCRYPTION_KEY: 'cd'.repeat(32) }
+const profile = {
+  name: 'Personal',
+  profile_index: 2,
+  user_id: 'test-user',
+  id: 'test-profile',
+  pin_enabled: false,
+  pin_locked_until: null,
+}
+const access = 'test-access'
+const refresh = 'test-refresh'
+const login = {
+  access_token: access,
+  refresh_token: refresh,
+  user: { id: profile.user_id },
+  expires_in: 3600,
+}
+const owner = 'reelfern-profile'
+const link = (accessToken = access) =>
+  connectNuvio(enabled, owner, accessToken, refresh, profile.profile_index)
+const resume = (sealed: string, save: (value: string) => Promise<void> = async () => {}) =>
+  resumeNuvio(enabled, owner, sealed, save)
+const snapshot = {
+  user_id: profile.user_id,
+  profile_id: profile.profile_index,
+  content_type: 'movie',
+  content_id: 'tt0000001',
+  watched_at: 1700000000000,
+  season: null,
+  episode: null,
+  title: 'Ignore provider titles',
+}
+const event = { ...snapshot, operation: 'upsert', event_id: 12 }
+const host = 'https://api.nuvio.tv'
+const rpc = `${host}/rest/v1/rpc/`
+const tokens = `${host}/auth/v1/token?grant_type=`
+
+function network(...queue: unknown[]) {
+  const calls: { url: string; headers: Headers; body: Record<string, unknown>; options: RequestInit }[] = []
+  const fetch = vi.fn(async (url: string, options: RequestInit) => {
+    calls.push({
+      url,
+      headers: new Headers(options.headers),
+      body: JSON.parse(String(options.body)),
+      options,
+    })
+    const value = queue.shift()
+    if (value instanceof Error) throw value
+    if (value instanceof Response) return value
+    return Response.json(value)
+  })
+  vi.stubGlobal('fetch', fetch)
+  return calls
+}
+afterEach(() => vi.unstubAllGlobals())
+
+describe('Nuvio private connection', () => {
+  it('sends passwords only to the provider and returns only the session and safe profile labels', async () => {
+    const calls = network(login, [
+      profile,
+      { ...profile, id: 'other', profile_index: 1, name: 'Second', pin_enabled: true },
+    ])
+    const result = await loginNuvio(' person@example.test ', 'password fixture')
+    expect(result).toEqual({
+      access,
+      refresh,
+      profiles: [
+        { name: profile.name, index: 2, locked: false },
+        { name: 'Second', index: 1, locked: true },
+      ],
+    })
+    expect(calls.map((c) => c.url)).toEqual([`${tokens}password`, `${rpc}sync_pull_profiles`])
+    expect(calls[0].body).toEqual({ email: 'person@example.test', password: 'password fixture' })
+    expect(calls[0].headers.has('Authorization')).toBe(false)
+    expect(calls[1].headers.get('Authorization')).toBe('Bearer test-access')
+    expect(calls[1].body).toEqual({})
+    for (const call of calls) {
+      expect(call.options).toMatchObject({
+        method: 'POST',
+        redirect: 'manual',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+      })
+      expect(call.headers.get('apikey')).toMatch(/^sb_publishable_/)
+      expect(call.options.signal).toBeInstanceOf(AbortSignal)
+    }
+  })
+  it('requires server encryption, nonfixture mode, safe tokens and valid slots before network work', async () => {
+    const calls = network()
+    expect(nuvioEnabled(env)).toBe(false)
+    expect(nuvioEnabled({ ...enabled, FIXTURES: 'local' })).toBe(false)
+    expect(nuvioEnabled({ ...enabled, HISTORY_ENCRYPTION_KEY: 'bad' })).toBe(false)
+    expect(nuvioEnabled(enabled)).toBe(true)
+    await expect(connectNuvio(env, owner, access, refresh, 2)).rejects.toBeInstanceOf(NuvioError)
+    await expect(connectNuvio(enabled, owner, access, refresh, 7)).rejects.toBeInstanceOf(NuvioError)
+    await expect(link('contains spaces')).rejects.toBeInstanceOf(NuvioError)
+    expect(calls).toHaveLength(0)
+  })
+  it('encrypts opaque sessions separately for every owner and rejects tampering before any read', async () => {
+    const calls = network([profile], [profile])
+    const { sealed, name } = await link()
+    expect(name).toBe(profile.name)
+    expect(sealed).not.toContain(access)
+    expect(sealed).not.toContain(refresh)
+    expect((await link()).sealed).not.toEqual(sealed)
+    await expect(resumeNuvio(enabled, 'someone else', sealed, async () => {})).rejects.toMatchObject({
+      reason: 'credentials',
+    })
+    await expect(resume(sealed.slice(0, -4))).rejects.toMatchObject({ reason: 'credentials' })
+    expect(calls).toHaveLength(2)
+  })
+  it('requires a verified unlocked profile on every session, even if a slot is reused', async () => {
+    const calls = network(
+      [{ ...profile, pin_enabled: true }],
+      [{ ...profile, pin_enabled: undefined }],
+      [profile],
+      [{ ...profile, pin_locked_until: '2999-01-01T00:00:00Z' }],
+      [{ ...profile, id: 'reused-slot' }],
+      [{ ...profile, user_id: 'reassigned-owner' }],
+    )
+    await expect(link()).rejects.toMatchObject({ reason: 'locked' })
+    await expect(link()).rejects.toMatchObject({ reason: 'locked' })
+    const { sealed } = await link()
+    await expect(resume(sealed)).rejects.toMatchObject({ reason: 'locked' })
+    await expect(resume(sealed)).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(resume(sealed)).rejects.toMatchObject({ reason: 'credentials' })
+    expect(calls.every((c) => c.url === `${rpc}sync_pull_profiles`)).toBe(true)
+  })
+  it('saves a rotated session before the next read and uses the new tokens on resume', async () => {
+    const calls = network(
+      [profile],
+      { ...login, access_token: 'next-access', refresh_token: 'next-refresh' },
+      [profile],
+      0,
+      [profile],
+    )
+    const { sealed } = await link(`test.${btoa(JSON.stringify({ exp: 1 }))}.signature`)
+    let replacement = ''
+    let callsAtSave = 0
+    const session = await resume(sealed, async (next) => {
+      replacement = next
+      callsAtSave = calls.length
+    })
+    expect(callsAtSave).toBe(2)
+    expect(calls[1].url).toBe(`${tokens}refresh_token`)
+    expect(calls[1].body).toEqual({ refresh_token: refresh })
+    expect(replacement).not.toContain('next-refresh')
+    expect(await session.cursor()).toBe(0)
+    await resume(replacement)
+    expect(calls.slice(2).map((c) => c.headers.get('Authorization'))).toEqual(
+      Array(3).fill('Bearer next-access'),
+    )
+  })
+  it('stops after a lost refresh lease and rejects sessions refreshed for another account', async () => {
+    const calls = network(
+      [profile],
+      new Response(null, { status: 401 }),
+      login,
+      new Response(null, { status: 401 }),
+      { ...login, user: { id: 'other' } },
+    )
+    const { sealed } = await link()
+    await expect(
+      resume(sealed, async () => {
+        throw new Error('lost lease')
+      }),
+    ).rejects.toThrow('lost lease')
+    const save = vi.fn(async () => {})
+    await expect(resume(sealed, save)).rejects.toMatchObject({ reason: 'credentials' })
+    expect(save).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(5)
+  })
+  it('honors provider retry delays and removes private failure details from errors', async () => {
+    network(
+      new Response('sensitive data', { status: 429, headers: { 'Retry-After': '90' } }),
+      new Response('sensitive data', { status: 400 }),
+      new Error('sensitive data'),
+      new Response('x'.repeat(65537)),
+      new Response('malformed'),
+    )
+    await expect(link()).rejects.toMatchObject({ reason: 'temporary', retryAfter: 90000 })
+    await expect(loginNuvio('person@example.test', 'sample')).rejects.toMatchObject({
+      reason: 'credentials',
+      message: expect.not.stringContaining('sensitive data'),
+    })
+    await expect(link()).rejects.toMatchObject({
+      reason: 'temporary',
+      message: expect.not.stringContaining('sensitive data'),
+    })
+    await expect(link()).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(link()).rejects.toMatchObject({ reason: 'incomplete' })
+  })
+})
+describe('Nuvio watch-history reads', () => {
+  it('requests the exact cursor, snapshot and delta for the same profile, retaining non-movie events for paging', async () => {
+    const calls = network(
+      [profile],
+      [profile],
+      11,
+      [
+        snapshot,
+        { ...snapshot, content_id: 'tmdb:42' },
+        { ...snapshot, content_type: 'series', season: 1, episode: 2 },
+        { ...snapshot, content_id: 'trakt:22' },
+      ],
+      [
+        event,
+        { ...event, event_id: 14, operation: 'delete', watched_at: null, content_id: 'imdb:tt0000001' },
+      ],
+    )
+    const session = await resume((await link()).sealed)
+    expect(await session.cursor()).toBe(11)
+    const rows = await session.snapshot(3)
+    expect(rows.map((r) => r.contentId)).toEqual(['tt0000001', 'tmdb:42', 'tt0000001', 'trakt:22'])
+    expect(rows.map((r) => r.movie)).toEqual([true, true, false, true])
+    expect(rows[0]).toEqual({
+      movie: true,
+      contentId: 'tt0000001',
+      watchedAt: snapshot.watched_at,
+      deleted: false,
+    })
+    expect(await session.delta(11)).toEqual([
+      { ...rows[0], eventId: 12 },
+      { ...rows[0], eventId: 14, deleted: true, watchedAt: 0 },
+    ])
+    expect(calls.slice(2).map(({ url, body }) => [url, body])).toEqual([
+      [`${rpc}sync_get_watched_items_delta_cursor`, { p_profile_id: 2 }],
+      [`${rpc}sync_pull_watched_items`, { p_profile_id: 2, p_page: 3, p_page_size: 100 }],
+      [`${rpc}sync_pull_watched_items_delta`, { p_profile_id: 2, p_since_event_id: 11, p_limit: 100 }],
+    ])
+  })
+  it('refuses cross-profile records, invalid identifiers, oversized pages and non-increasing event IDs', async () => {
+    network(
+      [profile],
+      [profile],
+      -1,
+      [{ ...snapshot, user_id: 'other' }],
+      [{ ...snapshot, profile_id: 3 }],
+      [{ ...snapshot, content_id: 'https://other.example' }],
+      Array(PAGE_SIZE + 1).fill(snapshot),
+      [event, event],
+      [event],
+      [{ ...event, operation: 'other' }],
+    )
+    const session = await resume((await link()).sealed)
+    await expect(session.cursor()).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.snapshot(0)).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.delta(-1)).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.delta(11)).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.delta(12)).rejects.toMatchObject({ reason: 'incomplete' })
+    await expect(session.delta(11)).rejects.toMatchObject({ reason: 'incomplete' })
+  })
+})

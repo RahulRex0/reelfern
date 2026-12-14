@@ -12,6 +12,9 @@ export const tt = /^tt\d{7,10}$/
 export const local = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
 export const fixture = (env: Env) => env.FIXTURES === 'local'
 export type Profile = {
+  semantic?:number
+  nuvio?: number
+  stremio?: number
   id: string
   token: string | null
   preferences: string
@@ -32,6 +35,7 @@ export type Job = {
   revision: number
   phase: string
   cursor: string
+  taste?: string|null
   candidates: string
   owner: string
   steps: number
@@ -106,6 +110,7 @@ export async function spend(env: Env, key: string, limit: number, period: number
   ).first()
   return !!res
 }
-export const visible = `(score IS NOT NULL OR watched=1 OR hidden=1)`
+export const synced = 'EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id)'
+export const visible = `(l.score IS NOT NULL OR l.watched=1 OR l.hidden=1 OR ${synced})`
 export const excluded = (id: string) =>
   `NOT EXISTS(SELECT 1 FROM library l WHERE l.profile=? AND l.id=${id} AND ${visible})`

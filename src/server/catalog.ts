@@ -1,12 +1,12 @@
 import { rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
 import { check, digest, excluded, sql, type Profile } from './common'
 
-const pageSize = 12
+const pageSize = 20
 const id = 'io.github.rahulrex0.reelfern'
 function label(row: RowId, p: Profile, prefs: Preferences) {
   if (row === 'for-you' && p.mode !== 'personalized')
     return p.mode === 'exploration' ? 'Exploratory Picks' : 'Discover Movies'
-  if (row === 'because' && prefs.exposeFavorite && p.favorite) return `Because You Rated ${p.favorite}`
+  if (row === 'because' && prefs.exposeFavorite && p.favorite) return `Because You Watched ${p.favorite}`
   return rowLabel(row, prefs)
 }
 // Each shelf is a bounded snapshot of up to 24 picks. Look up exclusions by
@@ -45,7 +45,7 @@ export async function tv(request: Request, env: Env, url: URL) {
   if (match[2] === 'manifest.json') {
     return Response.json({
       id,
-      version: '1.0.0',
+      version: '1.1.0',
       name: 'ReelFern',
       description: `Your personal movie shelves. Configure at ${url.origin}/configure`,
       logo: `${url.origin}/icon.svg`,

@@ -1,0 +1,464 @@
+import { env } from 'cloudflare:workers'
+import { afterEach, expect, it, vi } from 'vitest'
+import { evaluateHybrid, syntheticHistory } from '../scripts/evaluate-hybrid'
+import { emptyAggregate, rank, update } from '../src/engine'
+import { fixtureMovie } from '../src/engine/fixtures'
+import {
+  calibrate,
+  emptyTaste,
+  includeRating,
+  movieSignature,
+  pack,
+  semanticAffinity,
+  unpack,
+} from '../src/engine/semantic'
+import {
+  AI_DAILY_NEURONS,
+  EMBED_DIMENSIONS,
+  EMBED_MODEL,
+  EXPLAIN_MODEL,
+  embed,
+} from '../src/providers/ai'
+import { day, digest, sql, type Job } from '../src/server/common'
+import { buildEvidenceKey, explainShelves, validateExplanation } from '../src/server/explanations'
+import { embeddings, modelKey, tastePage } from '../src/server/semantic'
+import { defaults, type Movie, type SavedPick } from '../src/shared/types'
+import worker, { RefreshWorkflow } from '../src/worker'
+import type { Payload } from '../src/server/jobs'
+
+const now = Date.UTC(2026, 11, 14, 12)
+const utc = Math.floor(now / day)
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+function movieWithPlot(n: number, overview: string, extra?: Partial<Movie>): Movie {
+  return { ...fixtureMovie(n), overview, ...extra }
+}
+
+it('builds positive and negative semantic taste profiles and rejects incomplete vectors', async () => {
+  const liked = Array.from({ length: EMBED_DIMENSIONS }, (_, i) => (i === 0 ? 1 : 0))
+  const disliked = Array.from({ length: EMBED_DIMENSIONS }, (_, i) => (i === 1 ? 1 : 0))
+  const neutral = Array.from({ length: EMBED_DIMENSIONS }, (_, i) => (i === 2 ? 1 : 0))
+
+  const packed = pack(liked)
+  expect(unpack(packed)[0]).toBeCloseTo(1, 2)
+
+  const taste = emptyTaste()
+  includeRating(taste, liked, 10, 6)
+  includeRating(taste, disliked, 1, 6)
+  expect(semanticAffinity(taste, liked)).toBeGreaterThan(0)
+  expect(semanticAffinity(taste, disliked)).toBeLessThan(0)
+  expect(Math.abs(semanticAffinity(taste, neutral) ?? 1)).toBeLessThan(0.05)
+
+  const partial = emptyTaste()
+  includeRating(partial, liked, 10, 6)
+  includeRating(partial, [], 9, 6)
+  expect(semanticAffinity(partial, liked)).toBeUndefined()
+
+  const items = [
+    { affinity: 0.4, semantic: 0.8 },
+    { affinity: 0.3, semantic: -0.6 },
+  ]
+  expect(calibrate(items, 0.4)).toBe(true)
+  expect(items[0].affinity).toBeGreaterThan(items[1].affinity)
+})
+
+it('improves holdout NDCG and hit rate over metadata-only and semantic-only across taste reversals', () => {
+  for (const reverseDirectors of [false, true]) {
+    for (const reversePlots of [false, true]) {
+      const result = evaluateHybrid(syntheticHistory(reverseDirectors, reversePlots))
+      expect(result.calibrated).toBe(true)
+      expect(result.sparse).toBe(false)
+      expect(result.hybrid.hits).toBeGreaterThan(result.metadata.hits)
+      expect(result.hybrid.hits).toBeGreaterThan(result.semantic?.hits ?? 0)
+      expect(result.hybrid.ndcg ?? 0).toBeGreaterThan(result.metadata.ndcg ?? 0)
+      expect(result.hybrid.ndcg ?? 0).toBeGreaterThan(result.semantic?.ndcg ?? 0)
+      expect(result.forYou.hybrid.ndcg ?? 0).toBeGreaterThan(result.forYou.metadata.ndcg ?? 0)
+    }
+  }
+})
+
+it('shares movie embeddings across profiles and invalidates only when movie metadata changes', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const m1 = movieWithPlot(1, 'A quiet sailor repairs an old lighthouse on a stormy island.')
+  const m2 = movieWithPlot(2, 'Two detectives trace coded letters across rainy coastal towns.')
+  m1.semanticKey = await movieSignature(m1)
+  m2.semanticKey = await movieSignature(m2)
+
+  for (const id of ['p1', 'p2']) {
+    await sql(
+      env,
+      'INSERT INTO profiles(id,recovery,preferences,next_due) VALUES(?,?,?,0)',
+      id,
+      id,
+      JSON.stringify(defaults),
+    ).run()
+  }
+  await sql(
+    env,
+    'INSERT INTO movies(id,tmdb,data,expires) SELECT value->>"$.id",value->>"$.tmdb",value,? FROM json_each(?)',
+    now + day,
+    JSON.stringify([m1, m2]),
+  ).run()
+  await sql(
+    env,
+    'INSERT INTO contributions(profile,id,score,movie) VALUES(?,?,?,?),(?,?,?,?)',
+    'p1',
+    m1.id,
+    10,
+    JSON.stringify(m1),
+    'p2',
+    m1.id,
+    9,
+    JSON.stringify(m1),
+  ).run()
+
+  let embedCalls = 0
+  const aiEnv: Env = {
+    ...env,
+    FIXTURES: undefined,
+    AI: {
+      run: async (model: string, body: { input: string[] }) => {
+        expect(model).toBe(EMBED_MODEL)
+        embedCalls++
+        return {
+          data: body.input.map((_, index) => ({
+            index,
+            embedding: Array.from({ length: EMBED_DIMENSIONS }, (__, d) => (d === index ? 1 : 0.1)),
+          })),
+          usage: { prompt_tokens: 40, total_tokens: 40 },
+        }
+      },
+    } as unknown as Ai,
+  }
+
+  const job1 = {
+    id: 'job-1',
+    profile: 'p1',
+    revision: 0,
+    phase: 'embed',
+    cursor: '0',
+    candidates: JSON.stringify([m2.tmdb]),
+    owner: 'o1',
+    steps: 0,
+    attempt: 0,
+    lease: now + day,
+  } as Job
+
+  const res1 = await embeddings(aiEnv, job1)
+  expect(res1.phase).toBe('taste')
+  expect(res1.writes?.length).toBeGreaterThan(0)
+  await env.DB.batch(res1.writes ?? [])
+  expect(embedCalls).toBe(1)
+
+  const job2 = { ...job1, id: 'job-2', profile: 'p2' }
+  const res2 = await embeddings(aiEnv, job2)
+  expect(res2.phase).toBe('taste')
+  expect(res2.writes).toBeUndefined()
+  expect(embedCalls).toBe(1)
+
+  const updatedM2 = { ...m2, overview: 'Completely rewritten thriller plot in an alpine observatory.' }
+  updatedM2.semanticKey = await movieSignature(updatedM2)
+  await sql(env, 'UPDATE movies SET data=? WHERE id=?', JSON.stringify(updatedM2), m2.id).run()
+  await sql(
+    env,
+    'INSERT INTO jobs(id,profile,revision,phase,cursor,candidates,owner,steps,attempt,lease) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    job2.id,
+    'p2',
+    0,
+    'taste',
+    '',
+    job2.candidates,
+    'o2',
+    0,
+    0,
+    now + day,
+  ).run()
+
+  const res3 = await embeddings(aiEnv, job2)
+  expect(embedCalls).toBe(2)
+  await env.DB.batch(res3.writes ?? [])
+  const rowCount = await sql(env, 'SELECT count(*) n FROM movie_embeddings').first<number>('n')
+  expect(rowCount).toBe(2)
+
+  const tasteRes = await tastePage(aiEnv, job2)
+  expect(tasteRes.phase).toBe('score')
+  await env.DB.batch(tasteRes.writes ?? [])
+  const savedTaste = await sql(env, 'SELECT taste FROM jobs WHERE id=?', job2.id).first<string>('taste')
+  expect(savedTaste).toBeTruthy()
+  expect(modelKey).toContain(EMBED_MODEL)
+})
+
+it('validates grounded explanations, deduplicates across shelves, preserves cache on unrelated edits, and falls back under quota exhaustion', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  expect(
+    validateExplanation('A slow-burn coastal mystery that echoes "Good Will Hunting" in emotional honesty.', {
+      role: 'match',
+      title: 'The Copper Tides',
+      refs: [{ title: 'Good Will Hunting' }],
+      directors: ['Sol Keene'],
+      genres: ['Mystery'],
+      shared: ['emotional drama'],
+    }),
+  ).toBeTruthy()
+
+  expect(
+    validateExplanation('If you loved "Invented Fake Movie", this mystery shares deep emotional themes.', {
+      role: 'match',
+      title: 'The Copper Tides',
+      refs: [{ title: 'Good Will Hunting' }],
+      directors: ['Sol Keene'],
+      genres: ['Mystery'],
+      shared: ['emotional drama'],
+    }),
+  ).toBeNull()
+
+  expect(
+    validateExplanation('Strong match sharing director Sol Keene and coastal mystery themes.', {
+      role: 'explore',
+      title: 'The Copper Tides',
+      refs: [],
+      directors: ['Sol Keene'],
+      genres: ['Mystery'],
+      shared: ['Mystery'],
+    }),
+  ).toBeNull()
+
+  expect(
+    validateExplanation(
+      'A stretch beyond your usual picks: this coastal mystery swaps familiar pacing for an atmospheric puzzle.',
+      {
+        role: 'explore',
+        title: 'The Copper Tides',
+        refs: [],
+        directors: ['Sol Keene'],
+        genres: ['Mystery'],
+        shared: ['Mystery'],
+      },
+    ),
+  ).toBeTruthy()
+
+  const profile = 'explain-profile'
+  await sql(
+    env,
+    'INSERT INTO profiles(id,recovery,preferences,next_due) VALUES(?,?,?,0)',
+    profile,
+    profile,
+    JSON.stringify(defaults),
+  ).run()
+
+  const ex = movieWithPlot(10, 'A poignant character study about mentorship and second chances.')
+  const cand1 = movieWithPlot(2001, 'A reflective drama exploring mentorship and quiet redemption.', {
+    directors: ex.directors,
+    genres: ex.genres,
+  })
+  const cand2 = movieWithPlot(2002, 'A sharp sci-fi puzzle stretching outside usual period dramas.')
+  await sql(
+    env,
+    'INSERT INTO movies(id,tmdb,data,expires) SELECT value->>"$.id",value->>"$.tmdb",value,? FROM json_each(?)',
+    now + day,
+    JSON.stringify([ex, cand1, cand2]),
+  ).run()
+  await sql(
+    env,
+    'INSERT INTO contributions(profile,id,score,movie) VALUES(?,?,?,?)',
+    profile,
+    ex.id,
+    10,
+    JSON.stringify(ex),
+  ).run()
+
+  const pick1: SavedPick = {
+    id: cand1.id,
+    name: cand1.name,
+    poster: cand1.poster,
+    release: cand1.release,
+    genres: cand1.genres,
+    reason: `The same director as “${ex.name}” returns here.`,
+  }
+  const pick2: SavedPick = {
+    id: cand2.id,
+    name: cand2.name,
+    poster: cand2.poster,
+    release: cand2.release,
+    genres: cand2.genres,
+    reason: 'A stretch beyond your usual picks. Exploratory match.',
+  }
+  const jobId = 'explain-job'
+  await env.DB.batch([
+    sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'for-you', JSON.stringify([pick1])),
+    sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'hidden-gems', JSON.stringify([pick1])),
+    sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, jobId, 'explore', JSON.stringify([pick2])),
+    sql(
+      env,
+      'INSERT INTO shelves VALUES(?,?,?,?)',
+      profile,
+      jobId,
+      '_0',
+      JSON.stringify({ mode: 'personalized', items: [{ movie: cand1, semantic: 0.7 }, { movie: cand2, semantic: 0.2 }] }),
+    ),
+  ])
+
+  const prompts: string[] = []
+  const explainEnv: Env = {
+    ...env,
+    FIXTURES: undefined,
+    AI: {
+      run: async (model: string, body: { prompt?: string; messages?: { role: string; content: string }[] }) => {
+        expect(model).toBe(EXPLAIN_MODEL)
+        prompts.push(body.messages?.[1]?.content ?? body.prompt ?? '')
+        return {
+          response: JSON.stringify({
+            items: [
+              {
+                id: cand1.id,
+                reason: `Shares director ${cand1.directors[0]} with "${ex.name}", pairing quiet mentorship with reflective character drama.`,
+              },
+              {
+                id: cand2.id,
+                reason:
+                  'A stretch beyond your usual picks, offering a taut sci-fi puzzle while keeping a character-centered core.',
+              },
+            ],
+          }),
+          usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
+        }
+      },
+    } as unknown as Ai,
+  }
+
+  const job = { id: jobId, profile } as Job
+  const step1 = await explainShelves(explainEnv, job)
+  expect(step1.done).toBe(true)
+  expect(prompts).toHaveLength(1)
+  // cand1 appears in both for-you and hidden-gems, so it is only sent once in the prompt payload
+  const sentPayload = JSON.parse(prompts[0].split('\n').at(-1) as string) as { id: string }[]
+  expect(sentPayload.map((x) => x.id).sort()).toEqual([cand1.id, cand2.id].sort())
+  await env.DB.batch(step1.writes)
+
+  const forYou = JSON.parse(
+    (await sql(env, "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='for-you'", profile, jobId).first<string>('picks')) ?? '[]',
+  ) as SavedPick[]
+  const hiddenGems = JSON.parse(
+    (await sql(env, "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='hidden-gems'", profile, jobId).first<string>('picks')) ?? '[]',
+  ) as SavedPick[]
+  expect(forYou[0].reason).toContain('quiet mentorship')
+  expect(hiddenGems[0].reason).toBe(forYou[0].reason)
+
+  // Adding an unrelated rating must not invalidate cached explanations when evidence for cand1/cand2 is unchanged
+  const unrelated: Movie = {
+    ...movieWithPlot(99, 'An unrelated slapstick animation.'),
+    genres: ['Animation'],
+    directors: ['Someone Completely Different'],
+    keywords: ['slapstick'],
+    cast: ['Unrelated Actor'],
+    language: 'zz',
+    countries: [],
+  }
+  await sql(
+    env,
+    'INSERT INTO contributions(profile,id,score,movie) VALUES(?,?,?,?)',
+    profile,
+    unrelated.id,
+    7,
+    JSON.stringify(unrelated),
+  ).run()
+  const step2 = await explainShelves(explainEnv, job)
+  expect(prompts).toHaveLength(1)
+  expect(step2.done).toBe(true)
+
+  // Evidence key differs across roles (match vs explore)
+  const kMatch = await buildEvidenceKey({ role: 'match', semantic: true, refs: [], shared: [] })
+  const kExplore = await buildEvidenceKey({ role: 'explore', semantic: true, refs: [], shared: [] })
+  expect(kMatch).not.toBe(kExplore)
+
+  // Exhaust AI quota and confirm workflow still completes with deterministic fallback and TV endpoint makes 0 AI calls
+  await sql(
+    env,
+    'INSERT OR REPLACE INTO ai_usage(utc_day,charged_micro) VALUES(?,?)',
+    utc,
+    AI_DAILY_NEURONS * 1e6,
+  ).run()
+  const tvToken = 'c'.repeat(43)
+  await sql(
+    env,
+    'UPDATE profiles SET active=?,token=?,semantic=1 WHERE id=?',
+    jobId,
+    await digest(tvToken),
+    profile,
+  ).run()
+
+  expect(await embed(explainEnv, ['test'])).toBeNull()
+  const tvCallsBefore = prompts.length
+  const catalogRes = await worker.fetch(
+    new Request(`https://example.test/a/${tvToken}/catalog/movie/for-you.json`),
+    explainEnv,
+  )
+  expect(catalogRes.status).toBe(200)
+  expect(((await catalogRes.json()) as { metas: unknown[] }).metas).toHaveLength(1)
+  expect(prompts).toHaveLength(tvCallsBefore)
+})
+
+it('preserves existing pre-hybrid profile state, excludes rated+watched titles, and finishes full refresh when AI fails', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const profile = 'legacy-profile'
+  const tvToken = 'd'.repeat(43)
+  await sql(
+    env,
+    'INSERT INTO profiles(id,recovery,token,preferences,next_due,semantic) VALUES(?,?,?,?,0,0)',
+    profile,
+    'legacy-rec',
+    await digest(tvToken),
+    JSON.stringify({ ...defaults, exposeFavorite: false }),
+  ).run()
+
+  const queue: Payload[] = []
+  const m1 = movieWithPlot(1, 'A classic drama.')
+  await sql(
+    env,
+    'INSERT INTO ratings(profile,id,source,score,date,kind) VALUES(?,?,?,?,?,?)',
+    profile,
+    m1.id,
+    'csv',
+    10,
+    '2025-01-01',
+    'movie',
+  ).run()
+
+  const failingAiEnv = {
+    ...env,
+    FIXTURES: 'local',
+    REFRESH_WORKFLOW: { create: async ({ params }: { params: Payload }) => queue.push(params) },
+  } as unknown as Env
+
+  const agg = emptyAggregate()
+  update(agg, m1, 10)
+  const localRank = rank(agg, [m1, fixtureMovie(2001)], [{ movie: m1, score: 10 }], defaults, now)
+  expect(localRank.rows['for-you'].some((x) => x.id === m1.id)).toBe(false)
+
+  // Dispatch and run workflow checkpoints in fixture mode to verify full compatibility and preserved TV link
+  const job = crypto.randomUUID()
+  const owner = crypto.randomUUID()
+  await sql(env, 'INSERT INTO jobs(id,profile,revision,phase,owner) VALUES(?,?,?,?,?)', job, profile, 0, 'match', owner).run()
+  await sql(env, 'UPDATE profiles SET fixture=1 WHERE id=?', profile).run()
+  queue.push({ job, owner })
+  while (queue.length) {
+    const payload = queue.shift()
+    if (!payload) break
+    await Reflect.apply(RefreshWorkflow.prototype.run, { env: failingAiEnv }, [
+      { payload },
+      { do: async (_name: string, ...args: unknown[]) => (args.at(-1) as () => Promise<unknown>)() },
+    ])
+  }
+  const doneProfile = await sql(env, 'SELECT active,semantic,error FROM profiles WHERE id=?', profile).first<{
+    active: string | null
+    semantic: number
+    error: string | null
+  }>()
+  expect(doneProfile?.active).toBeTruthy()
+  expect(doneProfile?.semantic).toBe(0)
+  expect(doneProfile?.error).toBeNull()
+})

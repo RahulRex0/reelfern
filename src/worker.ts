@@ -47,7 +47,7 @@ async function fetchWorker(request: Request, env: Env) {
   } else {
     result.headers.set(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' https://image.tmdb.org; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "default-src 'self'; connect-src 'self' https://api.nuvio.tv https://api.strem.io https://link.stremio.com; form-action 'self'; img-src 'self' https://image.tmdb.org; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     )
   }
   return result
