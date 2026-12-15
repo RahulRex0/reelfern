@@ -15,6 +15,7 @@ import {
 } from '../providers/stremio'
 import type { Status } from '../shared/types'
 import { ApiError, check, day, digest, sql, tt, type Job } from './common'
+import { recordError } from './errors'
 import { dirty } from './library'
 
 type HistorySource = 'nuvio' | 'stremio'
@@ -326,6 +327,7 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     return { phase: finished ? following : source, writes, writeCost: writeCost + cost }
   } catch (error) {
     if (!(error instanceof NuvioError || error instanceof StremioError)) throw error
+    await recordError(env, 'history', source, error, `${source}:${error.reason}`, error.message)
     // An offline or expired source must not block IMDb imports and normal recommendations.
     const relink = error.reason === 'locked' || error.reason === 'credentials'
     const wait = Math.max(relink ? interval : hour * 2 ** Math.min(3, account.attempts), error.retryAfter)

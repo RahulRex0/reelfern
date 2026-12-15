@@ -20,6 +20,7 @@ import {
   type Job,
   type Profile,
 } from './common'
+import { recordError } from './errors'
 
 const leaseMs = 8 * 60000
 const budgetMessage =
@@ -128,7 +129,8 @@ export async function dispatch(env: Env, profile: string, sync = false) {
   if (!moved) return false
   try {
     await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: id, owner } })
-  } catch {
+  } catch (error) {
+    await recordError(env, 'workflow', 'dispatch', error)
     await sql(
       env,
       `UPDATE profiles SET error='Dispatcher busy. Retrying on the next hourly check.',retry_at=next_due WHERE id=?
@@ -173,6 +175,7 @@ export async function scheduled(env: Env) {
       'DELETE FROM pools WHERE rowid IN (SELECT rowid FROM pools WHERE expires<? LIMIT 50)',
       now - day,
     ),
+    sql(env, 'DELETE FROM error_events WHERE utc_day<?', Math.floor(now / day) - 14),
   ])
 }
 async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
@@ -487,38 +490,45 @@ async function delay(env: Env, j: Job, message: string, at: number, failed = fal
 // One checkpoint per call. Only the current revision and owner may commit.
 // Every statement, including cursor movement, succeeds or rolls back together.
 export async function advance(env: Env, { job, owner }: Payload): Promise<boolean> {
-  const j = await sql(env, 'SELECT * FROM jobs WHERE id=? AND owner=?', job, owner).first<Job>()
-  if (!j) return false
-  const p = await sql(
-    env,
-    `SELECT *, EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='nuvio') nuvio,
-       EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='stremio') stremio
-       FROM profiles WHERE id=? AND revision=?`,
-    j.profile,
-    j.revision,
-  ).first<Profile>()
-  if (!p || p.fixture !== Number(fixture(env))) return false
-  const cost =
-    j.phase === 'publish'
-      ? 28
-      : j.phase === 'explain'
-        ? 16
-        : fixture(env) && ['match', 'details'].includes(j.phase)
-          ? 140
-          : ['match', 'recent', 'details'].includes(j.phase)
-            ? 24
-            : j.phase === 'score'
-              ? 10
-              : 12
-  if (
-    !(await spend(env, 'steps', stepBudget, day)) ||
-    !(await spend(env, 'mutations', mutationBudget, day, cost))
-  ) {
-    await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
-    return false
-  }
-  if (!fixture(env) && !env.TMDB_READ_TOKEN) {
-    await delay(env, j, 'The server needs a TMDB read token. Your ratings are saved.', Date.now() + day)
+  let j: Job | null
+  let p: Profile | null
+  try {
+    j = await sql(env, 'SELECT * FROM jobs WHERE id=? AND owner=?', job, owner).first<Job>()
+    if (!j) return false
+    p = await sql(
+      env,
+      `SELECT *, EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='nuvio') nuvio,
+         EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='stremio') stremio
+         FROM profiles WHERE id=? AND revision=?`,
+      j.profile,
+      j.revision,
+    ).first<Profile>()
+    if (!p || p.fixture !== Number(fixture(env))) return false
+    const cost =
+      j.phase === 'publish'
+        ? 28
+        : j.phase === 'explain'
+          ? 16
+          : fixture(env) && ['match', 'details'].includes(j.phase)
+            ? 140
+            : ['match', 'recent', 'details'].includes(j.phase)
+              ? 24
+              : j.phase === 'score'
+                ? 10
+                : 12
+    if (
+      !(await spend(env, 'steps', stepBudget, day)) ||
+      !(await spend(env, 'mutations', mutationBudget, day, cost))
+    ) {
+      await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
+      return false
+    }
+    if (!fixture(env) && !env.TMDB_READ_TOKEN) {
+      await delay(env, j, 'The server needs a TMDB read token. Your ratings are saved.', Date.now() + day)
+      return false
+    }
+  } catch (error) {
+    await recordError(env, 'workflow', 'advance:init', error)
     return false
   }
   try {
@@ -565,38 +575,48 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
   } catch (error) {
     if (fixture(env))
       console.warn('Local refresh failed', j.phase, error instanceof Error ? error.message : 'unknown')
-    if (error instanceof ProviderDelay) {
-      await sql(
+    await recordError(env, 'workflow', j.phase, error)
+    try {
+      if (error instanceof ProviderDelay) {
+        await sql(
+          env,
+          `INSERT INTO counters VALUES('tmdb-pause',0,?) ON CONFLICT(key)
+        DO UPDATE SET expires=max(expires,excluded.expires)`,
+          Date.now() + error.retryAfter,
+        ).run()
+      }
+      const rate = error instanceof ProviderDelay || error instanceof SourceDelay
+      const wait = Math.max(rate ? error.retryAfter : 0, j.attempt >= 3 ? day : 60000 * 2 ** j.attempt)
+      await delay(
         env,
-        `INSERT INTO counters VALUES('tmdb-pause',0,?) ON CONFLICT(key)
-      DO UPDATE SET expires=max(expires,excluded.expires)`,
-        Date.now() + error.retryAfter,
-      ).run()
+        j,
+        rate
+          ? 'Provider rate limit. Your saved rows are safe.'
+          : `Refresh paused at ${j.phase}. Your previous rows are safe.`,
+        Math.ceil(Date.now() + wait),
+        true,
+      )
+    } catch (delayError) {
+      await recordError(env, 'workflow', `${j.phase}:delay`, delayError)
     }
-    const rate = error instanceof ProviderDelay || error instanceof SourceDelay
-    const wait = Math.max(rate ? error.retryAfter : 0, j.attempt >= 3 ? day : 60000 * 2 ** j.attempt)
-    await delay(
-      env,
-      j,
-      rate
-        ? 'Provider rate limit. Your saved rows are safe.'
-        : `Refresh paused at ${j.phase}. Your previous rows are safe.`,
-      Math.ceil(Date.now() + wait),
-      true,
-    )
     return false
   }
 }
 export async function continueJob(env: Env, payload: Payload) {
-  const owner = (await digest(`continue:${payload.job}:${payload.owner}`)).slice(0, 36)
-  const claimed = await sql(
-    env,
-    'UPDATE jobs SET owner=?,lease=? WHERE id=? AND (owner=? OR owner=?) RETURNING id',
-    owner,
-    Date.now() + leaseMs,
-    payload.job,
-    payload.owner,
-    owner,
-  ).first()
-  if (claimed) await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: payload.job, owner } })
+  try {
+    const owner = (await digest(`continue:${payload.job}:${payload.owner}`)).slice(0, 36)
+    const claimed = await sql(
+      env,
+      'UPDATE jobs SET owner=?,lease=? WHERE id=? AND (owner=? OR owner=?) RETURNING id',
+      owner,
+      Date.now() + leaseMs,
+      payload.job,
+      payload.owner,
+      owner,
+    ).first()
+    if (claimed) await env.REFRESH_WORKFLOW.create({ id: owner, params: { job: payload.job, owner } })
+  } catch (error) {
+    await recordError(env, 'workflow', 'continue', error)
+    throw error
+  }
 }

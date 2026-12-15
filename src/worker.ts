@@ -3,6 +3,7 @@ import { advance, continueJob, scheduled, type Payload } from './server/jobs'
 import { api } from './server/api'
 import { tv } from './server/catalog'
 import { ApiError, fixture, local } from './server/common'
+import { recordError, routePhase } from './server/errors'
 
 export class RefreshWorkflow extends WorkflowEntrypoint<Env, Payload> {
   async run(event: WorkflowEvent<Payload>, step: WorkflowStep) {
@@ -32,6 +33,11 @@ async function fetchWorker(request: Request, env: Env, ctx?: Pick<ExecutionConte
   } catch (error) {
     if (fixture(env) && !(error instanceof ApiError))
       console.warn('Local request failed', error instanceof Error ? error.message : 'unknown')
+    if (!(error instanceof ApiError)) {
+      const pending = recordError(env, 'http', routePhase(url), error)
+      if (ctx) ctx.waitUntil(pending)
+      else await pending
+    }
     response =
       error instanceof ApiError
         ? Response.json({ error: error.message }, { status: error.status })
@@ -57,6 +63,10 @@ async function fetchWorker(request: Request, env: Env, ctx?: Pick<ExecutionConte
 export default {
   fetch: fetchWorker,
   async scheduled(_controller: ScheduledController, env: Env) {
-    await scheduled(env)
+    try {
+      await scheduled(env)
+    } catch (error) {
+      await recordError(env, 'cron', 'scheduled', error)
+    }
   },
 } satisfies ExportedHandler<Env>
