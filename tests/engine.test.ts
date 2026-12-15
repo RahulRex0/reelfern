@@ -5,6 +5,7 @@ import {
   dot,
   emptyAggregate,
   features,
+  isWatchableRelease,
   rank,
   scoreBatch,
   selectRows,
@@ -233,5 +234,93 @@ describe('Saved catalog selection', () => {
         rank(aggregate(profile), candidates.slice(0, 2), profile, defaults, now).rows['for-you'][0],
     )
     expect(first.map((x) => x.id)).toEqual(candidates.slice(0, 2).map((x) => x.id))
+  })
+
+  it('excludes unreleased, premiere-only, and recent theatrical-only films while allowing confirmed Digital and older releases', () => {
+    const todayNow = Date.UTC(2026, 11, 15)
+    const base = candidates[0]
+    // Theatrical/preview opening today with no Digital release (like Dune: Part Three on Dec 15, 2026).
+    const dunePart3: Movie = {
+      ...base,
+      id: 'tt31378509',
+      tmdb: 1170608,
+      name: 'Dune: Part Three',
+      release: '2026-12-15',
+      status: 'Released',
+      homeRelease: '',
+      theatricalRelease: '2026-12-15',
+    }
+    // Non-released TMDB status (even if release date is in the past).
+    const postProd: Movie = {
+      ...base,
+      id: 'tt31378510',
+      tmdb: 1170609,
+      release: '2026-01-10',
+      status: 'Post Production',
+    }
+    // Festival premiere only from 2 weeks ago.
+    const festivalOnly: Movie = {
+      ...base,
+      id: 'tt31378511',
+      tmdb: 1170610,
+      release: '2026-12-01',
+      status: 'Released',
+      homeRelease: '',
+      premiereOnly: true,
+    }
+    // Legacy cached movie from today lacking homeRelease field.
+    const legacyToday: Movie = {
+      ...base,
+      id: 'tt31378512',
+      tmdb: 1170611,
+      release: '2026-12-15',
+    }
+    // Future scheduled Digital date.
+    const futureDigital: Movie = {
+      ...base,
+      id: 'tt31378513',
+      tmdb: 1170612,
+      release: '2026-11-20',
+      status: 'Released',
+      homeRelease: '2027-01-15',
+    }
+    // Same-day streaming/Digital release -> watchable immediately.
+    const sameDayDigital: Movie = {
+      ...base,
+      id: 'tt31378514',
+      tmdb: 1170613,
+      release: '2026-12-15',
+      status: 'Released',
+      homeRelease: '2026-12-15',
+    }
+    // Older regional film (>45 days) with no Digital tag on TMDB -> watchable.
+    const olderRegional: Movie = {
+      ...base,
+      id: 'tt31378515',
+      tmdb: 1170614,
+      release: '2026-09-01',
+      status: 'Released',
+      homeRelease: '',
+      theatricalRelease: '2026-09-01',
+    }
+
+    expect(isWatchableRelease(dunePart3, todayNow)).toBe(false)
+    expect(isWatchableRelease(postProd, todayNow)).toBe(false)
+    expect(isWatchableRelease(festivalOnly, todayNow)).toBe(false)
+    expect(isWatchableRelease(legacyToday, todayNow)).toBe(false)
+    expect(isWatchableRelease(futureDigital, todayNow)).toBe(false)
+    expect(isWatchableRelease(sameDayDigital, todayNow)).toBe(true)
+    expect(isWatchableRelease(olderRegional, todayNow)).toBe(true)
+
+    const ranked = rank(
+      a,
+      [dunePart3, postProd, festivalOnly, legacyToday, futureDigital, sameDayDigital, olderRegional],
+      examples,
+      defaults,
+      todayNow,
+    )
+    expect(ranked.rows['for-you'].map((m) => m.id).toSorted()).toEqual(
+      [sameDayDigital.id, olderRegional.id].toSorted(),
+    )
   })
 })

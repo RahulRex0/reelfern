@@ -75,7 +75,32 @@ const ROW_SIZE = 24
 const FILL_TARGET = 20
 const FAVORITE_MATCH = 0.1
 const EXPLORATION_DISTANCE = 0.15
+export const HOME_RELEASE_WAIT_DAYS = 45
+const PREMIERE_WAIT_DAYS = 180
 const compareId = (a: Movie, b: Movie) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+
+/**
+ * Determine whether a film is genuinely released and watchable at home (Stremio/Nuvio):
+ * - Non-'Released' TMDB statuses (Planned, In Production, Post Production, etc.) are excluded.
+ * - Confirmed Digital/Physical/TV releases (TMDB types 4/5/6) are eligible immediately on `homeRelease`.
+ * - Festival/red-carpet premiere-only films (type 1 only) wait 180 days unless a public release arrives.
+ * - Theatrical-only or legacy cached films without a recorded home release date wait 45 days so brand-new
+ *   or preview-only theater films (e.g. early screenings) are never recommended before home availability,
+ *   while older and regional films lacking Digital tags on TMDB remain eligible.
+ */
+export function isWatchableRelease(movie: Movie, now: number): boolean {
+  const today = new Date(now).toISOString().slice(0, 10)
+  if (movie.status && movie.status !== 'Released') return false
+  if (!movie.release || movie.release > today) return false
+  if (movie.homeRelease) return movie.homeRelease <= today
+  if (movie.premiereOnly) {
+    const premiereCutoff = new Date(now - PREMIERE_WAIT_DAYS * 86_400_000).toISOString().slice(0, 10)
+    return movie.release <= premiereCutoff
+  }
+  const cutoff = new Date(now - HOME_RELEASE_WAIT_DAYS * 86_400_000).toISOString().slice(0, 10)
+  const effective = movie.theatricalRelease || movie.release
+  return effective <= cutoff
+}
 
 export function verified(movie: Movie): boolean {
   return (
@@ -509,13 +534,12 @@ export function selectSpecificRows(
   utcDay = Math.floor(now / 86_400_000),
 ): { mode: Mode; favorite?: string; rows: Partial<RankResult['rows']> } {
   const { mode, favorite } = batch
-  const today = new Date(now).toISOString().slice(0, 10)
   const lastYear = new Date(now - 365 * 86_400_000).toISOString().slice(0, 10)
   const ids = new Set<string>()
   const tmdb = new Set<number>()
   const pool = batch.items.filter(({ movie, affinity }) => {
     if (mode === 'exploration' && affinity < -0.05) return false
-    if (movie.release > today || ids.has(movie.id) || tmdb.has(movie.tmdb)) return false
+    if (!isWatchableRelease(movie, now) || ids.has(movie.id) || tmdb.has(movie.tmdb)) return false
     ids.add(movie.id)
     tmdb.add(movie.tmdb)
     return true

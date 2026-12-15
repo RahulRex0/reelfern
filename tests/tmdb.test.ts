@@ -36,7 +36,7 @@ it('uses a bearer header with a verified movie lookup and bounded detail fields'
     expect(path).not.toContain(token)
     if (path === 'https://api.themoviedb.org/3/find/tt0040001?external_source=imdb_id')
       return Response.json({ movie_results: [{ id: 77 }], tv_results: [{ id: 95 }] })
-    expect(path).toBe('https://api.themoviedb.org/3/movie/77?append_to_response=credits,keywords')
+    expect(path).toBe('https://api.themoviedb.org/3/movie/77?append_to_response=credits,keywords,release_dates')
     return Response.json(movie)
   })
   vi.stubGlobal('fetch', fetcher)
@@ -297,4 +297,75 @@ it('keeps earlier candidates when optional pages or credits are missing and stop
   expect(await expandPool(live, ['lang-ml'], favorites, [1])).toEqual([1, 9])
   expect(await directorPool(live, favorites, [1, 9])).toEqual([1, 9])
   expect(fetcher).toHaveBeenCalledTimes(5)
+})
+
+it('parses TMDB status and release_dates into homeRelease, theatricalRelease, and premiereOnly', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        ...movie,
+        status: 'Released',
+        release_date: '2026-12-15',
+        release_dates: {
+          results: [
+            {
+              iso_3166_1: 'US',
+              release_dates: [
+                { type: 1, release_date: '2026-12-02T00:00:00.000Z' },
+                { type: 3, release_date: '2026-12-18T00:00:00.000Z' },
+              ],
+            },
+          ],
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...movie,
+        status: 'Released',
+        release_date: '2026-12-15',
+        release_dates: {
+          results: [
+            {
+              iso_3166_1: 'US',
+              release_dates: [{ type: 4, release_date: '2026-12-15T00:00:00.000Z' }],
+            },
+          ],
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...movie,
+        status: 'Post Production',
+        release_date: '2026-12-02',
+        release_dates: {
+          results: [
+            {
+              iso_3166_1: 'FR',
+              release_dates: [{ type: 1, release_date: '2026-12-02T00:00:00.000Z' }],
+            },
+          ],
+        },
+      }),
+    )
+  vi.stubGlobal('fetch', fetcher)
+
+  expect(await details(live, 77)).toMatchObject({
+    status: 'Released',
+    homeRelease: '',
+    theatricalRelease: '2026-12-18',
+    premiereOnly: undefined,
+  })
+  expect(await details(live, 77)).toMatchObject({
+    status: 'Released',
+    homeRelease: '2026-12-15',
+    premiereOnly: undefined,
+  })
+  expect(await details(live, 77)).toMatchObject({
+    status: 'Post Production',
+    homeRelease: '',
+    premiereOnly: true,
+  })
 })

@@ -31,6 +31,10 @@ export interface Movie {
   collection?: string
   overview?: string
   semanticKey?: string
+  status?: string
+  homeRelease?: string
+  theatricalRelease?: string
+  premiereOnly?: boolean
 }
 export interface Preferences {
   regions?: RegionId[]

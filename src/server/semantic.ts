@@ -1,4 +1,5 @@
 import { exemplars } from './references'
+import { HOME_RELEASE_WAIT_DAYS } from '../engine'
 import { baseline } from '../engine/scoring'
 import {
   centerTaste,
@@ -134,6 +135,8 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
   const ids: number[] = JSON.parse(j.candidates)
   if (!taste.centers?.length || ids.length >= 380) return ids
   const now = Date.now()
+  const today = new Date(now).toISOString().slice(0, 10)
+  const homeCutoff = new Date(now - HOME_RELEASE_WAIT_DAYS * day).toISOString().slice(0, 10)
   const rows = await sql(
     env,
     `WITH pivot AS (SELECT (? * 509) % max(1, coalesce(max(rowid),0)) n FROM movies),
@@ -144,6 +147,12 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
     CROSS JOIN movie_embeddings e ON e.id=m.id AND e.model=?
     WHERE m.expires>? AND e.signature=m.data->>'semanticKey'
     AND length(m.data->>'release')=10 AND (m.data->>'release')<=? AND length(m.data->>'poster')>0 AND m.tmdb IS NOT NULL
+    AND coalesce(m.data->>'status','Released')='Released'
+    AND coalesce(json_extract(m.data,'$.premiereOnly'),0)=0
+    AND (
+      (length(coalesce(m.data->>'homeRelease',''))=10 AND (m.data->>'homeRelease')<=?)
+      OR (coalesce(m.data->>'homeRelease','')='' AND coalesce(nullif(m.data->>'theatricalRelease',''),m.data->>'release')<=?)
+    )
     AND m.tmdb NOT IN (SELECT value FROM json_each(?))
     AND ${excluded('m.id')}
     AND NOT EXISTS(SELECT 1 FROM history_watches h WHERE h.profile=? AND h.tmdb=m.tmdb)
@@ -151,7 +160,9 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
     Math.floor(now / day),
     modelKey,
     now,
-    new Date(now).toISOString().slice(0, 10),
+    today,
+    today,
+    homeCutoff,
     j.candidates,
     j.profile,
     j.profile,

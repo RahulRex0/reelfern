@@ -77,9 +77,35 @@ async function get(env: Env, path: string): Promise<Data | null> {
   throw new Error('TMDB lookup failed.')
 }
 
+function parseReleaseDates(raw: unknown) {
+  const groups = object(raw).results
+  if (!Array.isArray(groups)) return null
+  let home = ''
+  let theatrical = ''
+  let premiere = false
+  for (const group of records(groups)) {
+    for (const entry of records(group.release_dates)) {
+      const type = typeof entry.type === 'number' ? entry.type : 0
+      const date = text(entry.release_date, 25).slice(0, 10)
+      if (!validRelease(date)) continue
+      if (type === 1) premiere = true
+      else if (type === 2 || type === 3) {
+        if (!theatrical || date < theatrical) theatrical = date
+      } else if (type === 4 || type === 5 || type === 6) {
+        if (!home || date < home) home = date
+      }
+    }
+  }
+  return {
+    homeRelease: home,
+    theatricalRelease: theatrical || undefined,
+    premiereOnly: premiere && !home && !theatrical ? true : undefined,
+  }
+}
+
 export async function details(env: Env, tmdb: number): Promise<Movie | null> {
   if (!validId(tmdb)) return null
-  const data = await get(env, `/movie/${tmdb}?append_to_response=credits,keywords`)
+  const data = await get(env, `/movie/${tmdb}?append_to_response=credits,keywords,release_dates`)
   if (!data || data.id !== tmdb || typeof data.imdb_id !== 'string' || !tt.test(data.imdb_id)) return null
   const credits = object(data.credits)
   const directors = records(credits.crew)
@@ -87,6 +113,8 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     .slice(0, 8)
   const poster = text(data.poster_path, 160)
   const release = text(data.release_date, 12)
+  const status = text(data.status, 40)
+  const releaseInfo = parseReleaseDates(data.release_dates)
   const language = text(data.original_language)
   const countries = records(data.production_countries)
     .map((c) => text(c.iso_3166_1))
@@ -102,12 +130,7 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
       !data.adult && /^\/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/.test(poster)
         ? `https://image.tmdb.org/t/p/w500${poster}`
         : '',
-    release:
-      /^\d{4}-\d{2}-\d{2}$/.test(release) &&
-      Number.isFinite(Date.parse(release)) &&
-      new Date(release).toISOString().slice(0, 10) === release
-        ? release
-        : '',
+    release: validRelease(release) ? release : '',
     genres: names(data.genres, 12),
     keywords: names(object(data.keywords).keywords, 12),
     directors: names(directors, 8),
@@ -123,6 +146,8 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     votes: numeric(data.vote_count),
     voteAverage: numeric(data.vote_average),
     collection: text(object(data.belongs_to_collection).name) || undefined,
+    ...(status ? { status } : {}),
+    ...(releaseInfo ? releaseInfo : {}),
   }
   movie.semanticKey = await movieSignature(movie)
   return movie

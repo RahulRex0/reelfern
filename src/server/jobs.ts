@@ -1,6 +1,7 @@
 import {
   advanceRowHistory,
   FEATURE_VERSION,
+  HOME_RELEASE_WAIT_DAYS,
   publishingOrder,
   ROTATION_MEMORY_DAYS,
   selectSpecificRows,
@@ -328,14 +329,17 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       // so a displaced mapping cannot cause an endless fetch loop.
       const size = local ? 40 : 6
       const start = Number(j.cursor)
+      const recentCutoff = new Date(Date.now() - HOME_RELEASE_WAIT_DAYS * day).toISOString().slice(0, 10)
       const missing = await sql(
         env,
         `SELECT k.key pos,k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
     WHERE m.expires IS NULL OR m.expires<=? OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL)
+      OR (m.data IS NOT NULL AND json_extract(m.data,'$.release')>? AND json_type(m.data,'$.homeRelease') IS NULL)
     ORDER BY k.key LIMIT ?`,
         start ? JSON.stringify(ids.slice(start)) : j.candidates,
         Date.now(),
         Number(aiEnabled(env)),
+        recentCutoff,
         size,
       ).all<{ tmdb: number; pos: number }>()
       for (const { tmdb } of missing.results) {
