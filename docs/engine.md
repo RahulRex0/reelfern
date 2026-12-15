@@ -1,5 +1,7 @@
 # Why a movie appears
 
+[reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
+
 ReelFern uses every matched movie rating. Completed movies from Nuvio or Stremio add a weaker, separate signal. A dated manual watch can also anchor the recent-watch row. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
 
 ## Model

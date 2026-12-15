@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://reelfern.me/configure"><img src="docs/images/reelfern.webp" width="1100" alt="ReelFern — Your ratings. Your next film."></a>
+  <a href="https://reelfern.me/"><img src="docs/images/reelfern.webp" width="1100" alt="ReelFern — Your ratings. Your next film."></a>
 </h1>
 
 <p align="center">
@@ -8,6 +8,7 @@
 </p>
 
 <p align="center">
+  <a href="https://reelfern.me/">reelfern.me</a> &nbsp;·&nbsp;
   <a href="https://reelfern.me/configure"><strong>Try ReelFern →</strong></a> &nbsp;·&nbsp;
   <a href="#install-on-android-tv">Install on TV</a> &nbsp;·&nbsp;
   <a href="#run-locally">Run locally</a>
@@ -57,7 +58,7 @@ Malayalam is selected by default. To replace it, add another choice first. Unche
 
 ## Install on Android TV
 
-Open **Install** in ReelFern. If you have the app on your device, select **Open in Stremio** or **Open in Nuvio**. Otherwise, use **Copy link** to get your private **Manifest URL** ending in `manifest.json`, or scan the QR code with your phone.
+Open **Install** in your [ReelFern dashboard](https://reelfern.me/configure). If you have the app on your device, select **Open in Stremio** or **Open in Nuvio**. Otherwise, use **Copy link** to get your private **Manifest URL** ending in `manifest.json`, or scan the QR code with your phone.
 
 | App | Where to paste the link |
 | --- | --- |
@@ -216,7 +217,7 @@ See the [integration tests](tests), [browser tests](e2e) and [evaluation and dep
 
 ### Deploy your own Free instance
 
-To run a separate noncommercial instance, start with a dedicated Workers Free account, a `workers.dev` subdomain, D1 and Workflows capacity, and an approved [TMDB application](https://developer.themoviedb.org/docs/getting-started). Review [capacity limits](docs/usage.md) before inviting users. The [deployment script](scripts/deploy.ts) checks the Free plan and database bindings.
+To run a separate noncommercial instance, start with a dedicated Workers Free account, its default Workers subdomain, D1 and Workflows capacity, and an approved [TMDB application](https://developer.themoviedb.org/docs/getting-started). Review [capacity limits](docs/usage.md) before inviting users. The [deployment script](scripts/deploy.ts) checks the Free plan and database bindings.
 
 From a checkout with dependencies installed on macOS, sign in and verify the intended account. If several accounts appear, set `CLOUDFLARE_ACCOUNT_ID` to the chosen Free account ID before continuing.
 

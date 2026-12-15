@@ -1,5 +1,7 @@
 # Ratings and watch history
 
+[reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
+
 ## Watch history
 
 Installing a ReelFern catalog lets a TV read recommendations. To share watched movies in the other direction, connect the account you actually watch with. You can connect one profile per service. Both services are optional and work independently of IMDb and Trakt.
@@ -59,7 +61,7 @@ The connectors use the [Nuvio public client configuration](https://nuvio.tv/docs
 
 ## IMDb
 
-Use [Your Ratings → Export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV) on IMDb. Request a fresh export whenever you want to import changes. Save the completed CSV in Files on iPhone or on your computer, then select it on the ReelFern setup page. The browser parses the file locally and submits validated title IDs, personal ratings, dates and title types. It does not send the raw file or the audience average. The current limit is 4,000 records per file. Larger exports can be split into multiple files with the same header. Reimporting an older copy never deletes missing titles.
+Use [Your Ratings → Export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV) on IMDb. Request a fresh export whenever you want to import changes. Save the completed CSV in Files on iPhone or on your computer, then select it on the [ReelFern setup page](https://reelfern.me/configure). The browser parses the file locally and submits validated title IDs, personal ratings, dates and title types. It does not send the raw file or the audience average. The current limit is 4,000 records per file. Larger exports can be split into multiple files with the same header. Reimporting an older copy never deletes missing titles.
 
 **Automatic IMDb sync unavailable.** Profile links and IDs are validated and normalized locally by the Worker. Saving one stores the ID and makes zero IMDb requests. Clear the field to remove the saved ID. Never enter an IMDb password, cookie or API token.
 
@@ -71,7 +73,7 @@ ReelFern uses Trakt but is not endorsed or certified by Trakt.
 
 The connector is off unless both operator credentials are present. Local fixture mode always disables it. Core setup, personal exports, manual ratings and catalogs work without Trakt. The connector requests the signed-in user's movie ratings using [Trakt's authenticated user ratings endpoint](https://github.com/trakt/trakt-api/blob/8c538f69119d338abfed8488bad092996db50424/projects/api/src/contracts/users/subroutes/ratings.ts). It never sends ratings, watch events or recommendations to Trakt.
 
-To enable this on an existing, verified Free deployment, first review the [API Use Policy](https://developer.trakt.tv/docs/api-use-policy) and [registration guide](https://developer.trakt.tv/docs/create-an-app). Register a **Standard** application for user sign-in. Use the public site origin followed by `/api/trakt/callback` as its exact HTTPS redirect URI, for example `https://reelfern.example.workers.dev/api/trakt/callback`. Provide the project's privacy notice and attribution. The operator should obtain production sign-in access before inviting other users. Never select Premium.
+To enable this on an existing, verified Free deployment, first review the [API Use Policy](https://developer.trakt.tv/docs/api-use-policy) and [registration guide](https://developer.trakt.tv/docs/create-an-app). Register a **Standard** application for user sign-in. For the redirect URI, append `/api/trakt/callback` to the public HTTPS origin of your own deployment. Provide the project's privacy notice and attribution. The operator should obtain production sign-in access before inviting other users. Never select Premium.
 
 From the checkout, verify the Wrangler account and Worker name before setting the operator credentials.
 

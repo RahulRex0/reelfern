@@ -1,5 +1,7 @@
 # Workers AI on the free deployment
 
+[reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
+
 ## Models and published rates
 
 Checked on 14 December 2026. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) lists 10,000 free Neurons per account per UTC day. On Workers Free, exceeding that allowance stops requests until the daily reset. Keep the account on Workers Free. ReelFern never purchases credits or upgrades a plan.
