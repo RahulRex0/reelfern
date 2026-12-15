@@ -9,7 +9,7 @@ declare global {
 export const EMBED_MODEL = '@cf/google/embeddinggemma-2'
 export const EXPLAIN_MODEL = '@cf/ibm-granite/granite-4.0-h-micro'
 export const EMBED_DIMENSIONS = 128
-export const AI_DAILY_NEURONS = 8000
+export const AI_DAILY_NEURONS = 9500
 const ceiling = AI_DAILY_NEURONS * 1_000_000
 // Cloudflare lists Neurons per million tokens, equivalent to integer
 // micro-Neurons per token. Count all prompt tokens at the uncached rate.

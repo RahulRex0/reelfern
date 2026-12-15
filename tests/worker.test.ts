@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { expect, it, vi } from 'vitest'
 import worker from '../src/worker'
 import { advance, dispatch, scheduled, type Payload } from '../src/server/jobs'
-import { day, sql } from '../src/server/common'
+import { day, mutationBudget, sql, stepBudget } from '../src/server/common'
 import { defaults, ROWS, type Rating, type Status } from '../src/shared/types'
 import { fixtureMovie } from '../src/engine/fixtures'
 import { qrMatrix } from '../src/ui/qr'
@@ -230,10 +230,14 @@ it('keeps a published version during quota pressure and coalesces scheduled and 
   expect(h.queue.length).toBe(1)
   expect(await dispatch(h.bindings, p)).toBe(false)
   expect((await a.post('refresh')).status).toBe(429)
-  await sql(env, "UPDATE counters SET amount=2200 WHERE key LIKE 'steps:%'").run()
+  await sql(env, "UPDATE counters SET amount=? WHERE key LIKE 'steps:%'", stepBudget).run()
   await h.finish()
   expect((await a.status()).retryAt).toBe((Math.floor(Date.now() / day) + 1) * day)
   expect(await h.page(a.manifest)).toEqual(original)
+  await sql(env, 'UPDATE profiles SET next_due=0').run()
+  expect(await dispatch(h.bindings, p)).toBe(false)
+  expect(h.queue.length).toBe(0)
+  expect((await a.status()).retryAt).toBe((Math.floor(Date.now() / day) + 1) * day)
   await sql(env, 'DELETE FROM counters').run()
   await sql(env, 'UPDATE profiles SET next_due=0').run()
   await scheduled(h.bindings)
@@ -282,7 +286,7 @@ it('serializes identical simultaneous chunks and refuses new import writes at th
   expect(await attempts[0].json()).toEqual(await attempts[1].json())
   expect(await sql(env, 'SELECT count(*) n FROM ratings').first('n')).toBe(36)
   expect(await sql(env, 'SELECT count(*) n FROM uploads').first('n')).toBe(0)
-  await sql(env, "UPDATE counters SET amount=66000 WHERE key LIKE 'mutations:%'").run()
+  await sql(env, "UPDATE counters SET amount=? WHERE key LIKE 'mutations:%'", mutationBudget).run()
   const extra = { ...request.ratings[0], id: 'tt0700000' }
   expect((await a.load([extra])).status).toBe(429)
   expect(await sql(env, 'SELECT count(*) n FROM ratings').first('n')).toBe(36)

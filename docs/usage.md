@@ -75,9 +75,9 @@ Keep this a small noncommercial service on the Workers Free plan. Review the acc
 | [D1](https://developers.cloudflare.com/d1/platform/limits/) and [pricing](https://developers.cloudflare.com/d1/platform/pricing/) | 500 MB per database, 5 GB shared, 5 million rows read and 100,000 rows written per day, 50 calls per invocation, 100 bound values per SQL statement |
 | [Workflows](https://developers.cloudflare.com/workflows/reference/limits/) and [pricing](https://developers.cloudflare.com/workflows/reference/pricing/) | 10 ms CPU per step, 1,024 steps per instance, 3,000 steps per day, 1 GB-month storage, 50 external requests per instance |
 
-The dispatcher uses eight-minute leases. Daily reservations stop new processing at 2,200 checkpoints or an estimated 66,000 mutation writes. Continuations, counters, session activity, retries and other work can still add usage. Budget-limited refreshes retain the published rows and become eligible after midnight UTC. Import requests can be retried after the reset.
+The dispatcher uses eight-minute leases. Daily reservations stop new processing at 2,600 checkpoints (up to ~2,971 Workflows steps including handoffs) or an estimated 95,000 mutation writes. Once either budget is reached, the dispatcher defers due profiles to midnight UTC before creating new Workflow instances. Continuations, counters, session activity, retries and other work can still add usage. Budget-limited refreshes retain the published rows and become eligible after midnight UTC. Import requests can be retried after the reset.
 
-The service limits new profiles to 60 per day and import chunks to 320 per day across users. A chunk holds at most 40 records. A profile can submit 120 import chunks or 30 edits and preference changes per minute. Creation and recovery share a limit of 12 attempts per IP every ten minutes. These controls limit spikes and do not guarantee enough daily capacity to process the maximum for every account.
+The service limits new profiles to 500 per day and import chunks to 1,000 per day across users (imports also draw from the daily mutation budget). A chunk holds at most 40 records. A profile can submit 120 import chunks or 30 edits and preference changes per minute. Creation and recovery share a limit of 12 attempts per IP every ten minutes. These controls limit spikes and do not guarantee enough daily capacity to process the maximum for every account.
 
 Allow headroom for all account traffic. If usage approaches a hard limit, pause onboarding, reduce work or wait for the quota reset. Never upgrade the plan automatically.
 
@@ -90,7 +90,7 @@ The script times scoring and serializing 90 candidates, then loading all five sc
 ### Where the work goes
 
 - [Embedding and neighbor lookup](../src/server/semantic.ts) gives rated titles priority. A job admits at most 18 batches of 24 missing vectors and processes ratings in pages of 160. Semantic ranking needs at least 60% rating coverage. A rotating window of up to 512 cached movies supplies up to 192 eligible vectors for comparison. At most 40 additional movies join the TMDB pool, for a combined ceiling of 380.
-- [Wording selection](../src/server/explanations.ts) considers the first five cards per row. An explanation checkpoint handles up to three batches of eight choices. Cached choices, repeated evidence and movies without an eligible alternative reduce demand. Deterministic text remains available when inference stops. The [shared AI ledger](ai-budget.md) reserves up to 8,000 estimated Neurons per UTC day.
+- [Wording selection](../src/server/explanations.ts) considers the first five cards per row. An explanation checkpoint handles up to three batches of eight choices. Cached choices, repeated evidence and movies without an eligible alternative reduce demand. Deterministic text remains available when inference stops. The [shared AI ledger](ai-budget.md) reserves up to 9,500 estimated Neurons per UTC day.
 - [Refresh processing](../src/server/jobs.ts) reserves a checkpoint and estimated mutations before each phase. A [workflow handoff](../src/worker.ts) adds one step after every seven processing checkpoints if work remains. The hourly dispatcher limit describes dispatch attempts. It cannot predict completed refreshes.
 
 ### Daily demand for one profile
@@ -99,8 +99,8 @@ The following arithmetic assumes warm movie metadata and embeddings, one page pe
 
 | Scenario | Runs per day | Processing checkpoints per day | Steps including handoffs | Minimum mutation reservations |
 | --- | ---: | ---: | ---: | ---: |
-| Unlinked, cached wording | 1 | 18 | 20 | 542 |
-| One linked history service, cached wording | 2 | 42 | 46 | 1,244 |
-| One linked history service, 45 fresh choices per run | 2 | 44 | 50 | 1,462 |
+| Unlinked, cached wording | 1 | 18 | 20 | 282 |
+| One linked history service, cached wording | 2 | 42 | 46 | 660 |
+| One linked history service, 45 fresh choices per run | 2 | 44 | 50 | 782 |
 
-At 100 linked profiles even the cached scenario requests 4,200 checkpoints and at least 124,400 mutation reservations a day. Both exceed ReelFern’s internal limits. The app defers excess work. The benchmark reports demand before those deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.
+At 100 linked profiles even the cached scenario requests 4,200 checkpoints (above the 2,600 checkpoint budget) and at least 66,000 mutation reservations a day. The app defers excess work before spawning new Workflow instances. The benchmark reports demand before those deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.

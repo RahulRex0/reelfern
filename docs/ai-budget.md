@@ -22,7 +22,7 @@ Inference runs through the Worker's AI binding. The adapter has no HTTP fallback
 
 The [adapter](../src/providers/ai.ts) shares a [D1 ledger](../migrations/0007_ai_budget.sql) across all ReelFern profiles, both models and all workflows. All instances in an account must use the same ledger for this control to apply. It cannot observe other Workers or interactive playground use. Leave headroom and review the account-wide Cloudflare dashboard.
 
-The app allows at most 8,000 estimated Neurons per UTC day. Every attempt, including a later retry, must win a conditional D1 write before calling the model. The sum of reservations and reconciled usage includes calls still in flight. If D1 cannot confirm a reservation, inference is skipped. No profile gets a separate allowance.
+The app allows at most 9,500 estimated Neurons per UTC day. Every attempt, including a later retry, must win a conditional D1 write before calling the model. The sum of reservations and reconciled usage includes calls still in flight. If D1 cannot confirm a reservation, inference is skipped. No profile gets a separate allowance.
 
 The estimate uses one input token per UTF-8 byte of serialized JSON plus 128 tokens per embedding document or 256 per explanation batch. It includes the output cap at the full completion rate. Integer accounting uses millionths of a Neuron. For example, a reported 1,000 Granite input tokens and 250 output tokens consume an estimated 4.0815 Neurons. This assumes no cached-input discount.
 

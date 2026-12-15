@@ -1,7 +1,7 @@
 // Read-only operator report. No HTTP endpoint or profile credentials are involved.
 import { execFileSync } from 'node:child_process'
 import { AI_DAILY_NEURONS } from '../src/providers/ai'
-import { day, mutationBudget } from '../src/server/common'
+import { day, importBudget, mutationBudget, signupBudget, stepBudget } from '../src/server/common'
 
 const args = process.argv.slice(2)
 if (args.length > 1 || !['--local', '--remote'].includes(args[0]))
@@ -9,8 +9,8 @@ if (args.length > 1 || !['--local', '--remote'].includes(args[0]))
 const remote = args[0] === '--remote'
 const now = Date.now()
 const utc = Math.floor(now / day)
-// Keep aligned with the checkpoint admission limit in server/jobs.ts.
-const checkpointLimit = 2200
+// Keep aligned with the checkpoint admission limit in server/common.ts.
+const checkpointLimit = stepBudget
 const query = `SELECT
   (SELECT count(*) FROM profiles WHERE fixture=0) AS profiles,
   (SELECT count(*) FROM profiles WHERE fixture=0 AND last_update>=${now - day}) AS active,
@@ -18,6 +18,8 @@ const query = `SELECT
   (SELECT count(*) FROM jobs) AS jobs,
   (SELECT amount FROM counters WHERE key='steps:${utc}') AS checkpoints,
   (SELECT amount FROM counters WHERE key='mutations:${utc}') AS mutations,
+  (SELECT amount FROM counters WHERE key='signups:${utc}') AS signups,
+  (SELECT amount FROM counters WHERE key='imports:${utc}') AS imports,
   charged_micro, estimated_input, estimated_output, reported_input, reported_output,
   reconciled, embed_requests, explain_requests, embed_hits, embed_misses, explain_hits,
   explain_misses, embed_fallbacks, explain_fallbacks, embed_pause, explain_pause
@@ -80,6 +82,8 @@ console.log(
         estimatedNeurons: quota(neurons, AI_DAILY_NEURONS),
         checkpoints: quota(r.checkpoints, checkpointLimit),
         mutations: quota(r.mutations, mutationBudget),
+        signups: quota(r.signups, signupBudget),
+        imports: quota(r.imports, importBudget),
       },
       requests: { embed: r.embed_requests, explain: r.explain_requests, reconciled: r.reconciled },
       tokens: {

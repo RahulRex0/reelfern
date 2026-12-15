@@ -22,7 +22,7 @@ import {
   unpack,
 } from '../src/engine/semantic'
 import { AI_DAILY_NEURONS, EMBED_DIMENSIONS } from '../src/providers/ai'
-import { day, mutationBudget } from '../src/server/common'
+import { day, mutationBudget, stepBudget } from '../src/server/common'
 import { defaults, type Movie, type Preferences, type SavedPick } from '../src/shared/types'
 
 // Offline workload probe. No network, inference, D1, personal data or writes.
@@ -152,7 +152,7 @@ for (let start = 0; start < order.length; start += publishSize) {
 // Lower bounds for the specific warm scenario below. Mirror nextStage and
 // advance, including explicit checkpoints for cache checks. Handoffs consume
 // workflow steps but do not spend the application's checkpoint reservations.
-const appLimits = { checkpoints: 2200, mutationReservations: mutationBudget, aiNeurons: AI_DAILY_NEURONS }
+const appLimits = { checkpoints: stepBudget, mutationReservations: mutationBudget, aiNeurons: AI_DAILY_NEURONS }
 function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
   const runsPerProfile = linked ? 2 : 1
   const phases = [
@@ -175,13 +175,15 @@ function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
   const mutations = phases.reduce(
     (sum, phase) =>
       sum +
-      (['publish', 'explain'].includes(phase)
-        ? 64
-        : ['match', 'recent', 'details'].includes(phase)
-          ? 36
-          : phase === 'score'
-            ? 12
-            : 22),
+      (phase === 'publish'
+        ? 28
+        : phase === 'explain'
+          ? 16
+          : ['match', 'recent', 'details'].includes(phase)
+            ? 24
+            : phase === 'score'
+              ? 10
+              : 12),
     freshChoices,
   )
   const handoffs = Math.floor((phases.length - 1) / 7)

@@ -6,7 +6,12 @@ declare global {
     FIXTURES?: string
   }
 }
-export const mutationBudget = 66_000
+// Aligned to Cloudflare Workers Free daily limits with small operational headroom
+// (100k D1 rows written, 3k Workflows steps including 1 handoff per 7 checkpoints).
+export const mutationBudget = 95_000
+export const stepBudget = 2_600
+export const signupBudget = 500
+export const importBudget = 1_000
 export const day = 86400000
 export const tt = /^tt\d{7,10}$/
 export const local = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)

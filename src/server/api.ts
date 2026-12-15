@@ -1,6 +1,18 @@
 import { defaults, type Status, type Preferences } from '../shared/types'
 import { sourceApi, sourceStatus } from '../providers/sources'
-import { check, day, digest, fixture, preferences, random, spend, sql, type Profile } from './common'
+import {
+  check,
+  day,
+  digest,
+  fixture,
+  importBudget,
+  preferences,
+  random,
+  signupBudget,
+  spend,
+  sql,
+  type Profile,
+} from './common'
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
 import { historyStatus, historyStatusQuery, linkHistory, unlinkHistory } from './history'
@@ -136,7 +148,7 @@ export async function api(req: Request, env: Env, url: URL) {
     const fresh = path === '/api/create'
     if (fresh) {
       check(
-        await spend(env, 'signups', 60, day),
+        await spend(env, 'signups', signupBudget, day),
         'Daily profile capacity reached. Try again after midnight UTC.',
         429,
       )
@@ -216,7 +228,11 @@ export async function api(req: Request, env: Env, url: URL) {
     429,
   )
   if (importing) {
-    check(await spend(env, 'imports', 320, day), 'Import capacity reached. Retry after midnight UTC.', 429)
+    check(
+      await spend(env, 'imports', importBudget, day),
+      'Import capacity reached. Retry after midnight UTC.',
+      429,
+    )
     const { result, dispatch: ready } = await ingest(env, p.id, b)
     if (ready) await dispatch(env, p.id)
     return Response.json(result)

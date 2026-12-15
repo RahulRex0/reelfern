@@ -9,7 +9,17 @@ import { SourceDelay, syncPage } from '../providers/sources'
 import { details, find, pool, expandPool, directorPool, ProviderDelay } from '../providers/tmdb'
 import { regionOf, shelfKey, type Movie, type Preferences, type SavedPick } from '../shared/types'
 import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
-import { day, digest, fixture, sql, spend, mutationBudget, type Job, type Profile } from './common'
+import {
+  day,
+  digest,
+  fixture,
+  mutationBudget,
+  spend,
+  sql,
+  stepBudget,
+  type Job,
+  type Profile,
+} from './common'
 
 const leaseMs = 8 * 60000
 const budgetMessage =
@@ -40,6 +50,29 @@ function store(env: Env, m: Movie | null, id: string, tmdb: number | null) {
 }
 export async function dispatch(env: Env, profile: string, sync = false) {
   const now = Date.now()
+  const bucket = Math.floor(now / day)
+  const nextDay = (bucket + 1) * day
+  const budgets = await sql(
+    env,
+    'SELECT key,amount FROM counters WHERE key IN (?,?)',
+    `steps:${bucket}`,
+    `mutations:${bucket}`,
+  ).all<{ key: string; amount: number }>()
+  const stepsUsed = budgets.results.find((r) => r.key === `steps:${bucket}`)?.amount ?? 0
+  const mutationsUsed = budgets.results.find((r) => r.key === `mutations:${bucket}`)?.amount ?? 0
+  if (stepsUsed >= stepBudget || mutationsUsed + 10 > mutationBudget) {
+    await sql(
+      env,
+      'UPDATE profiles SET next_due=?,retry_at=?,error=? WHERE id=? AND next_due<=? AND fixture=?',
+      nextDay,
+      nextDay,
+      budgetMessage,
+      profile,
+      now,
+      Number(fixture(env)),
+    ).run()
+    return false
+  }
   const job = crypto.randomUUID()
   const owner = crypto.randomUUID()
   const res = await env.DB.batch([
@@ -465,9 +498,20 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     j.revision,
   ).first<Profile>()
   if (!p || p.fixture !== Number(fixture(env))) return false
-  const cost = ['publish','explain'].includes(j.phase) ? 64 : fixture(env) && ['match','details'].includes(j.phase)?140: ['match','recent','details'].includes(j.phase)?36:j.phase==='score'?12:22
+  const cost =
+    j.phase === 'publish'
+      ? 28
+      : j.phase === 'explain'
+        ? 16
+        : fixture(env) && ['match', 'details'].includes(j.phase)
+          ? 140
+          : ['match', 'recent', 'details'].includes(j.phase)
+            ? 24
+            : j.phase === 'score'
+              ? 10
+              : 12
   if (
-    !(await spend(env, 'steps', 2200, day)) ||
+    !(await spend(env, 'steps', stepBudget, day)) ||
     !(await spend(env, 'mutations', mutationBudget, day, cost))
   ) {
     await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
