@@ -77,6 +77,7 @@ export interface HistoryStatus {
   enabled: boolean
   name: string | null
   lastSync: number | null
+  retryAt: number | null
   error: string | null
   watched: number
   pending: number

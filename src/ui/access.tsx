@@ -150,6 +150,11 @@ export function Install() {
 
 export function Account() {
   const { status, post, signOut, busy, run } = useProfile()
+  const retries = [
+    { name: 'Movie rows', at: status.retryAt },
+    { name: 'Nuvio', at: status.nuvio.retryAt },
+    { name: 'Stremio', at: status.stremio.retryAt },
+  ].filter(({ at }) => at)
   const [confirming, setConfirming] = useState(false)
   const [confirmation, setConfirmation] = useState('')
   return (
@@ -236,14 +241,17 @@ export function Account() {
         </div>
         <div>
           <b>Retry status</b>
-          <p>{status.retryAt ? dateLabel(status.retryAt) : status.progress || 'No retry pending'}</p>
+          {retries.length ? (
+            retries.map(({ name, at }) => <p key={name}>{name} · Retry from {dateLabel(at)}</p>)
+          ) : (
+            <p>{status.progress || 'No retry pending'}</p>
+          )}
         </div>
         <div>
           <b>Provider limits</b>
           <p className="small">
-            Updates share the free daily budget of 3,000 workflow steps. Matching can pause when TMDB asks us
-            to wait or the daily budget runs low. Your published picks stay available between successful
-            refreshes.
+            Updates share a daily processing budget. Matching can pause when TMDB asks us to wait or the
+            budget runs low. Your published picks stay available while you wait.
           </p>
         </div>
       </section>

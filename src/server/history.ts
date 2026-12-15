@@ -93,7 +93,7 @@ export async function unlinkHistory(env: Env, profile: string, source: HistorySo
 export const historyStatusQuery = (env: Env, profile: string) =>
   sql(
     env,
-    `SELECT source,name,last_sync,error,
+    `SELECT source,name,last_sync,error,retry_at,
     (SELECT count(DISTINCT coalesce(w.id,w.content_id)) FROM history_watches w WHERE w.profile=a.profile AND w.source=a.source) watched,
     (SELECT count(DISTINCT coalesce(w.id,w.content_id)) FROM history_watches w LEFT JOIN movies m ON w.id=m.id
        WHERE w.profile=a.profile AND w.source=a.source AND m.data IS NULL) pending
@@ -113,6 +113,7 @@ export function historyStatus(
     watched: Number(data?.watched ?? 0),
     pending: Number(data?.pending ?? 0),
     lastSync: data?.last_sync ? Number(data.last_sync) : null,
+    retryAt: data?.retry_at ? Number(data.retry_at) : null,
     error: typeof data?.error === 'string' ? data.error : null,
     syncing: !!data && active,
   }
@@ -150,8 +151,11 @@ function eventStatements(env: Env, profile: string, source: HistorySource, event
         JSON.stringify(removed),
       ),
     )
-  // Known IMDb matches are excluded immediately, including cached TMDB aliases.
-  if (additions.length)
+  // A snapshot can repeat a normalized ID on different pages. Keep the most
+  // recent watch across all pages, but accept intentional backdated changes.
+  const snapshot = source === 'nuvio' && events[0]?.eventId === undefined
+  // Keep an existing mapping until resolveHistory can update its library entry too.
+  if (additions.length) {
     writes.push(
       sql(
         env,
@@ -159,15 +163,35 @@ function eventStatements(env: Env, profile: string, source: HistorySource, event
       SELECT ?,?,j.value->>'key',coalesce(j.value->>'id',m.id),j.value->>'at',j.value->>'tmdb'
       FROM json_each(?) j LEFT JOIN movies m ON m.tmdb=(j.value->>'tmdb') AND m.data IS NOT NULL WHERE true
       ON CONFLICT(profile,source,content_id) DO UPDATE SET
-        watched_at=excluded.watched_at,id=coalesce(excluded.id,history_watches.id)
-      WHERE history_watches.watched_at<>excluded.watched_at OR
-            (history_watches.id IS NULL AND excluded.id IS NOT NULL)`,
+        watched_at=excluded.watched_at
+      WHERE history_watches.watched_at<>excluded.watched_at AND
+            (?=0 OR excluded.watched_at>history_watches.watched_at)`,
         profile,
         source,
         JSON.stringify(additions),
+        Number(snapshot),
       ),
     )
+    // A DO UPDATE clause forces SQLite's ABORT policy on nested triggers.
+    // Resolve prior unmatched watches separately so history_resolved can
+    // ignore an existing library item, e.g. a movie the user already rated.
+    const aliases = additions.filter((r) => r.tmdb !== null).map((r) => r.key)
+    if (aliases.length) writes.push(resolveUnmatched(env, profile, aliases, source))
+  }
   return { writes, writeCost: latest.size * 7 }
+}
+
+function resolveUnmatched(env: Env, profile: string, keys: string[], source?: HistorySource) {
+  return sql(
+    env,
+    `UPDATE history_watches AS w SET id=m.id FROM movies m
+     WHERE w.profile=? AND w.id IS NULL AND w.content_id IN (SELECT value FROM json_each(?))
+       AND w.tmdb=m.tmdb AND m.data IS NOT NULL AND (? IS NULL OR w.source=?)`,
+    profile,
+    JSON.stringify(keys),
+    source ?? null,
+    source ?? null,
+  )
 }
 
 function guardedUpdate(env: Env, query: D1PreparedStatement) {
@@ -372,22 +396,42 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
 export async function resolveHistory(env: Env, profile: string, next: string) {
   const rows = await sql(
     env,
-    `SELECT DISTINCT w.content_id FROM history_watches w JOIN movies m ON m.tmdb=w.tmdb
-     WHERE w.profile=? AND w.id IS NULL AND m.data IS NOT NULL LIMIT 100`,
+    `SELECT w.source,w.content_id,w.tmdb,w.watched_at,w.id FROM history_watches w
+     JOIN movies m ON m.tmdb=w.tmdb WHERE w.profile=? AND w.tmdb IS NOT NULL
+       AND m.data IS NOT NULL AND w.id IS NOT m.id LIMIT 100`,
     profile,
-  ).all<{ content_id: string }>()
+  ).all<{ source: HistorySource; content_id: string; tmdb: number; watched_at: number; id: string | null }>()
   if (!rows.results.length) return { phase: next }
+  const writes: D1PreparedStatement[] = []
+  const corrected = rows.results.filter((row) => row.id !== null)
+  // On a corrected mapping, let the existing delete/insert triggers retire the
+  // old library entry (unless independently held) and create the new one.
+  if (corrected.length) {
+    const payload = JSON.stringify(corrected)
+    writes.push(
+      sql(
+        env,
+        `DELETE FROM history_watches WHERE profile=? AND (source,content_id) IN
+        (SELECT value->>'source',value->>'content_id' FROM json_each(?))`,
+        profile,
+        payload,
+      ),
+      sql(
+        env,
+        `INSERT INTO history_watches(profile,source,content_id,id,watched_at,tmdb)
+         SELECT ?,j.value->>'source',j.value->>'content_id',coalesce(m.id,j.value->>'id'),
+                j.value->>'watched_at',j.value->>'tmdb'
+         FROM json_each(?) j LEFT JOIN movies m ON m.tmdb=(j.value->>'tmdb') AND m.data IS NOT NULL`,
+        profile,
+        payload,
+      ),
+    )
+  }
+  const unresolved = rows.results.filter((row) => row.id === null).map((row) => row.content_id)
+  if (unresolved.length) writes.push(resolveUnmatched(env, profile, unresolved))
   return {
     phase: rows.results.length === 100 ? 'resolve' : next,
     writeCost: rows.results.length * 14,
-    writes: [
-      sql(
-        env,
-        `UPDATE history_watches SET id=(SELECT id FROM movies m WHERE m.tmdb=history_watches.tmdb AND m.data IS NOT NULL)
-      WHERE profile=? AND id IS NULL AND content_id IN (SELECT value FROM json_each(?))`,
-        profile,
-        JSON.stringify(rows.results.map((r) => r.content_id)),
-      ),
-    ],
+    writes,
   }
 }

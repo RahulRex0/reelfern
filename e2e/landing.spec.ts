@@ -8,7 +8,8 @@ test.describe('Public landing page without JavaScript', () => {
   test.use({ javaScriptEnabled: false })
 
   test('shows an indexable introduction and a link to setup', async ({ page }) => {
-    await page.goto('/')
+    const home = await page.goto('/')
+    expect(home?.headers()['cache-control']).toContain('no-transform')
     await expect(page.getByRole('heading', { level: 1, name: /\S/ })).toBeVisible()
     await expect(page.locator('a[href="/configure"]:visible').first()).toHaveAccessibleName(/\S/)
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://reelfern.me/')

@@ -1,4 +1,4 @@
-# Free-plan usage check
+# Cloudflare usage and processing budgets
 
 [reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
 
@@ -8,13 +8,13 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 
 | Scenario | HTTP calls | Cron calls | Workflow instances | Steps | External calls | D1 reads | D1 writes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First import, cold caches | 2 | 0 | 8 | 59 | 256 | 8,413 | 1,531 |
-| Same export again | 2 | 0 | 1 | 4 | 0 | 4,922 | 75 |
-| One day with one due profile | 0 | 24 | 1 | 7 | 12 | 4,983 | 99 |
+| First import, cold caches | 2 | 0 | 8 | 58 | 256 | 8,301 | 1,526 |
+| Same export again | 2 | 0 | 1 | 4 | 0 | 4,923 | 75 |
+| One day with one due profile | 0 | 24 | 1 | 7 | 12 | 4,981 | 99 |
 | First nonempty For You page that UTC day, 20 films | 1 | 0 | 0 | 0 | 0 | 52 | 1 |
 | Same page again that day | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
 
-The first import starts from an existing empty profile with no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 12 list and credit requests and 120 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest measured step makes 14 D1 calls, counting a SQL batch once. The first import executes 1,055 SQL statements in 417 D1 calls across the HTTP requests and workflows.
+The first import starts from an existing empty profile with no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 12 list and credit requests and 120 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest step on the first import makes 14 D1 calls, counting a SQL batch once. The first import executes 1,024 SQL statements in 397 D1 calls across the HTTP requests and workflows.
 
 The repeat sends the same ratings under a different import ID. The day includes 24 manual invocations of the hourly dispatcher, with one scheduled refresh after the daily list cache expires. The TMDB responses return the same candidates. A TV page uses two D1 reads. The first nonempty response per profile each UTC day schedules a conditional update. Concurrent requests can issue multiple attempts but change one row at most. These counts exclude poster requests. Registration, the initial discovery refresh, setup polling, Trakt, and other TV activity are outside this sample.
 
@@ -63,12 +63,12 @@ Each dashboard preview matched the first eight TV results or all films on shorte
 - A new profile starts with discovery even before the CSV arrives. Users share cached film details and public list responses. Movie details normally expire after seven days. Failed matches are retried after one day. A new or stale title may require two external calls. New candidates require a details call each.
 - The default sample includes one language. Four active regional rows can require three more list requests, for at most nine in the list step. TMDB can contribute up to 340 candidates. Each workflow instance runs up to seven processing checkpoints before handing off.
 - More unique cast, director and keyword names mean more sparse features and more writes. Edits, removals and metadata corrections reverse prior contributions. New snapshots require temporary storage until publication.
-- The hourly trigger is shared. Adding users increases the due work, while the number of hourly triggers stays fixed. The dispatcher selects up to ten due profiles per hour. Connected Nuvio, Stremio or Trakt profiles can refresh twice per day. Retries also compete for dispatch slots.
+- The hourly trigger is shared. Adding users increases the due work, while the number of hourly triggers stays fixed. The dispatcher selects up to 50 due profiles per hour. Connected Nuvio, Stremio or Trakt profiles can refresh twice per day. Retries also compete for dispatch slots.
 - Failed steps, deferrals and retries cost resources. The test also simulates HTTP 429 and an exhausted work budget. Both preserve the last published rows. The hourly dispatcher can resume eligible jobs. Cloudflare hard limits can prevent even a status response or catalog lookup until capacity returns.
 
 ## Operating envelope
 
-Keep this a small noncommercial service on the Workers Free plan. Review the account-wide dashboards before inviting more users. Daily activity from existing profiles, retries and any unrelated services also consume capacity. The application uses conservative work reservations but cannot see every billed resource in the account.
+The default application budgets are sized for Workers Paid. For a Free instance, reduce the [processing budgets](../src/server/common.ts) to leave room for other account activity. Review the account-wide dashboards before inviting more users. Daily activity from existing profiles, retries and any unrelated services also consume capacity. The application uses conservative work reservations but cannot see every billed resource in the account.
 
 | Resource | Free limits to review |
 | --- | --- |
@@ -76,7 +76,7 @@ Keep this a small noncommercial service on the Workers Free plan. Review the acc
 | [D1](https://developers.cloudflare.com/d1/platform/limits/) and [pricing](https://developers.cloudflare.com/d1/platform/pricing/) | 500 MB per database, 5 GB shared, 5 million rows read and 100,000 rows written per day, 50 calls per invocation, 100 bound values per SQL statement |
 | [Workflows](https://developers.cloudflare.com/workflows/reference/limits/) and [pricing](https://developers.cloudflare.com/workflows/reference/pricing/) | 10 ms CPU per step, 1,024 steps per instance, 3,000 steps per day, 1 GB-month storage, 50 external requests per instance |
 
-The dispatcher uses eight-minute leases and selects up to 50 due profiles per hourly cron. Daily reservations are sized to stay inside Cloudflare Workers Paid ($5/month) included allowances (500k Workflows steps/mo, 50M D1 rows written/mo, 25B D1 rows read/mo, 10M requests/mo) with no overage charges: stopping new processing at 14,500 checkpoints (up to ~16,571 Workflows steps/day including handoffs) or 1,500,000 estimated mutation writes per UTC day, and 9,500 Workers AI Neurons/day (staying inside the 10,000/day free AI allowance). Once a budget is reached, the dispatcher defers due profiles to midnight UTC before creating new Workflow instances.
+The dispatcher uses eight-minute leases and selects up to 50 due profiles each hour. ReelFern allows up to 14,500 processing checkpoints and 1,500,000 estimated mutation writes per UTC day. It defers work that would exceed either limit until midnight UTC. Workers AI has a separate daily ceiling of 9,500 estimated Neurons. These limits apply across all profiles and cannot guarantee a particular bill. Workflow handoffs, retries and traffic outside the dispatcher also count toward account usage.
 
 The service limits new profiles to 2,500 per day and import chunks to 10,000 per day across users (imports also draw from the daily mutation budget). A chunk holds at most 40 records. A profile can submit 120 import chunks or 30 edits and preference changes per minute. Creation and recovery share a limit of 12 attempts per IP every ten minutes.
 
@@ -86,13 +86,13 @@ Allow headroom for all account traffic. If usage approaches a hard limit, pause 
 
 Run `npx tsx scripts/benchmark-capacity.ts` locally with the project dependencies installed. The script uses 62 synthetic ratings, 20 timestamped watches, 380 candidates and nine rows. Distinct 128-dimensional synthetic vectors exercise multiple taste centers. The script fails if calibration leaves every affinity unchanged. Earlier runs used identical vectors and could skip the blend.
 
-The script times scoring and serializing 90 candidates, then loading all five scoring checkpoints, recalibrating and publishing three rows at a time with prior exposures. Timings are local Node wall time. They exclude D1, network and inference. They cannot establish edge CPU headroom. Serialized byte counts exclude database and index overhead.
+The script times scoring and serializing 180 candidates, then loading all three scoring checkpoints, recalibrating and publishing up to four rows at a time with prior exposures. Timings are local Node wall time. They exclude D1, network and inference. They cannot establish edge CPU headroom. Serialized byte counts exclude database and index overhead.
 
 ### Where the work goes
 
 - [Embedding and neighbor lookup](../src/server/semantic.ts) gives rated titles priority. A job admits at most 18 batches of 24 missing vectors and processes ratings in pages of 160. Semantic ranking needs at least 60% rating coverage. A rotating window of up to 512 cached movies supplies up to 192 eligible vectors for comparison. At most 40 additional movies join the TMDB pool, for a combined ceiling of 380.
 - [Wording selection](../src/server/explanations.ts) considers the first five cards per row. An explanation checkpoint handles up to three batches of eight choices. Cached choices, repeated evidence and movies without an eligible alternative reduce demand. Deterministic text remains available when inference stops. The [shared AI ledger](ai-budget.md) reserves up to 9,500 estimated Neurons per UTC day.
-- [Refresh processing](../src/server/jobs.ts) reserves a checkpoint and estimated mutations before each phase. A [workflow handoff](../src/worker.ts) adds one step after every seven processing checkpoints if work remains. The hourly dispatcher limit describes dispatch attempts. It cannot predict completed refreshes.
+- [Refresh processing](../src/server/jobs.ts) can combine cached phases in one checkpoint. It reserves the largest phase cost in that chain plus any additional writes identified by the final phase. A [workflow handoff](../src/worker.ts) adds one step after every seven processing checkpoints if work remains. The hourly dispatcher limit describes dispatch attempts. It cannot predict completed refreshes.
 
 ### Daily demand for one profile
 
@@ -100,8 +100,8 @@ The following arithmetic assumes warm movie metadata and embeddings, one page pe
 
 | Scenario | Runs per day | Processing checkpoints per day | Steps including handoffs | Minimum mutation reservations |
 | --- | ---: | ---: | ---: | ---: |
-| Unlinked, cached wording | 1 | 9 | 10 | 154 |
-| One linked history service, cached wording | 2 | 20 | 22 | 332 |
-| One linked history service, 45 fresh choices per run | 2 | 22 | 24 | 454 |
+| Unlinked, cached wording | 1 | 8 | 9 | 154 |
+| One linked history service, cached wording | 2 | 20 | 22 | 356 |
+| One linked history service, 45 fresh choices per run | 2 | 22 | 24 | 478 |
 
-At 100 linked profiles the cached scenario requests 2,000 checkpoints (2,200 Workflows steps including handoffs) and at least 33,200 mutation reservations a day — both within ReelFern’s Free-plan budgets. Cold metadata, fresh AI wording, or retries can still trigger deferrals. The benchmark reports demand before deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.
+At 100 linked profiles the cached scenario requests 2,000 checkpoints (2,200 Workflows steps including handoffs) and at least 35,600 mutation reservations a day. Cold metadata, fresh AI wording, or retries can still trigger deferrals. The benchmark reports demand before deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.

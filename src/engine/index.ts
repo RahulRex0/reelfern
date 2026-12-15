@@ -135,6 +135,12 @@ export function scoreBatch(
   const seen = new Set(favorites.map((r) => r.movie.id))
   const seenTmdb = new Set(favorites.map((r) => r.movie.tmdb))
   const signal = watchSignal(watches, seen, seenTmdb, now)
+  // Manual watches and recent ratings can be absent from both the synced
+  // history and the representative favourites. Never recommend a seed itself.
+  for (const movie of recent ?? []) {
+    seen.add(movie.id)
+    seenTmdb.add(movie.tmdb)
+  }
   const mode: Mode =
     aggregate.n === 0
       ? signal
@@ -158,8 +164,9 @@ export function scoreBatch(
     .map((r) => ({ ...r, x: features(r.movie) }))
   // Use real watch order when known. In a ratings-only account the latest
   // positively rated films stand in for unavailable play timestamps.
-  const recentFilms = recent ?? (watches.length ? watches : positive.map((x) => x.movie))
-  const anchor = mode === 'discovery' ? undefined : recentFilms[0]
+  // A manually marked watch can anchor its own row even if the rest of the
+  // catalog still has no preference signal. Respect an explicit empty list.
+  const anchor = recent ? recent[0] : mode === 'discovery' ? undefined : watches[0] ?? positive[0]?.movie
   const favorite = anchor ? { movie: anchor, x: features(anchor) } : undefined
   const interest = interestScorer(favorites)
   const usualLanguages = new Set(positive.map(({ movie }) => movie.language))
@@ -345,7 +352,7 @@ function diversify(
     const quality = confidence(movie)
     const fit = personalScore(item, exploration)
     const base =
-      mode === 'discovery'
+      mode === 'discovery' && row !== 'because'
         ? quality * 0.1 + Math.log1p(movie.popularity) / 30
         : row === 'explore'
           ? 0.35 * fit +
@@ -458,14 +465,16 @@ export function selectSpecificRows(
         if (mode === 'personalized' && primary.length < FILL_TARGET)
           fill = pool.filter((item) => item.affinity === 0)
         break
-      case 'because':
+      case 'because': {
         if (!favorite) break
-        primary = matches.filter((x) => x.becauseReason && x.direct && x.because >= FAVORITE_MATCH)
+        const related = mode === 'discovery' ? pool : matches
+        primary = related.filter((x) => x.becauseReason && x.direct && x.because >= FAVORITE_MATCH)
         if (primary.length < FILL_TARGET)
-          fill = matches.filter(
+          fill = related.filter(
             (x) => x.becauseReason && x.direct && x.because >= 0.03 && x.because < FAVORITE_MATCH,
           )
         break
+      }
       case 'hidden-gems': {
         const exposures = pool.map((x) => x.movie.votes).sort((a, b) => a - b)
         const median = exposures[Math.floor(exposures.length / 2)]

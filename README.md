@@ -218,7 +218,7 @@ See the [integration tests](tests), [browser tests](e2e) and [evaluation and dep
 
 ### Deploy your own Free instance
 
-To run a separate noncommercial instance, start with a dedicated Workers Free account, its default Workers subdomain, D1 and Workflows capacity, and an approved [TMDB application](https://developer.themoviedb.org/docs/getting-started). Review [capacity limits](docs/usage.md) before inviting users. The [deployment script](scripts/deploy.ts) checks the Free plan and database bindings.
+To run a separate noncommercial instance, start with a dedicated Workers Free account, its default Workers subdomain, D1 and Workflows capacity, and an approved [TMDB application](https://developer.themoviedb.org/docs/getting-started). The [deployment script](scripts/deploy.ts) verifies the existing Workers plan and database bindings. It accepts both Free and Paid accounts and leaves the plan unchanged. The default [processing budgets](src/server/common.ts) exceed Free capacity. Review [capacity limits](docs/usage.md) and lower those budgets before inviting users on Free.
 
 From a checkout with dependencies installed on macOS, sign in and verify the intended account. If several accounts appear, set `CLOUDFLARE_ACCOUNT_ID` to the chosen Free account ID before continuing.
 

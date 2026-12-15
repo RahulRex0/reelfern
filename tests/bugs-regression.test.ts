@@ -86,6 +86,7 @@ it('secures /configure, /configure.html, tv fixture boundaries, readBody, and so
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')
     expect(res.headers.get('Cache-Control')).toContain('no-store')
+    expect(res.headers.get('Cache-Control')).toContain('no-transform')
   }
   const remoteFixture = await worker.fetch(new Request('https://reelfern.example.test/configure.html'), bindings)
   expect(remoteFixture.status).toBe(403)

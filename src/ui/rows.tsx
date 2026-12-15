@@ -1,17 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, EyeOff } from 'lucide-react'
-import { rowLabel, rowOptions, type RowId } from '../shared/types'
+import { rowLabel, rowOptions, type Preferences, type RowId } from '../shared/types'
 import { RegionPicker } from './regions'
 import { useProfile } from './shared'
 
 export function Rows() {
   const { status, busy, go, post, run } = useProfile()
   const { preferences, preview, mode, favorite } = status
-  const [draft, setDraft] = useState(preferences)
+  // Polls and tab visibility changes return a fresh preferences object even
+  // when nothing changed. Only a successful save should clear local edits.
+  const [edits, setDraft] = useState<Preferences>()
+  const draft = edits ?? preferences
   const [selected, setSelected] = useState<RowId>()
-  useEffect(() => {
-    setDraft(preferences)
-  }, [preferences])
   const order = [...draft.rows, ...rowOptions(draft).filter((id) => !draft.rows.includes(id))]
   const shown = selected && preferences.rows.includes(selected) ? selected : preferences.rows[0]
   const films = preview[shown] ?? []
@@ -193,7 +193,10 @@ export function Rows() {
             disabled={busy}
             onClick={() =>
               void run(
-                () => post('preferences', draft),
+                async () => {
+                  await post('preferences', draft)
+                  setDraft(undefined)
+                },
                 'Preferences saved. Refresh the add-on in your TV app if labels are cached.',
               )
             }

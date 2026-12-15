@@ -208,6 +208,22 @@ test('phone-sized regional catalogs preserve language, country, order and visibi
   await option('Telugu Movies for You').uncheck()
   await button(page, 'Remove Malayalam').click()
   await option('India').check()
+  const slider = page.getByRole('slider')
+  await slider.press('ArrowRight')
+  await expect(slider).toHaveValue('31')
+  // Returning to this tab refreshes status, just like an automatic progress check.
+  const update = page.waitForResponse('**/api/status')
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await (await update).finished()
+  // A failed save also refreshes status. Neither should erase the draft.
+  await page.route('**/api/preferences', (route) =>
+    route.fulfill({ status: 503, json: { error: 'Try saving again.' } }), { times: 1 })
+  await button(page, 'Save preferences').click()
+  await expect(page.getByRole('alert')).toContainText('Try saving again.')
+  await expect(button(page, 'Save preferences')).toBeEnabled()
+  await expect(slider).toHaveValue('31')
+  await expect(option('India')).toBeChecked()
+  await expect(option('Telugu Movies for You')).not.toBeChecked()
   await button(page, 'Save preferences').click()
   await expect(page.getByText(/Preferences saved/)).toBeVisible()
   await page.reload()
@@ -291,7 +307,8 @@ test('phone-sized Nuvio sign-in keeps the password on the provider and waits for
       lastSync: linked ? Date.now() : null,
       watched: linked ? 7 : 0,
       pending: 0,
-      error: null,
+      error: linked ? 'Sync paused.' : null,
+      retryAt: linked ? Date.now() + 7200000 : null,
       syncing: false,
     }
     await route.fulfill({ response, json: status })
@@ -329,6 +346,12 @@ test('phone-sized Nuvio sign-in keeps the password on the provider and waits for
   await button(page, 'Connect & sync').click()
   await expect(page.getByText('Connected to Cinema')).toBeVisible()
   await expect(page.getByText('7 watched', { exact: true })).toBeVisible()
+  await expect(page.getByText(/^Retry from /)).toBeVisible()
+  await button(page, 'Account').click()
+  await expect(page.getByText(/^Nuvio · Retry from /)).toBeVisible()
+  await expect(page.getByText('No retry pending')).toHaveCount(0)
+  await button(page, 'Ratings').click()
+  await button(page, 'Nuvio').click()
   await fits(page)
   const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
   expect([email, password, access, refresh].some((s) => persisted.includes(s))).toBe(false)

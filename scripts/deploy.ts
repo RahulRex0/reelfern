@@ -11,7 +11,7 @@ const secrets = 'private/tmdb.json'
 const accounts = JSON.parse(read('whoami', '--json')).accounts as { id: string }[] | undefined
 const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? (accounts?.length === 1 ? accounts[0].id : undefined)
 if (!account || !accounts?.some((a) => a.id === account))
-  throw Error('Log in and select your Free account with CLOUDFLARE_ACCOUNT_ID.')
+  throw Error('Log in and select your Cloudflare account with CLOUDFLARE_ACCOUNT_ID.')
 opts.env = { ...opts.env, CLOUDFLARE_ACCOUNT_ID: account }
 const token = read('auth', 'token')
 async function cloud<T>(path: string): Promise<T> {
@@ -22,8 +22,9 @@ async function cloud<T>(path: string): Promise<T> {
   return ((await r.json()) as { result: T }).result
 }
 const plan = await cloud<{ enabled?: boolean; free_tier?: boolean }>('/workers/settings')
-if (plan.enabled === false) throw Error('Workers could not be confirmed on this account. Nothing deployed.')
-const tier = plan.free_tier === false ? 'Workers Paid' : 'Workers Free'
+if (plan?.enabled !== true || typeof plan.free_tier !== 'boolean')
+  throw Error('Could not verify the Workers plan on this account. Nothing deployed.')
+const tier = plan.free_tier ? 'Workers Free' : 'Workers Paid'
 const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'))
 const name = config.name
 const databases = await cloud<{ name: string; uuid: string }[]>('/d1/database')
@@ -45,7 +46,7 @@ if (process.argv.includes('--init')) {
   )
     throw Error('Create and bind a dedicated D1 database first.')
   config.d1_databases[0].database_id = db.uuid
-  // No remote inference in local dev. Only bind after verifying Workers Free.
+  // No remote inference in local dev. Only bind after verifying the Workers plan.
   if (process.env.REELFERN_AI !== 'off') config.ai = { binding: 'AI' }
   writeFileSync(live, `${JSON.stringify(config, null, 2)}\n`)
   const workers = await cloud<{ id: string }[]>('/workers/scripts')

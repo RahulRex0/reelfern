@@ -44,10 +44,12 @@ async function fetchWorker(request: Request, env: Env, ctx?: Pick<ExecutionConte
         : Response.json({ error: 'Service temporarily unavailable. Try again shortly.' }, { status: 503 })
   }
   const result = new Response(response.body, response)
-  result.headers.set('Cache-Control', 'private, no-store')
+  // Keep setup HTML free of injected analytics scripts. Its CSP allows only our own code.
+  const setup = url.pathname === '/configure' || url.pathname === '/configure.html'
+  result.headers.set('Cache-Control', setup ? 'private, no-store, no-transform' : 'private, no-store')
   result.headers.set('X-Content-Type-Options', 'nosniff')
   result.headers.set('Referrer-Policy', 'no-referrer')
-  if (addon || url.pathname.startsWith('/api/') || url.pathname === '/configure' || url.pathname === '/configure.html')
+  if (addon || url.pathname.startsWith('/api/') || setup)
     result.headers.set('X-Robots-Tag', 'noindex, nofollow')
   if (addon) {
     result.headers.set('Access-Control-Allow-Origin', '*')

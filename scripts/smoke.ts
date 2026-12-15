@@ -158,8 +158,19 @@ async function main() {
     check(!initial.fixture || local, 'A remote deployment must never run fixture mode.')
     check(initial.fixture || initial.tmdb, 'The Worker needs its TMDB read token before a live smoke test.')
     const ratings = syntheticRatings(initial.fixture)
+    // A watch without a rating should produce a related row even in discovery mode.
+    const watched = ratings[0].id
+    await api('edit', { id: watched, watched: true })
+    const manual = await waitForRefresh(initial.lastUpdate, 0)
+    const related = await tv<{ metas: Meta[] }>(new URL('catalog/movie/because.json', link))
+    check(
+      manual.mode === 'discovery' && manual.favorite && related.metas.length > 0 &&
+        related.metas.every((m, i) => m.id !== watched && m.id === manual.preview.because?.[i]?.id),
+      'The manual watch did not produce matching dashboard and TV recommendations.',
+    )
+    console.log('Manual watch produced matching recommendations before any ratings were imported.')
     await api('import', { batch: crypto.randomUUID(), index: 0, total: 1, ratings })
-    const fresh = await waitForRefresh(initial.lastUpdate, ratings.length)
+    const fresh = await waitForRefresh(manual.lastUpdate, ratings.length)
     const library = (await (await api('library')).json()) as { items: LibraryItem[] }
     check(
       ratings.every((r) =>

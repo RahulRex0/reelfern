@@ -157,8 +157,11 @@ function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
   const runsPerProfile = linked ? 2 : 1
   const phases = [
     ...(linked ? ['nuvio'] : []),
-    'pool', // chains warm match/aggregate/recent/pool/expand/directors/details/resolve/embed into 1 checkpoint
-    'taste',
+    // One warm checkpoint starts at match and reserves the largest cost
+    // in the chain. With history, resolve is hop eight, leaving embed and
+    // taste for a second checkpoint. Without history, taste is hop eight.
+    'match',
+    ...(linked ? ['embed'] : []),
     ...checkpoints.map(() => 'score'),
     ...publishGroups.map(() => 'publish'),
     ...Array.from({ length: Math.max(1, Math.ceil(freshChoices / 24)) }, () => 'explain'),
@@ -203,7 +206,8 @@ console.log(
         candidates: candidates.length,
         dimensions: EMBED_DIMENSIONS,
         tasteCenters: taste.centers?.length,
-        score90AndSerialize: measure(() => scorePage(0)),
+        scoreBatchSize: scoreSize,
+        scoreAndSerialize: measure(() => scorePage(0)),
         publishGroups,
         packedEmbeddingBytes: Buffer.byteLength(packed(candidates[0])),
         scoredCheckpointBytes: checkpoints.map((v) => Buffer.byteLength(v)),

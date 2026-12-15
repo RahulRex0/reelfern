@@ -102,6 +102,9 @@ export function HistoryConnection({ source, changed }: Props) {
             {dateLabel(account.lastSync)}
           </span>
         )}
+        {!!account.retryAt && !account.syncing && (
+          <span className="small">Retry from {dateLabel(account.retryAt)}</span>
+        )}
         <div className="stats">
           <span>
             <b>{account.watched}</b> watched

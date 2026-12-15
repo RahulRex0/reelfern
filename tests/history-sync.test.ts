@@ -230,6 +230,8 @@ it('protects a saved feed during provider throttling and resumes at the prior ev
   h.provider.limited = true
   const b = await h.tick(12)
   expect(b.nuvio.error).toContain('paused')
+  expect(b.nuvio.retryAt).toBe(Date.now() + 7200000)
+  expect(b.retryAt).toBeNull()
   expect(b.nuvio.watched).toBe(a.nuvio.watched)
   expect(b.nuvio.lastSync).toBe(a.nuvio.lastSync)
   expect(b.nextDue).toBe(Date.now() + 7200000)
@@ -241,6 +243,7 @@ it('protects a saved feed during provider throttling and resumes at the prior ev
   const c = await h.tick(1)
   expect(c.nuvio.watched).toBe(4)
   expect(c.nuvio.error).toBeNull()
+  expect(c.nuvio.retryAt).toBeNull()
   expect(h.provider.cursors).toEqual([7, 8, 8])
 })
 
@@ -334,12 +337,14 @@ it('pages Stremio watches, preserves the prior state on incomplete responses and
   h.provider.partial = true
   const paused = await h.tick(12)
   expect(paused.stremio.error).toContain('paused')
+  expect(paused.stremio.retryAt).toBe(Date.now() + 3600000)
   expect(paused.stremio.watched).toBe(1)
   expect(await h.catalog()).not.toContain('tt0000001')
   h.provider.partial = false
   const ok = await h.tick(1)
   expect(ok.stremio.watched).toBe(0)
   expect(ok.stremio.error).toBeNull()
+  expect(ok.stremio.retryAt).toBeNull()
   expect(h.provider.fetched.slice(-2)).toEqual([['tt0000001'], ['tt0000001']])
 })
 

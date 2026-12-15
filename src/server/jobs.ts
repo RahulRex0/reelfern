@@ -197,7 +197,9 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const done = await syncPage(env, p.id, j.id)
       if (!done) return { phase: 'sync', external: true }
       return {
-        phase: p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : afterHistory,
+        // syncPage may just have added the profile's first ratings. The
+        // library flags were read before that write and cannot skip matching.
+        phase: p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : 'match',
         external: traktEnabled(env),
       }
     }
@@ -245,17 +247,20 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const watches = await sql(
         env,
         `WITH recent AS (
-         SELECT min(w.id) id,max(w.tmdb) tmdb FROM history_watches w
+         SELECT min(w.id) id,max(w.tmdb) tmdb,max(w.watched_at) latest,coalesce(w.id,w.content_id) watch
+         FROM history_watches w
          WHERE w.profile=? AND (w.id IS NOT NULL OR w.tmdb IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM library l WHERE l.profile=w.profile AND l.id=w.id
              AND (l.score IS NOT NULL OR l.hidden=1))
-         GROUP BY coalesce(w.id,w.content_id) ORDER BY max(w.watched_at) DESC,min(w.id) LIMIT 40)
-        SELECT r.id,r.tmdb FROM recent r LEFT JOIN movies a ON a.id=r.id
+         GROUP BY coalesce(w.id,w.content_id) ORDER BY latest DESC,watch LIMIT 40),
+        numbered AS (SELECT *,row_number() OVER (ORDER BY latest DESC,watch) pos FROM recent)
+        SELECT r.id,r.tmdb,r.pos FROM numbered r LEFT JOIN movies a ON a.id=r.id
         LEFT JOIN movies b ON b.tmdb=r.tmdb
-        WHERE coalesce(a.expires,b.expires,0)<=? LIMIT 3`,
+        WHERE r.pos>? AND coalesce(a.expires,b.expires,0)<=? ORDER BY r.pos LIMIT 3`,
         p.id,
+        Number(j.cursor),
         Date.now(),
-      ).all<{ id: string | null; tmdb: number | null }>()
+      ).all<{ id: string | null; tmdb: number | null; pos: number }>()
       for (const { id, tmdb } of watches.results) {
         const movie = tmdb ? await details(env, tmdb) : id ? await find(env, id) : null
         const targetId = movie?.id ?? id ?? `missing-${tmdb}`
@@ -266,6 +271,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       }
       return {
         phase: watches.results.length === 3 ? 'recent' : 'pool',
+        cursor: watches.results.length === 3 ? String(watches.results[2].pos) : '',
         writes,
         external: watches.results.length > 0,
       }
@@ -306,28 +312,32 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       }
     }
     case 'details': {
+      // A second TMDB ID for one IMDb title can replace the first mapping
+      // in the shared cache. Walk forward by position, as in the recent pass,
+      // so a displaced mapping cannot cause an endless fetch loop.
+      const size = local ? 40 : 6
+      const start = Number(j.cursor)
       const missing = await sql(
         env,
-        `SELECT k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
-    WHERE m.expires IS NULL OR m.expires<=? OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL) LIMIT ?`,
-        j.candidates,
+        `SELECT k.key pos,k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
+    WHERE m.expires IS NULL OR m.expires<=? OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL)
+    ORDER BY k.key LIMIT ?`,
+        start ? JSON.stringify(ids.slice(start)) : j.candidates,
         Date.now(),
         Number(aiEnabled(env)),
-        local ? 40 : 6,
-      ).all<{ tmdb: number }>()
+        size,
+      ).all<{ tmdb: number; pos: number }>()
       for (const { tmdb } of missing.results) {
         const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb)
         const targetId = m?.id ?? `missing-${tmdb}`
         if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, targetId))
         writes.push(store(env, m, targetId, tmdb))
       }
+      const next = missing.results.length === size ? start + missing.results[size - 1].pos + 1 : ids.length
+      const more = next < ids.length
       return {
-        phase:
-          missing.results.length === (local ? 40 : 6)
-            ? 'details'
-            : p.nuvio || p.stremio
-              ? 'resolve'
-              : afterDetails,
+        phase: more ? 'details' : p.nuvio || p.stremio ? 'resolve' : afterDetails,
+        cursor: more ? String(next) : '',
         writes,
         external: !local && missing.results.length > 0,
       }
@@ -527,11 +537,19 @@ function isGuardAbort(error: unknown) {
       : String(error)
   return /CHECK constraint failed:\s*valid=1/i.test(text)
 }
+function mutationCost(env: Env, phase: string) {
+  if (phase === 'publish') return 28
+  if (phase === 'explain') return 16
+  if (fixture(env) && (phase === 'match' || phase === 'details')) return 140
+  if (phase === 'match' || phase === 'recent' || phase === 'details') return 24
+  return phase === 'score' ? 10 : 12
+}
 // One checkpoint per call. Only the current revision and owner may commit.
 // Every statement, including cursor movement, succeeds or rolls back together.
 export async function advance(env: Env, { job, owner }: Payload): Promise<boolean> {
   let j: Job | null
   let p: Profile | null
+  let reserved: number
   try {
     j = await sql(env, 'SELECT * FROM jobs WHERE id=? AND owner=?', job, owner).first<Job>()
     if (!j) return false
@@ -546,21 +564,10 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
       j.revision,
     ).first<Profile>()
     if (!p || p.fixture !== Number(fixture(env))) return false
-    const cost =
-      j.phase === 'publish'
-        ? 28
-        : j.phase === 'explain'
-          ? 16
-          : fixture(env) && ['match', 'details'].includes(j.phase)
-            ? 140
-            : ['match', 'recent', 'details'].includes(j.phase)
-              ? 24
-              : j.phase === 'score'
-                ? 10
-                : 12
+    reserved = mutationCost(env, j.phase)
     if (
       !(await spend(env, 'steps', stepBudget, day)) ||
-      !(await spend(env, 'mutations', mutationBudget, day, cost))
+      !(await spend(env, 'mutations', mutationBudget, day, reserved))
     ) {
       await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
       return false
@@ -581,6 +588,16 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     // Chain consecutive zero-I/O, zero-write cached stages within a single
     // workflow checkpoint so warm refreshes don't burn steps on no-ops.
     for (let hop = 0; hop < 8; hop++) {
+      // Only the final stage can write. A cached list lookup can lead to a
+      // larger detail batch, so reserve the difference before starting it.
+      const cost = mutationCost(env, current.phase)
+      if (cost > reserved) {
+        if (!(await spend(env, 'mutations', mutationBudget, day, cost - reserved))) {
+          await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
+          return false
+        }
+        reserved = cost
+      }
       if (!fixture(env) && !checkedPause && tmdbPhases.has(current.phase)) {
         checkedPause = true
         const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>(
