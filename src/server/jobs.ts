@@ -520,6 +520,13 @@ async function delay(env: Env, j: Job, message: string, at: number, failed = fal
         ),
   ])
 }
+function isGuardAbort(error: unknown) {
+  const text =
+    error instanceof Error
+      ? `${error.message} ${error.cause instanceof Error ? error.cause.message : ''}`
+      : String(error)
+  return /CHECK constraint failed:\s*valid=1/i.test(text)
+}
 // One checkpoint per call. Only the current revision and owner may commit.
 // Every statement, including cursor movement, succeeds or rolls back together.
 export async function advance(env: Env, { job, owner }: Payload): Promise<boolean> {
@@ -627,6 +634,9 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     await env.DB.batch(statements)
     return next.phase !== 'done'
   } catch (error) {
+    // An optimistic-lock guard abort means a newer profile edit or claim
+    // superseded this checkpoint while it was running — stop silently.
+    if (isGuardAbort(error)) return false
     if (fixture(env))
       console.warn('Local refresh failed', current.phase, error instanceof Error ? error.message : 'unknown')
     await recordError(env, 'workflow', current.phase, error)

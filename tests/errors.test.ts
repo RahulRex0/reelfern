@@ -116,3 +116,44 @@ it('catches transient failures in advance(), continueJob() and HTTP fetch withou
   )
   expect(res.status).toBe(503)
 })
+
+it('ignores superseded optimistic-lock guard aborts in advance() without logging errors', async () => {
+  const now = Date.UTC(2026, 11, 15, 11, 0, 0)
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  await sql(
+    env,
+    "INSERT INTO profiles(id,recovery,preferences,fixture,next_due) VALUES('p_guard','r_guard','{}',1,0)",
+  ).run()
+  await sql(
+    env,
+    "INSERT INTO jobs(id,profile,revision,phase,candidates,owner,lease) VALUES('j_guard','p_guard',0,'score','[]','o_guard',?)",
+    now + 60_000,
+  ).run()
+
+  let batchAttempted = false
+  const racingDb = {
+    prepare: (query: string) => env.DB.prepare(query),
+    async batch(statements: D1PreparedStatement[]) {
+      batchAttempted = true
+      // Simulate a concurrent profile edit bumping revision right before commit.
+      await sql(env, "UPDATE profiles SET revision=revision+1 WHERE id='p_guard'").run()
+      return env.DB.batch(statements)
+    },
+  }
+
+  const continued = await advance({ ...env, FIXTURES: 'local', DB: racingDb } as unknown as Env, {
+    job: 'j_guard',
+    owner: 'o_guard',
+  })
+  expect(batchAttempted).toBe(true)
+  expect(continued).toBe(false)
+
+  const errors = await sql(env, 'SELECT count(*) n FROM error_events').first<number>('n')
+  expect(errors).toBe(0)
+
+  const jobRow = await sql(env, "SELECT steps,attempt FROM jobs WHERE id='j_guard'").first<{
+    steps: number
+    attempt: number
+  }>()
+  expect(jobRow).toEqual({ steps: 0, attempt: 0 })
+})
