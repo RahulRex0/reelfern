@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://image.tmdb.org/**', (route) => route.fulfill({ path: 'public/poster.svg' }))
+})
+
 test.describe('Public landing page without JavaScript', () => {
   test.use({ javaScriptEnabled: false })
 
@@ -16,6 +20,48 @@ test.describe('Public landing page without JavaScript', () => {
     )
     await expect(page.locator('meta[name="robots"][content*="noindex" i]')).toHaveCount(0)
   })
+
+  test('shows three poster rows and explains a pick from the keyboard', async ({ page }) => {
+    await page.goto('/#preview')
+    const preview = page.locator('#preview')
+    await expect(preview.getByRole('list')).toHaveCount(3)
+    for (const [name, lead] of [
+      ['For You', /Prisoners\s*2013/],
+      ['From Your Favourite Directors', /The Game\s*1997/],
+      ['Outside Your Comfort Zone', /Past Lives\s*2023/],
+    ] as const) {
+      const films = preview.getByRole('list', { name }).getByRole('button')
+      await expect(films).toHaveCount(6)
+      await expect(films.first()).toHaveAccessibleName(lead)
+    }
+    const posters = preview.locator('button img')
+    await expect(posters).toHaveCount(18)
+    const urls = await posters.evaluateAll((images: HTMLImageElement[]) => images.map((img) => img.src))
+    expect(new Set(urls).size).toBe(18)
+    for (const url of urls) expect(url).toMatch(/^https:\/\/image\.tmdb\.org\/t\/p\/w\d+\/[\w-]+\.jpg$/)
+    await expect
+      .poll(() => posters.first().evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0)
+
+    const pick = preview.getByRole('button', { name: /Prisoners/ })
+    await pick.press('Enter')
+    const details = page.getByRole('dialog', { name: /Prisoners/ })
+    await expect(details).toBeVisible()
+    await expect(details).toHaveAccessibleDescription(/Zodiac/)
+    await page.keyboard.press('Escape')
+    await expect(details).toBeHidden()
+  })
+})
+
+test('a narrow phone can reach the last poster without scrolling the page sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/#preview')
+  const row = page.getByRole('list', { name: 'For You' })
+  const last = row.getByRole('button').last()
+  await last.focus()
+  await expect(last).toBeInViewport({ ratio: 0.95 })
+  expect(await row.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
 test('the sample fits a small phone even if the stylesheet fails to load', async ({ page }) => {

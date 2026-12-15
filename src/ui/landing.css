@@ -28,18 +28,19 @@
 body, h1, h2, h3, p, ol { margin: 0 }
 .wrap { width: min(1140px, 90%); margin-inline: auto }
 a { color: var(--ink); text-underline-offset: .24em }
-a:hover, summary:hover { color: var(--mint) }
 :focus-visible { outline: 3px solid #9adaff; outline-offset: 5px }
 header, nav, .actions, .button, .brand, .more, .kicker, footer {
   display: flex;
   align-items: center;
 }
 header, footer { justify-content: space-between; gap: 18px }
+footer img { display: block }
 header { min-height: 96px }
-header a, .actions a, .button, footer a { text-decoration: none }
+nav a { padding-block: 10px }
+header a, footer a, .actions a, .button { text-decoration: none }
 .brand { font-size: 1.55rem; letter-spacing: -.05em; font-weight: 800; gap: 11px }
 nav { gap: clamp(14px, 3vw, 38px); font-size: .95rem; font-weight: 650 }
-nav a { padding-block: 10px }
+a:hover { color: var(--mint) }
 .hero {
   display: grid;
   align-items: center;
@@ -85,17 +86,11 @@ section + section, footer { border-top: 1px solid var(--line) }
 section + section { padding-block: clamp(42px, 5.2vw, 74px) }
 h2 { font-size: clamp(2rem, 3.55vw, 3.25rem); margin: 12px 0 14px }
 h3 { font-weight: 725; letter-spacing: -.028em; margin-bottom: 12px; font-size: 1.34rem }
-h3 small { font-size: .8rem; font-weight: 500; color: #aab9b4; letter-spacing: 0; margin-left: 4px }
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 32px; padding: 0 }
 .example { max-width: 72ch; font-size: clamp(1rem, 1.35vw, 1.1rem) }
 .example + .example { margin-top: 12px }
 .example strong { color: var(--mint); white-space: nowrap }
 .example b { color: var(--ink) }
-.sample-label { margin-top: 22px }
-.picks { margin-top: 18px }
-.picks article { padding: clamp(20px, 2.3vw, 30px); background: #15201f; border: 1px solid var(--line); border-radius: 18px }
-.grid p { font-size: .95rem }
-.grid .row { color: var(--mint); font-size: .84rem; font-weight: 650; margin-bottom: 18px }
 .steps { list-style: none; gap: 36px; counter-reset: step; margin-bottom: 34px }
 .steps li { counter-increment: step }
 .steps li::before {
@@ -108,19 +103,19 @@ h3 small { font-size: .8rem; font-weight: 500; color: #aab9b4; letter-spacing: 0
 #faq { display: grid; grid-template-columns: 2fr 3fr; gap: 28px }
 details { border-bottom: 1px solid var(--line) }
 summary { cursor: pointer; padding-block: 19px; color: var(--ink); font-weight: 700; list-style: none; display: flex; gap: 18px; justify-content: space-between }
+summary:hover { color: var(--mint) }
 summary::-webkit-details-marker { display: none }
 summary::after { content: "+"; color: var(--mint); font-size: 1.4rem; line-height: 1.1 }
 details[open] summary::after { content: "−" }
 details p { padding-bottom: 20px }
 footer { padding: 30px 0; font-size: .82rem }
 footer p { margin-right: auto }
-footer img { display: block }
+.grid p { font-size: .95rem }
 @media (max-width: 870px) {
   .hero { grid-template-columns: 55fr 45fr }
   .steps { gap: 22px }
   .actions { gap: 14px }
   .button { gap: 12px; padding-inline: 19px }
-  .grid .row { min-height: 2.8rem }
 }
 @media (max-width: 740px) {
   header { min-height: 76px }
@@ -132,7 +127,6 @@ footer img { display: block }
   .posters { width: min(94%, 385px); margin: auto }
   h1 { font-size: clamp(2.55rem, 11.9vw, 4.6rem); margin-block: 17px }
   .lead { max-width: 50ch }
-  .grid .row { min-height: 0; margin-bottom: 12px }
   .steps { gap: 26px }
   .steps li::before { font-size: 2rem; margin-bottom: 6px }
   #faq { gap: 4px }
@@ -144,4 +138,81 @@ footer img { display: block }
   .actions { margin-top: 23px }
   .button, .more { font-size: .875rem }
   .note { font-size: .8rem }
+}
+
+.sample-label { margin-top: 22px; color: var(--ink) }
+.sample-row { margin-top: 32px }
+.sample-row h3 { color: var(--mint); margin-bottom: 8px }
+.sample-row ul {
+  margin: 0 -6px;
+  padding: 6px;
+  list-style: none;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(138px, 1fr);
+  gap: clamp(12px, 1.5vw, 18px);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #526862 transparent;
+}
+.sample-row li { scroll-snap-align: start }
+.sample-row button {
+  color: var(--ink);
+  font: inherit;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.sample-row img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  background: #1c2e2a;
+  border-radius: 10px;
+  outline: 1px solid #ffffff29;
+  outline-offset: -1px;
+}
+.sample-row .film {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-size: .95rem;
+  font-weight: 725;
+  line-height: 1.35;
+  border-radius: 10px;
+}
+.film span { display: block; margin-top: 10px }
+.sample-row small { color: #aab9b4; font-size: .82rem; font-weight: 550; letter-spacing: 0 }
+.film:hover img { outline: 2px solid var(--mint); outline-offset: 2px }
+.film:focus-visible { outline-offset: 3px }
+.pick {
+  width: min(550px, 90%);
+  border: 1px solid #465953;
+  background: #15201f;
+  color: var(--soft);
+  padding: 24px;
+  border-radius: 18px;
+  box-shadow: 0 18px 60px #0007;
+}
+.pick:popover-open { display: grid; grid-template-columns: 32% 1fr; gap: 22px; align-items: center }
+.pick::backdrop { background: #040b0bd9 }
+.pick h4 { font-size: 1.35rem; letter-spacing: -.035em; color: var(--ink); margin: 0 26px 0 0; line-height: 1.25 }
+.pick h4 small { margin-left: 4px }
+.pick p { font-size: .96rem; margin: 12px 0 }
+.pick a { font-size: .88rem; font-weight: 700 }
+.pick button { position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; font-size: 1.6rem; line-height: 1 }
+.film:hover, .film:focus-visible, .pick button:hover, .pick a { color: var(--mint) }
+@media (max-width: 540px) {
+  .sample-row { margin-top: 24px }
+  .sample-row h3 { font-size: 1.12rem }
+  .sample-row ul { grid-auto-columns: clamp(118px, 34vw, 150px) }
+  .sample-row .film { font-size: .88rem }
+  .pick:popover-open { grid-template-columns: 1fr; gap: 16px }
+  .pick img { width: min(110px, 26vw); margin-inline: auto }
 }
