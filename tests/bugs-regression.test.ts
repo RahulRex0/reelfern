@@ -356,7 +356,7 @@ it('handles dispatch concurrency, idempotent continueJob retries, TMDB null loop
     liveProfile,
     now + day,
   ).run()
-  for (let s = 0; s < 3; s++) await advance(liveEnv, { job: 'job-pub', owner: 'own' })
+  for (let s = 0; s < 2; s++) await advance(liveEnv, { job: 'job-pub', owner: 'own' })
   const jobAfterPub = await sql(env, 'SELECT phase FROM jobs WHERE id=?', 'job-pub').first<{ phase: string }>()
   expect(jobAfterPub?.phase).toBe('explain')
   const leftover = await sql(

@@ -6,6 +6,7 @@ import {explainShelves} from './explanations'
 import { historyPage, resolveHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
+import { traktEnabled } from '../providers/trakt'
 import { details, find, pool, expandPool, directorPool, ProviderDelay } from '../providers/tmdb'
 import { regionOf, shelfKey, type Movie, type Preferences, type SavedPick } from '../shared/types'
 import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
@@ -32,6 +33,7 @@ type Stage = {
   cursor?: string
   ids?: number[]
   writes?: D1PreparedStatement[]
+  external?: boolean
 }
 function store(env: Env, m: Movie | null, id: string, tmdb: number | null) {
   return sql(
@@ -87,12 +89,17 @@ export async function dispatch(env: Env, profile: string, sync = false) {
       env,
       `INSERT OR IGNORE INTO jobs(id,profile,revision,phase)
    SELECT ?,id,revision,
-    CASE WHEN ? THEN 'sync'
-         WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='nuvio' AND a.next_sync<=?) THEN 'nuvio'
-         WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='stremio' AND a.next_sync<=?) THEN 'stremio'
-         ELSE 'match' END
+    CASE WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL) THEN 'sync'
+         WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='nuvio' AND (? OR a.next_sync<=?) AND a.retry_at<=?) THEN 'nuvio'
+         WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='stremio' AND (? OR a.next_sync<=?) AND a.retry_at<=?) THEN 'stremio'
+         WHEN EXISTS(SELECT 1 FROM items i WHERE i.profile=profiles.id) OR EXISTS(SELECT 1 FROM contributions c WHERE c.profile=profiles.id) THEN 'match'
+         ELSE 'pool' END
     FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,
       job,
+      Number(sync && traktEnabled(env)),
+      Number(sync),
+      now,
+      now,
       Number(sync),
       now,
       now,
@@ -183,15 +190,21 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
   const ids: number[] = JSON.parse(j.candidates)
   const prefs: Preferences = JSON.parse(p.preferences)
   const writes: D1PreparedStatement[] = []
-  const afterDetails=aiEnabled(env)?'embed':'score'
+  const afterHistory = p.has_library || p.has_contrib ? 'match' : p.nuvio || p.stremio ? 'recent' : 'pool'
+  const afterDetails = aiEnabled(env) && p.has_contrib ? 'embed' : 'score'
   switch (j.phase) {
-    case 'sync':
-      if (!(await syncPage(env, p.id, j.id))) return { phase: 'sync' }
-      return { phase: p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : 'match' }
+    case 'sync': {
+      const done = await syncPage(env, p.id, j.id)
+      if (!done) return { phase: 'sync', external: true }
+      return {
+        phase: p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : afterHistory,
+        external: traktEnabled(env),
+      }
+    }
     case 'nuvio':
-      return historyPage(env, j, 'nuvio', p.stremio ? 'stremio' : 'match')
+      return { ...(await historyPage(env, j, 'nuvio', p.stremio ? 'stremio' : afterHistory)), external: true }
     case 'stremio':
-      return historyPage(env, j, 'stremio', 'match')
+      return { ...(await historyPage(env, j, 'stremio', afterHistory)), external: true }
     case 'match': {
       const size = local ? 40 : 3
       const rows = await sql(
@@ -212,9 +225,10 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, id))
         writes.push(store(env, m, id, m?.tmdb ?? null))
       }
-      if (rows.results.length === size) return { phase: 'match', cursor: rows.results.at(-1)?.id, writes }
+      if (rows.results.length === size)
+        return { phase: 'match', cursor: rows.results.at(-1)?.id, writes, external: !local }
       if (p.feature_version !== FEATURE_VERSION) writes.push(...resetAggregate(env, p.id))
-      return { phase: 'aggregate', writes }
+      return { phase: 'aggregate', writes, external: !local && rows.results.length > 0 }
     }
     case 'aggregate': {
       const delta = await changes(env, j)
@@ -250,29 +264,47 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           writes.push(sql(env, "DELETE FROM movies WHERE tmdb=? AND id LIKE 'missing-%' AND id<>?", tmdb, targetId))
         writes.push(store(env, movie, targetId, movie?.tmdb ?? tmdb))
       }
-      return { phase: watches.results.length === 3 ? 'recent' : 'pool', writes }
+      return {
+        phase: watches.results.length === 3 ? 'recent' : 'pool',
+        writes,
+        external: watches.results.length > 0,
+      }
     }
     case 'pool': {
+      const tmdb = { fetched: 0 }
       const ids = local
         ? Array.from({ length: 160 }, (_, i) => 8002001 + i)
         : await pool(
             env,
             prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
-            await seedMovies(env,p.id),
+            await seedMovies(env, p.id),
+            tmdb,
           )
-      return { phase: local ? 'details' : 'expand', ids }
+      return { phase: local ? 'details' : 'expand', ids, external: tmdb.fetched > 0 }
     }
     case 'expand': {
+      const tmdb = { fetched: 0 }
       const expanded = await expandPool(
         env,
         prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
-        await seedMovies(env,p.id),
+        await seedMovies(env, p.id),
         ids,
+        tmdb,
       )
-      return { phase: prefs.rows.includes('directors') ? 'directors' : 'details', ids: expanded }
+      return {
+        phase: prefs.rows.includes('directors') && p.has_contrib ? 'directors' : 'details',
+        ids: expanded,
+        external: tmdb.fetched > 0,
+      }
     }
-    case 'directors':
-      return { phase: 'details', ids: await directorPool(env, await directorExamples(env, p.id), ids) }
+    case 'directors': {
+      const tmdb = { fetched: 0 }
+      return {
+        phase: 'details',
+        ids: await directorPool(env, await directorExamples(env, p.id), ids, tmdb),
+        external: tmdb.fetched > 0,
+      }
+    }
     case 'details': {
       const missing = await sql(
         env,
@@ -297,6 +329,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
               ? 'resolve'
               : afterDetails,
         writes,
+        external: !local && missing.results.length > 0,
       }
     }
     case 'resolve':
@@ -307,7 +340,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       return tastePage(env,j)
     case 'score': {
       const start = Number(j.cursor)
-      const size = 90
+      const size = 180
       const scored = await score(env,p.id,ids.slice(start,start+size), j.taste?JSON.parse(j.taste):undefined,true)
       // The final pass needs only ranking, diversity and public display fields.
       for (const { movie } of scored.items) {
@@ -342,7 +375,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       if (!batches.length) throw new Error('Missing scoring checkpoint.')
       const start = Number(j.cursor)
       const order = publishingOrder(prefs.rows)
-      const requested = order.slice(start, start + 3)
+      const requested = order.slice(start, start + 4)
       // Already staged rows supply the same exposure counts as a single
       // ranking pass. The user's order in the TV manifest stays untouched.
       const prior: PriorRows = {}
@@ -498,7 +531,9 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     p = await sql(
       env,
       `SELECT *, EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='nuvio') nuvio,
-         EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='stremio') stremio
+         EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='stremio') stremio,
+         EXISTS(SELECT 1 FROM contributions c WHERE c.profile=profiles.id) has_contrib,
+         EXISTS(SELECT 1 FROM library l WHERE l.profile=profiles.id AND l.kind='movie' AND (l.score IS NOT NULL OR l.watched=1)) has_library
          FROM profiles WHERE id=? AND revision=?`,
       j.profile,
       j.revision,
@@ -531,17 +566,36 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     await recordError(env, 'workflow', 'advance:init', error)
     return false
   }
+  let current: Job = j
   try {
-    if (!fixture(env) && ['match', 'recent', 'pool', 'expand', 'directors', 'details'].includes(j.phase)) {
-      const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>(
-        'expires',
-      )
-      if (until && until > Date.now()) {
-        await delay(env, j, 'TMDB requested a pause. Your previous rows are safe.', until)
-        return false
+    const tmdbPhases = new Set(['match', 'recent', 'pool', 'expand', 'directors', 'details'])
+    let checkedPause = false
+    let next: Stage = { phase: current.phase }
+    // Chain consecutive zero-I/O, zero-write cached stages within a single
+    // workflow checkpoint so warm refreshes don't burn steps on no-ops.
+    for (let hop = 0; hop < 8; hop++) {
+      if (!fixture(env) && !checkedPause && tmdbPhases.has(current.phase)) {
+        checkedPause = true
+        const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>(
+          'expires',
+        )
+        if (until && until > Date.now()) {
+          await delay(env, j, 'TMDB requested a pause. Your previous rows are safe.', until)
+          return false
+        }
       }
+      next = await nextStage(env, current, p)
+      if (next.ids) current = { ...current, candidates: JSON.stringify(next.ids) }
+      const stop =
+        next.phase === 'done' ||
+        next.phase === current.phase ||
+        Boolean(next.external) ||
+        Boolean(next.writes?.length) ||
+        Boolean(next.writeCost) ||
+        ['score', 'publish', 'explain', 'nuvio', 'stremio', 'sync'].includes(next.phase)
+      if (stop) break
+      current = { ...current, phase: next.phase, cursor: next.cursor ?? '' }
     }
-    const next = await nextStage(env, j, p)
     if (next.writeCost && !(await spend(env, 'mutations', mutationBudget, day, next.writeCost))) {
       await delay(env, j, budgetMessage, (Math.floor(Date.now() / day) + 1) * day)
       return false
@@ -565,7 +619,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
           `UPDATE jobs SET steps=steps+1,phase=?,cursor=?,candidates=?,lease=?,attempt=0 WHERE id=?`,
           next.phase,
           next.cursor ?? '',
-          next.ids ? JSON.stringify(next.ids) : j.candidates,
+          current.candidates,
           Date.now() + leaseMs,
           job,
         ),
@@ -574,8 +628,8 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     return next.phase !== 'done'
   } catch (error) {
     if (fixture(env))
-      console.warn('Local refresh failed', j.phase, error instanceof Error ? error.message : 'unknown')
-    await recordError(env, 'workflow', j.phase, error)
+      console.warn('Local refresh failed', current.phase, error instanceof Error ? error.message : 'unknown')
+    await recordError(env, 'workflow', current.phase, error)
     try {
       if (error instanceof ProviderDelay) {
         await sql(
@@ -592,12 +646,12 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
         j,
         rate
           ? 'Provider rate limit. Your saved rows are safe.'
-          : `Refresh paused at ${j.phase}. Your previous rows are safe.`,
+          : `Refresh paused at ${current.phase}. Your previous rows are safe.`,
         Math.ceil(Date.now() + wait),
         true,
       )
     } catch (delayError) {
-      await recordError(env, 'workflow', `${j.phase}:delay`, delayError)
+      await recordError(env, 'workflow', `${current.phase}:delay`, delayError)
     }
     return false
   }

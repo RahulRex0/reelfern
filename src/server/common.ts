@@ -17,9 +17,11 @@ export const tt = /^tt\d{7,10}$/
 export const local = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
 export const fixture = (env: Env) => env.FIXTURES === 'local'
 export type Profile = {
-  semantic?:number
+  semantic?: number
   nuvio?: number
   stremio?: number
+  has_contrib?: number
+  has_library?: number
   id: string
   token: string | null
   link_token?: string | null

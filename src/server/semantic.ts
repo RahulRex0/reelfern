@@ -50,7 +50,7 @@ export async function embeddings(env: Env, j: Job) {
   if (!missing.results.length) return { phase: 'taste' }
   const films = (missing.results as { data: string }[]).map((r) => JSON.parse(r.data) as Movie)
   const vectors = await embed(env, films.map(movieText))
-  if (!vectors) return { phase: 'taste' }
+  if (!vectors) return { phase: 'taste', external: true }
   const data = films.map((movie, i) => ({ id: movie.id, key: movie.semanticKey, vector: pack(vectors[i]) }))
   const writes = [
     sql(
@@ -72,6 +72,7 @@ export async function embeddings(env: Env, j: Job) {
     cursor: more ? String(batch + 1) : '',
     writes,
     writeCost: data.length,
+    external: true,
   }
 }
 

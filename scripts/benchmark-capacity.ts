@@ -27,8 +27,8 @@ import { defaults, type Movie, type Preferences, type SavedPick } from '../src/s
 
 // Offline workload probe. No network, inference, D1, personal data or writes.
 const now = Date.UTC(2026, 11, 14)
-const scoreSize = 90
-const publishSize = 3
+const scoreSize = 180
+const publishSize = 4
 const settings: Preferences = {
   ...defaults,
   regions: ['lang-ml', 'lang-en', 'country-IN'],
@@ -156,17 +156,8 @@ const appLimits = { checkpoints: stepBudget, mutationReservations: mutationBudge
 function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
   const runsPerProfile = linked ? 2 : 1
   const phases = [
-    'sync',
     ...(linked ? ['nuvio'] : []),
-    'match',
-    'aggregate',
-    ...(linked ? ['recent'] : []),
-    'pool',
-    'expand',
-    'directors',
-    'details',
-    ...(linked ? ['resolve'] : []),
-    'embed',
+    'pool', // chains warm match/aggregate/recent/pool/expand/directors/details/resolve/embed into 1 checkpoint
     'taste',
     ...checkpoints.map(() => 'score'),
     ...publishGroups.map(() => 'publish'),

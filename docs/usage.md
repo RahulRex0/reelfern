@@ -8,9 +8,9 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 
 | Scenario | HTTP calls | Cron calls | Workflow instances | Steps | External calls | D1 reads | D1 writes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First import, cold caches | 2 | 0 | 8 | 61 | 256 | 9,364 | 1,544 |
-| Same export again | 2 | 0 | 2 | 12 | 0 | 6,045 | 114 |
-| One day with one due profile | 0 | 24 | 2 | 13 | 12 | 6,055 | 128 |
+| First import, cold caches | 2 | 0 | 8 | 59 | 256 | 8,413 | 1,531 |
+| Same export again | 2 | 0 | 1 | 4 | 0 | 4,922 | 75 |
+| One day with one due profile | 0 | 24 | 1 | 7 | 12 | 4,983 | 99 |
 | First nonempty For You page that UTC day, 20 films | 1 | 0 | 0 | 0 | 0 | 52 | 1 |
 | Same page again that day | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
 
@@ -100,8 +100,8 @@ The following arithmetic assumes warm movie metadata and embeddings, one page pe
 
 | Scenario | Runs per day | Processing checkpoints per day | Steps including handoffs | Minimum mutation reservations |
 | --- | ---: | ---: | ---: | ---: |
-| Unlinked, cached wording | 1 | 18 | 20 | 282 |
-| One linked history service, cached wording | 2 | 42 | 46 | 660 |
-| One linked history service, 45 fresh choices per run | 2 | 44 | 50 | 782 |
+| Unlinked, cached wording | 1 | 9 | 10 | 154 |
+| One linked history service, cached wording | 2 | 20 | 22 | 332 |
+| One linked history service, 45 fresh choices per run | 2 | 22 | 24 | 454 |
 
-At 100 linked profiles even the cached scenario requests 4,200 checkpoints (above the 2,600 checkpoint budget) and at least 66,000 mutation reservations a day. The app defers excess work before spawning new Workflow instances. The benchmark reports demand before those deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.
+At 100 linked profiles the cached scenario requests 2,000 checkpoints (2,200 Workflows steps including handoffs) and at least 33,200 mutation reservations a day — both within ReelFern’s Free-plan budgets. Cold metadata, fresh AI wording, or retries can still trigger deferrals. The benchmark reports demand before deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.

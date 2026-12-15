@@ -210,7 +210,14 @@ function listIds(path: string, response: Data | null, today: string): number[] {
 
 // Store public ID lists only. No profile identifiers, ratings or credentials.
 // Serialize calls so a 429 stops the batch and retries can reuse earlier lists.
-async function collect(env: Env, paths: string[], existing: number[], limit: number, now: number) {
+async function collect(
+  env: Env,
+  paths: string[],
+  existing: number[],
+  limit: number,
+  now: number,
+  stats?: { fetched: number },
+) {
   const ids = new Set(existing.filter(validId).slice(0, limit))
   if (!paths.length || ids.size >= limit) return [...ids]
   const cached = await sql(
@@ -222,6 +229,7 @@ async function collect(env: Env, paths: string[], existing: number[], limit: num
   const byPath = new Map(cached.results.map((row) => [row.key, JSON.parse(row.ids) as number[]]))
   for (const path of paths) {
     if (byPath.has(path)) continue
+    if (stats) stats.fetched++
     const additions = listIds(path, await get(env, path), iso(now))
     byPath.set(path, additions)
     await sql(
@@ -246,7 +254,12 @@ async function collect(env: Env, paths: string[], existing: number[], limit: num
   return [...ids]
 }
 
-export async function pool(env: Env, language: string | RegionId[], favorites: Movie[]): Promise<number[]> {
+export async function pool(
+  env: Env,
+  language: string | RegionId[],
+  favorites: Movie[],
+  stats?: { fetched: number },
+): Promise<number[]> {
   const regions: RegionId[] = typeof language === 'string' ? [`lang-${language}`] : language
   const now = Date.now()
   const paths = [
@@ -259,19 +272,30 @@ export async function pool(env: Env, language: string | RegionId[], favorites: M
     const params = new URLSearchParams({ with_crew: directors.join('|'), sort_by: 'popularity.desc' })
     paths.push(`/discover/movie?${params}`)
   }
-  const ids = await collect(env, paths, [], 180, now)
+  const ids = await collect(env, paths, [], 180, now, stats)
   if (!ids.length) throw new Error('No movie candidates returned.')
   return ids
 }
 
-export async function expandPool(env: Env, regions: RegionId[], favorites: Movie[], existing: number[]) {
+export async function expandPool(
+  env: Env,
+  regions: RegionId[],
+  favorites: Movie[],
+  existing: number[],
+  stats?: { fetched: number },
+) {
   const now = Date.now()
   const paths = pagedQueries(regions, favorites, now, true)
-  return collect(env, paths, existing, maxCandidates, now)
+  return collect(env, paths, existing, maxCandidates, now, stats)
 }
 
-export async function directorPool(env: Env, favorites: Movie[], existing: number[]) {
+export async function directorPool(
+  env: Env,
+  favorites: Movie[],
+  existing: number[],
+  stats?: { fetched: number },
+) {
   const paths = creators(favorites, 2).map((id) => `/person/${id}/movie_credits`)
   // Leave room to filter out rated films, overlaps, and missing IMDb references.
-  return collect(env, paths, existing, Math.min(maxCandidates, existing.length + 60), Date.now())
+  return collect(env, paths, existing, Math.min(maxCandidates, existing.length + 60), Date.now(), stats)
 }
