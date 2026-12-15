@@ -1,13 +1,41 @@
 import { interestScorer } from './interests'
 import {
+  buildRowRotationContext,
+  type ProfileRotationHistory,
+  type RowRotationContext,
+} from './rotation'
+import {
   regionOf,
   rowOptions,
+  shelfKey,
   type Movie,
   type PickMovie,
   type Preferences,
   type RowId,
 } from '../shared/types'
 import { affinity, baseline, dot, features, type Aggregate, type Vector } from './scoring'
+
+export {
+  activeRotationPenalty,
+  advanceRowHistory,
+  buildRowRotationContext,
+  MAX_ROTATION_PENALTY,
+  recoveryFactor,
+  resolveFilmBeforeDay,
+  resolveRowBeforeDay,
+  ROTATION_GRACE_DAYS,
+  ROTATION_MEMORY_DAYS,
+  ROTATION_RECOVERY_DAYS,
+  ROTATION_STEP_DAYS,
+  ROTATION_TOP5_GRACE_DAYS,
+  type FilmHistoryUpdate,
+  type ProfileRotationHistory,
+  type RotationFilmEntry,
+  type RotationRowState,
+  type RowRotationContext,
+  type RowRotationHistory,
+  type RowStateUpdate,
+} from './rotation'
 
 export {
   affinity,
@@ -328,15 +356,15 @@ function recordExposure(counts: Map<string, number>, picks: { id: string }[]) {
     counts.set(movie.id, (counts.get(movie.id) ?? 0) + (i < 5 ? 1.5 : 1))
 }
 
-/** Greedy, row-local diversity with deterministic ties. Keep affinity dominant. */
-function diversify(
+function selectGreedy(
   pool: Scored[],
   row: RowId,
   exploration: number,
   mode: Mode,
-  fill: Scored[] = [],
-  exposures: Map<string, number> = new Map(),
-  now = Date.now(),
+  fill: Scored[],
+  exposures: Map<string, number>,
+  now: number,
+  penalties?: ReadonlyMap<string, number>,
 ): PickMovie[] {
   const selected: PickMovie[] = []
   const recent = new Map<string, number>()
@@ -351,7 +379,7 @@ function diversify(
     // Missing semantic evidence returns its weight to explicit ratings.
     const quality = confidence(movie)
     const fit = personalScore(item, exploration)
-    const base =
+    const rawBase =
       mode === 'discovery' && row !== 'because'
         ? quality * 0.1 + Math.log1p(movie.popularity) / 30
         : row === 'explore'
@@ -367,6 +395,7 @@ function diversify(
               : row === 'new-releases'
                 ? fit + 0.012 * (1 - (now - Date.parse(movie.release)) / 31536000000)
                 : fit
+    const base = rawBase - (penalties?.get(movie.id) ?? 0)
     return { item, keys, base }
   }
   const choices = pool.map(choiceFor)
@@ -414,6 +443,61 @@ function diversify(
   return selected
 }
 
+/**
+ * Greedy, row-local diversity with deterministic ties and conservative multi-day rotation.
+ * Keep affinity dominant: apply decaying recovery penalties to previously rotated films,
+ * and on eligible rotation days (after 7d grace, 14d Top-5 protection, max 1 movie/row every 3d)
+ * allow at most one previous first-page movie to rotate out when a suitable replacement beats it.
+ */
+function diversify(
+  pool: Scored[],
+  row: RowId,
+  exploration: number,
+  mode: Mode,
+  fill: Scored[] = [],
+  exposures: Map<string, number> = new Map(),
+  now = Date.now(),
+  rotation?: RowRotationContext,
+): PickMovie[] {
+  if (!rotation || (!rotation.restingPenalties.size && (!rotation.canRotate || !rotation.activePenalties.size))) {
+    return selectGreedy(pool, row, exploration, mode, fill, exposures, now)
+  }
+  const baseSelected = selectGreedy(
+    pool,
+    row,
+    exploration,
+    mode,
+    fill,
+    exposures,
+    now,
+    rotation.restingPenalties,
+  )
+  if (!rotation.canRotate || !rotation.activePenalties.size || pool.length <= FILL_TARGET) {
+    return baseSelected
+  }
+  const combined = new Map(rotation.restingPenalties)
+  for (const [id, value] of rotation.activePenalties) combined.set(id, value)
+  const probe = selectGreedy(pool, row, exploration, mode, fill, exposures, now, combined)
+  const probePageIds = new Set(probe.slice(0, FILL_TARGET).map((m) => m.id))
+  const basePage = baseSelected.slice(0, FILL_TARGET)
+  const displaced = basePage
+    .map((movie, rank) => ({ id: movie.id, rank, days: rotation.daysShown.get(movie.id) ?? 0 }))
+    .filter(({ id }) => rotation.previousPage.has(id) && rotation.activePenalties.has(id) && !probePageIds.has(id))
+    .sort((a, b) => b.days - a.days || b.rank - a.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  if (!displaced.length) return baseSelected
+  // Penalize at most one previous-page movie so rotation never exceeds 1 movie per row every 3 days.
+  for (const victim of displaced.slice(0, 3)) {
+    const single = new Map(rotation.restingPenalties)
+    const active = rotation.activePenalties.get(victim.id)
+    if (!active) continue
+    single.set(victim.id, active)
+    const next = selectGreedy(pool, row, exploration, mode, fill, exposures, now, single)
+    const nextPageIds = new Set(next.slice(0, FILL_TARGET).map((m) => m.id))
+    if (!nextPageIds.has(victim.id)) return next
+  }
+  return baseSelected
+}
+
 /** Evaluate only requested rows so a durable job can publish in bounded slices. */
 export function selectSpecificRows(
   batch: ScoredBatch,
@@ -421,6 +505,8 @@ export function selectSpecificRows(
   now: number,
   requested: readonly RowId[],
   prior?: PriorRows,
+  rotation?: ProfileRotationHistory,
+  utcDay = Math.floor(now / 86_400_000),
 ): { mode: Mode; favorite?: string; rows: Partial<RankResult['rows']> } {
   const { mode, favorite } = batch
   const today = new Date(now).toISOString().slice(0, 10)
@@ -519,15 +605,32 @@ export function selectSpecificRows(
         )
       }
     }
-    rows[row] = diversify(primary, row, exploration, mode, fill, exposure, now)
+    const rowContext = rotation
+      ? buildRowRotationContext(rotation.get(shelfKey(row, settings)), utcDay)
+      : undefined
+    rows[row] = diversify(primary, row, exploration, mode, fill, exposure, now, rowContext)
     if (enabled.includes(row)) recordExposure(exposure, rows[row])
   }
   return { rows: Object.fromEntries(requested.map((r) => [r, rows[r]])), mode, favorite }
 }
 
-export function selectRows(batch: ScoredBatch, settings: Preferences, now = Date.now()): RankResult {
+export function selectRows(
+  batch: ScoredBatch,
+  settings: Preferences,
+  now = Date.now(),
+  rotation?: ProfileRotationHistory,
+  today = Math.floor(now / 86_400_000),
+): RankResult {
   // Request every configured row, including rows hidden from the manifest.
-  return selectSpecificRows(batch, settings, now, rowOptions(settings)) as RankResult
+  return selectSpecificRows(
+    batch,
+    settings,
+    now,
+    rowOptions(settings),
+    undefined,
+    rotation,
+    today,
+  ) as RankResult
 }
 
 export function rank(
@@ -538,10 +641,14 @@ export function rank(
   now = Date.now(),
   excluded?: ReadonlySet<string>,
   watches: readonly Movie[] = [],
+  rotation?: ProfileRotationHistory,
+  today = Math.floor(now / 86_400_000),
 ): RankResult {
   return selectRows(
     scoreBatch(aggregate, candidates, favorites, excluded, watches, undefined, now),
     settings,
     now,
+    rotation,
+    today,
   )
 }

@@ -1,4 +1,17 @@
-import { FEATURE_VERSION, publishingOrder, selectSpecificRows, type PriorRows, type ScoredBatch } from '../engine'
+import {
+  advanceRowHistory,
+  FEATURE_VERSION,
+  publishingOrder,
+  ROTATION_MEMORY_DAYS,
+  selectSpecificRows,
+  type FilmHistoryUpdate,
+  type PriorRows,
+  type RotationFilmEntry,
+  type RotationRowState,
+  type RowRotationHistory,
+  type RowStateUpdate,
+  type ScoredBatch,
+} from '../engine'
 import { aiEnabled } from '../providers/ai'
 import {calibrate} from '../engine/semantic'
 import {embeddings,tastePage} from './semantic'
@@ -8,16 +21,19 @@ import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
 import { traktEnabled } from '../providers/trakt'
 import { details, find, pool, expandPool, directorPool, ProviderDelay } from '../providers/tmdb'
-import { regionOf, shelfKey, type Movie, type Preferences, type SavedPick } from '../shared/types'
+import { regionOf, shelfKey, type Preferences, type SavedPick } from '../shared/types'
 import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
 import {
   day,
   digest,
   fixture,
   mutationBudget,
+  pauseTmdb,
   spend,
   sql,
   stepBudget,
+  storeMovie,
+  tmdbPausedUntil,
   type Job,
   type Profile,
 } from './common'
@@ -35,22 +51,7 @@ type Stage = {
   writes?: D1PreparedStatement[]
   external?: boolean
 }
-function store(env: Env, m: Movie | null, id: string, tmdb: number | null) {
-  return sql(
-    env,
-    `INSERT INTO movies VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
- tmdb=coalesce(excluded.tmdb,movies.tmdb),
- data=coalesce(excluded.data,CASE WHEN movies.data IS NOT NULL AND json_type(movies.data,'$.overview') IS NULL THEN json_set(movies.data,'$.overview','') ELSE movies.data END),
- expires=excluded.expires
- ON CONFLICT(tmdb) DO UPDATE SET
- data=CASE WHEN movies.data IS NOT NULL AND json_type(movies.data,'$.overview') IS NULL THEN json_set(movies.data,'$.overview','') ELSE movies.data END,
- expires=excluded.expires`,
-    id,
-    tmdb,
-    m ? JSON.stringify(m) : null,
-    Date.now() + (m ? 7 : 1) * day,
-  )
-}
+const store = storeMovie
 export async function dispatch(env: Env, profile: string, sync = false) {
   const now = Date.now()
   const bucket = Math.floor(now / day)
@@ -183,6 +184,16 @@ export async function scheduled(env: Env) {
       now - day,
     ),
     sql(env, 'DELETE FROM error_events WHERE utc_day<?', Math.floor(now / day) - 14),
+    sql(
+      env,
+      'DELETE FROM recommendation_history WHERE last_day<?',
+      Math.floor(now / day) - ROTATION_MEMORY_DAYS,
+    ),
+    sql(
+      env,
+      'DELETE FROM recommendation_rows WHERE last_publish_day<?',
+      Math.floor(now / day) - ROTATION_MEMORY_DAYS,
+    ),
   ])
 }
 async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
@@ -375,41 +386,121 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         : { phase: 'publish', writes }
     }
     case 'publish': {
-      const results = await sql(
-        env,
-        "SELECT picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)='_' ORDER BY CAST(substr(row,2) AS INTEGER)",
-        p.id,
-        j.id,
-      ).all<{ picks: string }>()
-      const batches = results.results.map((r) => JSON.parse(r.picks) as ScoredBatch)
-      if (!batches.length) throw new Error('Missing scoring checkpoint.')
       const start = Number(j.cursor)
       const order = publishingOrder(prefs.rows)
       const requested = order.slice(start, start + 4)
+      const today = Math.floor(Date.now() / day)
+      const readBatch = [
+        sql(
+          env,
+          "SELECT picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)='_' ORDER BY CAST(substr(row,2) AS INTEGER)",
+          p.id,
+          j.id,
+        ),
+        sql(
+          env,
+          `SELECT row,id,first_day,last_day,days_shown,best_rank,prev_days_shown,prev_last_day,prev_best_rank
+           FROM recommendation_history WHERE profile=? AND last_day>=?`,
+          p.id,
+          today - ROTATION_MEMORY_DAYS,
+        ),
+        sql(
+          env,
+          `SELECT row,started_day,last_rotated_day,last_publish_day,prev_last_rotated_day,prev_last_publish_day
+           FROM recommendation_rows WHERE profile=? AND last_publish_day>=?`,
+          p.id,
+          today - ROTATION_MEMORY_DAYS,
+        ),
+        ...(start
+          ? [
+              sql(
+                env,
+                "SELECT row,picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)<>'_'",
+                p.id,
+                j.id,
+              ),
+            ]
+          : []),
+      ]
+      const readResults = await env.DB.batch(readBatch)
+      const batches = (readResults[0].results as { picks: string }[]).map(
+        (r) => JSON.parse(r.picks) as ScoredBatch,
+      )
+      if (!batches.length) throw new Error('Missing scoring checkpoint.')
+      const filmsByRow = new Map<string, Map<string, RotationFilmEntry>>()
+      for (const row of readResults[1].results as {
+        row: string
+        id: string
+        first_day: number
+        last_day: number
+        days_shown: number
+        best_rank: number
+        prev_days_shown: number
+        prev_last_day: number | null
+        prev_best_rank: number
+      }[]) {
+        let map = filmsByRow.get(row.row)
+        if (!map) {
+          map = new Map()
+          filmsByRow.set(row.row, map)
+        }
+        map.set(row.id, {
+          id: row.id,
+          firstDay: Number(row.first_day),
+          lastDay: Number(row.last_day),
+          daysShown: Number(row.days_shown),
+          bestRank: Number(row.best_rank),
+          prevDaysShown: Number(row.prev_days_shown),
+          prevLastDay: row.prev_last_day === null ? null : Number(row.prev_last_day),
+          prevBestRank: Number(row.prev_best_rank),
+        })
+      }
+      const rowStates = new Map<string, RotationRowState>()
+      for (const row of readResults[2].results as {
+        row: string
+        started_day: number
+        last_rotated_day: number | null
+        last_publish_day: number
+        prev_last_rotated_day: number | null
+        prev_last_publish_day: number | null
+      }[]) {
+        rowStates.set(row.row, {
+          startedDay: Number(row.started_day),
+          lastRotatedDay: row.last_rotated_day === null ? null : Number(row.last_rotated_day),
+          lastPublishDay: Number(row.last_publish_day),
+          prevLastRotatedDay: row.prev_last_rotated_day === null ? null : Number(row.prev_last_rotated_day),
+          prevLastPublishDay: row.prev_last_publish_day === null ? null : Number(row.prev_last_publish_day),
+        })
+      }
+      const rotation = new Map<string, RowRotationHistory>()
+      for (const key of new Set([...filmsByRow.keys(), ...rowStates.keys()])) {
+        rotation.set(key, {
+          row: rowStates.get(key),
+          films: filmsByRow.get(key) ?? new Map(),
+        })
+      }
       // Already staged rows supply the same exposure counts as a single
       // ranking pass. The user's order in the TV manifest stays untouched.
       const prior: PriorRows = {}
       if (start) {
-        const result = await sql(
-          env,
-          "SELECT row,picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)<>'_'",
-          p.id,
-          j.id,
-        ).all<{ row: string; picks: string }>()
-        const staged = new Map(result.results.map((r) => [r.row, r.picks]))
+        const staged = new Map(
+          (readResults[3].results as { row: string; picks: string }[]).map((r) => [r.row, r.picks]),
+        )
         for (const key of order.slice(0, start)) {
           const previous = staged.get(shelfKey(key, prefs))
           if (previous) prior[key] = JSON.parse(previous)
         }
       }
-      const items=batches.flatMap(b=>b.items)
-      const semantic=calibrate(items)
+      const items = batches.flatMap((b) => b.items)
+      const semantic = calibrate(items)
       const ranked = selectSpecificRows(
         { ...batches[0], items },
         prefs,
         local ? Date.UTC(2026, 11, 14) : Date.now(),
         requested,
         prior,
+        rotation,
+        today,
       )
       for (const key of requested) {
         const movies = ranked.rows[key]
@@ -437,6 +528,62 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       // Keep the previous snapshot visible until every enabled row is saved.
       const cursor = start + requested.length
       if (cursor < prefs.rows.length) return { phase: 'publish', cursor: String(cursor), writes }
+      const eligibleIds = new Set(items.map((item) => item.movie.id))
+      const filmUpdates: FilmHistoryUpdate[] = []
+      const rowUpdates: RowStateUpdate[] = []
+      for (const key of order) {
+        const picks = ranked.rows[key] ?? prior[key]
+        if (!picks?.length) continue
+        const storageRow = shelfKey(key, prefs)
+        const next = advanceRowHistory(storageRow, rotation.get(storageRow), picks, today, eligibleIds)
+        filmUpdates.push(...next.films)
+        if (next.row) rowUpdates.push(next.row)
+      }
+      if (filmUpdates.length) {
+        writes.push(
+          sql(
+            env,
+            `INSERT INTO recommendation_history(
+               profile,row,id,first_day,last_day,days_shown,best_rank,prev_days_shown,prev_last_day,prev_best_rank
+             )
+             SELECT ?,value->>'row',value->>'id',value->>'firstDay',value->>'lastDay',value->>'daysShown',
+                    value->>'bestRank',value->>'prevDaysShown',value->>'prevLastDay',value->>'prevBestRank'
+             FROM json_each(?) WHERE true
+             ON CONFLICT(profile,row,id) DO UPDATE SET
+               first_day=excluded.first_day,
+               last_day=excluded.last_day,
+               days_shown=excluded.days_shown,
+               best_rank=excluded.best_rank,
+               prev_days_shown=excluded.prev_days_shown,
+               prev_last_day=excluded.prev_last_day,
+               prev_best_rank=excluded.prev_best_rank`,
+            p.id,
+            JSON.stringify(filmUpdates),
+          ),
+        )
+      }
+      if (rowUpdates.length) {
+        writes.push(
+          sql(
+            env,
+            `INSERT INTO recommendation_rows(
+               profile,row,started_day,last_rotated_day,last_publish_day,prev_last_rotated_day,prev_last_publish_day
+             )
+             SELECT ?,value->>'row',value->>'startedDay',value->>'lastRotatedDay',value->>'lastPublishDay',
+                    value->>'prevLastRotatedDay',value->>'prevLastPublishDay'
+             FROM json_each(?) WHERE true
+             ON CONFLICT(profile,row) DO UPDATE SET
+               started_day=excluded.started_day,
+               last_rotated_day=excluded.last_rotated_day,
+               last_publish_day=excluded.last_publish_day,
+               prev_last_rotated_day=excluded.prev_last_rotated_day,
+               prev_last_publish_day=excluded.prev_last_publish_day`,
+            p.id,
+            JSON.stringify(rowUpdates),
+          ),
+        )
+      }
+      const writeCost = filmUpdates.length + rowUpdates.length || undefined
       const summary = { favorite: ranked.favorite, mode: ranked.mode, semantic }
       if (aiEnabled(env) && ranked.mode === 'personalized') {
         // Atomically serve a complete set of rows before optional caption
@@ -454,9 +601,9 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           ),
           sql(env, "DELETE FROM shelves WHERE profile=? AND (version<>? OR substr(row,1,1)='_')", p.id, j.id),
         )
-        return {phase:'explain',cursor:JSON.stringify(summary),writes}
+        return { phase: 'explain', cursor: JSON.stringify(summary), writes, writeCost }
       }
-      return complete(env,j,p,summary,writes)
+      return { ...complete(env, j, p, summary, writes), writeCost }
     }
     case 'explain': {
       const summary = JSON.parse(j.cursor) as {
@@ -600,10 +747,8 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
       }
       if (!fixture(env) && !checkedPause && tmdbPhases.has(current.phase)) {
         checkedPause = true
-        const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>(
-          'expires',
-        )
-        if (until && until > Date.now()) {
+        const until = await tmdbPausedUntil(env)
+        if (until) {
           await delay(env, j, 'TMDB requested a pause. Your previous rows are safe.', until)
           return false
         }
@@ -659,12 +804,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     await recordError(env, 'workflow', current.phase, error)
     try {
       if (error instanceof ProviderDelay) {
-        await sql(
-          env,
-          `INSERT INTO counters VALUES('tmdb-pause',0,?) ON CONFLICT(key)
-        DO UPDATE SET expires=max(expires,excluded.expires)`,
-          Date.now() + error.retryAfter,
-        ).run()
+        await pauseTmdb(env, error.retryAfter)
       }
       const rate = error instanceof ProviderDelay || error instanceof SourceDelay
       const wait = Math.max(rate ? error.retryAfter : 0, j.attempt >= 3 ? day : 60000 * 2 ** j.attempt)

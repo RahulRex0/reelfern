@@ -363,9 +363,9 @@ function App() {
           <summary>Privacy &amp; credits</summary>
           <p>
             ReelFern keeps ratings, watched and hidden IDs, preferences, source connections and generated rows
-            in Cloudflare D1. Your CSV stays on this device. Matching sends movie IDs to TMDB. Poster images
-            load from TMDB. Anyone with a TV link can view the rows. Keep both your link and recovery key
-            private.
+            in Cloudflare D1. Your CSV stays on this device. Searching and matching send movie titles or IDs to
+            TMDB. Poster images load from TMDB. Anyone with a TV link can view the rows. Keep both your link and
+            recovery key private.
           </p>
           <p>
             To measure usage, ReelFern saves the dates you joined, first fetched your private add-on manifest,

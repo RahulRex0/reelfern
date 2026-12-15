@@ -1,16 +1,22 @@
-import { defaults, type Status, type Preferences } from '../shared/types'
+import { defaults, type Movie, type Preferences, type SearchResult, type Status } from '../shared/types'
+import { searchFixtureMovies } from '../engine/fixtures'
 import { sourceApi, sourceStatus } from '../providers/sources'
+import { find, ProviderDelay, searchMovies } from '../providers/tmdb'
 import {
+  ApiError,
   check,
   day,
   digest,
   fixture,
   importBudget,
+  pauseTmdb,
   preferences,
   random,
   signupBudget,
   spend,
   sql,
+  tmdbPausedUntil,
+  tt,
   type Profile,
 } from './common'
 import { dirty, edit, exportData, ingest, library } from './library'
@@ -101,6 +107,76 @@ async function status(env: Env, p: Profile, csrf: string, origin: string) {
     manifest: p.link_token ? manifest(origin, p.link_token) : undefined,
     ...(await sourceStatus(env, p.id)),
   } satisfies Status)
+}
+async function search(env: Env, profileId: string, url: URL) {
+  const q = (url.searchParams.get('q') ?? '').trim()
+  check(q.length >= 2 && q.length <= 100, 'Enter at least 2 characters to search.')
+  check(await spend(env, `search:${profileId}`, 30, 60000), 'Too many searches. Try again in a minute.', 429)
+  if (fixture(env)) return Response.json({ results: searchFixtureMovies(q) })
+  check(env.TMDB_READ_TOKEN, 'Movie search is unavailable until TMDB is configured.', 503)
+  if (tt.test(q)) {
+    const cached = await sql(env, 'SELECT data FROM movies WHERE id=? AND data IS NOT NULL', q).first<string>(
+      'data',
+    )
+    if (cached) {
+      const m = JSON.parse(cached) as Movie
+      const item: SearchResult = {
+        tmdb: m.tmdb,
+        id: m.id,
+        name: m.name,
+        poster: m.poster,
+        release: m.release,
+        language: m.language,
+        overview: (m.overview ?? '').slice(0, 220),
+      }
+      return Response.json({ results: [item] })
+    }
+    if (await tmdbPausedUntil(env)) throw new ApiError('TMDB is busy. Try again shortly.', 429)
+    try {
+      const m = await find(env, q)
+      if (!m) return Response.json({ results: [] })
+      const item: SearchResult = {
+        tmdb: m.tmdb,
+        id: m.id,
+        name: m.name,
+        poster: m.poster,
+        release: m.release,
+        language: m.language,
+        overview: (m.overview ?? '').slice(0, 220),
+      }
+      return Response.json({ results: [item] })
+    } catch (error) {
+      if (error instanceof ProviderDelay) {
+        await pauseTmdb(env, error.retryAfter)
+        throw new ApiError('TMDB is busy. Try again shortly.', 429)
+      }
+      throw error
+    }
+  }
+  if (await tmdbPausedUntil(env)) throw new ApiError('TMDB is busy. Try again shortly.', 429)
+  let results: SearchResult[]
+  try {
+    results = await searchMovies(env, q)
+  } catch (error) {
+    if (error instanceof ProviderDelay) {
+      await pauseTmdb(env, error.retryAfter)
+      throw new ApiError('TMDB is busy. Try again shortly.', 429)
+    }
+    throw error
+  }
+  if (results.length) {
+    const cached = await sql(
+      env,
+      'SELECT tmdb,id FROM movies WHERE tmdb IN (SELECT value FROM json_each(?)) AND data IS NOT NULL',
+      JSON.stringify(results.map((r) => r.tmdb)),
+    ).all<{ tmdb: number; id: string }>()
+    const ids = new Map(cached.results.filter((r) => tt.test(r.id)).map((r) => [r.tmdb, r.id]))
+    for (const item of results) {
+      const imdb = ids.get(item.tmdb)
+      if (imdb) item.id = imdb
+    }
+  }
+  return Response.json({ results })
 }
 async function readBody(req: Request, url: URL) {
   check(req.headers.get('Origin') === url.origin, 'Use the setup website to make changes.', 403)
@@ -197,6 +273,7 @@ export async function api(req: Request, env: Env, url: URL) {
   if (!post) {
     if (path === '/api/status') return status(env, p, csrf, url.origin)
     if (path === '/api/library') return Response.json(await library(env, p.id, url))
+    if (path === '/api/search') return search(env, p.id, url)
     if (path === '/api/export') return exportData(env, p.id)
     check(path === '/api/trakt/callback', 'Unknown action.', 404)
     const result = await sourceApi(path, req, env, p.id, b)
@@ -248,8 +325,11 @@ export async function api(req: Request, env: Env, url: URL) {
     )
     await linkHistory(env, p.id, historySource, b)
   } else if (path === `/api/${historySource}/disconnect`) await unlinkHistory(env, p.id, historySource)
-  else if (path === '/api/edit') await edit(env, p.id, b)
-  else if (path === '/api/preferences')
+  else if (path === '/api/edit') {
+    const updated = await edit(env, p.id, b)
+    await dispatch(env, p.id, false)
+    return Response.json({ ok: true, ...updated })
+  } else if (path === '/api/preferences')
     await env.DB.batch([
       sql(env, 'UPDATE profiles SET preferences=? WHERE id=?', JSON.stringify(preferences(b)), p.id),
       dirty(env, p.id),

@@ -585,3 +585,67 @@ test('phone-sized landing switch grid, alert button sizing, cookie recovery flow
   expect(errors).toEqual([])
   await remove(page)
 })
+
+test('recommendation watched and inline rating controls plus poster-based manual movie search', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await start(page)
+
+  // Search by movie name with posters in Manual and rate a result.
+  await button(page, 'Manual').click()
+  const searchBox = page.getByLabel('Search movies')
+  await searchBox.fill('Copper Tides')
+  const firstResult = page.getByRole('option').first()
+  await expect(firstResult).toBeVisible()
+  await expect(firstResult.locator('img')).toHaveJSProperty('complete', true)
+  const chosenTitle = (await firstResult.locator('strong').innerText()).split('\n')[0].trim()
+  await firstResult.click()
+  await expect(page.locator('.selected-movie')).toBeVisible()
+  await expect(page.locator('.selected-movie img')).toHaveJSProperty('complete', true)
+  await fits(page)
+
+  // Clear selection restores search and IMDb ID input, then re-select and save a rating.
+  await button(page, 'Clear selected movie').click()
+  await expect(page.getByLabel('IMDb movie ID')).toBeVisible()
+  await expect(page.getByRole('option').first()).toBeVisible()
+  await page.getByRole('option').first().click()
+  await page.getByLabel('Your score').selectOption('8')
+  await button(page, 'Save rating').click()
+  await expect(page.getByText(/Rated The Copper Tides/)).toBeVisible()
+  await expect(page.locator('.record').first()).toContainText(chosenTitle.split(' ')[0])
+
+  // Wait for initial discovery/personalized rows to load, then exercise Already watched and Rate beside Hide movie.
+  await button(page, 'My rows').click()
+  const firstCard = page.getByRole('article').first()
+  await expect(firstCard).toBeVisible({ timeout: 25000 })
+  await expect(firstCard.getByRole('button', { name: 'Already watched', exact: true })).toBeVisible()
+  await expect(firstCard.getByRole('button', { name: 'Rate', exact: true })).toBeVisible()
+  await expect(firstCard.getByRole('button', { name: 'Hide movie', exact: true })).toBeVisible()
+  await fits(page)
+
+  // Mark the first recommendation as Already watched.
+  const watchedTitle = (await firstCard.locator('h3').innerText()).replace(/\s+\d{4}$/, '').trim()
+  await firstCard.getByRole('button', { name: 'Already watched', exact: true }).click()
+  await expect(page.getByText(/Marked watched/)).toBeVisible()
+  await expect(page.getByRole('article').first().locator('h3')).not.toContainText(watchedTitle)
+
+  // Open the inline 1-10 rating picker on the next recommendation and rate it 9/10.
+  const ratedCard = page.getByRole('article').first()
+  const ratedTitle = (await ratedCard.locator('h3').innerText()).replace(/\s+\d{4}$/, '').trim()
+  await ratedCard.getByRole('button', { name: 'Rate', exact: true }).click()
+  await fits(page)
+  await ratedCard.getByRole('button', { name: `Rate ${ratedTitle} 9 out of 10`, exact: true }).click()
+  await expect(page.getByText(`Rated ${ratedTitle} 9/10.`)).toBeVisible()
+  await expect(page.getByRole('article').first().locator('h3')).not.toContainText(ratedTitle)
+
+  // Confirm both the watched pick and rated pick landed in the Library.
+  await button(page, 'Ratings').click()
+  const filter = page.locator('.library-tools').getByLabel('Show')
+  await filter.selectOption('unrated')
+  await expect(page.locator('.record').first()).toContainText(watchedTitle)
+  await filter.selectOption('rated')
+  await expect(page.locator('.library')).toContainText(ratedTitle)
+
+  await remove(page)
+})

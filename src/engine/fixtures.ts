@@ -1,4 +1,4 @@
-import type { Movie } from '../shared/types'
+import type { Movie, SearchResult } from '../shared/types'
 
 // Invented titles and IDs for local, offline development only.
 const themes = [
@@ -49,4 +49,45 @@ export function fixtureMovie(n: number): Movie {
     votes: 100 + ((ordinal * 71) % 2000),
     collection: ordinal % 3 === 0 ? title : undefined,
   }
+}
+
+function asSearchResult(movie: Movie): SearchResult {
+  return {
+    tmdb: movie.tmdb,
+    id: movie.id,
+    name: movie.name,
+    poster: movie.poster,
+    release: movie.release,
+    language: movie.language,
+    overview: `${movie.genres.join(' · ')} · Directed by ${movie.directors.join(', ')}`,
+  }
+}
+
+export function searchFixtureMovies(query: string): SearchResult[] {
+  const term = query.trim().toLowerCase()
+  if (term.length < 2) return []
+  const direct = /^tt(\d{7,10})$/.exec(term)
+  if (direct) {
+    const n = Number(direct[1])
+    if (n > 0 && n <= 1_000_000 && !(n >= 989 && n <= 1000)) return [asSearchResult(fixtureMovie(n))]
+    return []
+  }
+  const results: SearchResult[] = []
+  const ranges = [
+    [1, 60],
+    [2001, 2060],
+  ] as const
+  for (const [start, end] of ranges) {
+    for (let n = start; n <= end; n++) {
+      const movie = fixtureMovie(n)
+      const haystack = [movie.name, movie.id, movie.release, ...movie.directors, ...movie.genres]
+        .join(' ')
+        .toLowerCase()
+      if (haystack.includes(term)) {
+        results.push(asSearchResult(movie))
+        if (results.length >= 10) return results
+      }
+    }
+  }
+  return results
 }

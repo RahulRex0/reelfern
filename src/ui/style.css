@@ -770,8 +770,76 @@ td small,
   background: var(--dim);
   border-radius: 10px;
 }
-.picks button {
+.pick-actions {
   margin-top: auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #22302d;
+}
+.pick-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+.pick-action {
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  font-size: 0.78rem;
+  gap: 5px;
+  background: var(--dim);
+  white-space: nowrap;
+}
+.pick-action :is(svg) {
+  width: 14px;
+  height: 14px;
+}
+.pick-watched {
+  flex: 1 1 100%;
+  color: var(--green);
+}
+.pick-rate {
+  flex: 1 1 auto;
+  color: #edf3ee;
+}
+.pick-rate[aria-expanded="true"] {
+  background: #253d32;
+  border-color: #467859;
+  color: var(--green);
+}
+.pick-hide {
+  flex: 1.25 1 auto;
+  color: var(--muted);
+}
+.pick-hide:where(:hover:not(:disabled)) {
+  color: #f5f7ef;
+}
+.pick-scores {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.pick-scores :where(button) {
+  min-height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  background: var(--dim);
+}
+.pick-scores :where(button:hover:not(:disabled)) {
+  background: #253d32;
+  border-color: #467859;
+  color: var(--green);
 }
 .empty {
   background: var(--dim);

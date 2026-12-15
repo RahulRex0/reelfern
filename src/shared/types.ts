@@ -50,6 +50,15 @@ export interface PickMovie extends Movie {
   affinity: number
 }
 export type SavedPick = Pick<PickMovie, 'id' | 'name' | 'poster' | 'release' | 'genres' | 'reason'>
+export interface SearchResult {
+  tmdb: number
+  id?: string
+  name: string
+  poster: string
+  release: string
+  language: string
+  overview: string
+}
 export type Kind = 'movie' | 'series' | 'episode' | 'other'
 export interface Rating {
   id: string

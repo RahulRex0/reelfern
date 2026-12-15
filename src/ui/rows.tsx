@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Check, EyeOff } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUp, Check, EyeOff, Star } from 'lucide-react'
 import { rowLabel, rowOptions, type Preferences, type RowId } from '../shared/types'
 import { RegionPicker } from './regions'
 import { useProfile } from './shared'
@@ -12,6 +12,7 @@ export function Rows() {
   const [edits, setDraft] = useState<Preferences>()
   const draft = edits ?? preferences
   const [selected, setSelected] = useState<RowId>()
+  const [ratingId, setRatingId] = useState<string | null>(null)
   const order = [...draft.rows, ...rowOptions(draft).filter((id) => !draft.rows.includes(id))]
   const shown = selected && preferences.rows.includes(selected) ? selected : preferences.rows[0]
   const films = preview[shown] ?? []
@@ -32,7 +33,10 @@ export function Rows() {
           <select
             value={shown}
             aria-label="Preview row"
-            onChange={(event) => setSelected(event.target.value as RowId)}
+            onChange={(event) => {
+              setSelected(event.target.value as RowId)
+              setRatingId(null)
+            }}
           >
             {preferences.rows.map((id) => (
               <option key={id} value={id}>
@@ -75,19 +79,65 @@ export function Rows() {
                   {film.name} <small>{film.release?.slice(0, 4)}</small>
                 </h3>
                 <p className="small">{film.reason}</p>
-                <button
-                  type="button"
-                  className="plain"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(
-                      () => post('edit', { id: film.id, hidden: true }),
-                      'Movie hidden. Restore it in your library.',
-                    )
-                  }
-                >
-                  <EyeOff /> Hide movie
-                </button>
+                <div className="pick-actions">
+                  <div className="pick-buttons">
+                    <button
+                      type="button"
+                      className="pick-action pick-watched"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await post('edit', { id: film.id, watched: true })
+                          setRatingId((current) => (current === film.id ? null : current))
+                        }, 'Marked watched. Manage it in your library.')
+                      }
+                    >
+                      <Check /> Already watched
+                    </button>
+                    <button
+                      type="button"
+                      className="pick-action pick-rate"
+                      aria-expanded={ratingId === film.id}
+                      disabled={busy}
+                      onClick={() => setRatingId((current) => (current === film.id ? null : film.id))}
+                    >
+                      <Star /> Rate
+                    </button>
+                    <button
+                      type="button"
+                      className="pick-action pick-hide"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await post('edit', { id: film.id, hidden: true })
+                          setRatingId((current) => (current === film.id ? null : current))
+                        }, 'Movie hidden. Restore it in your library.')
+                      }
+                    >
+                      <EyeOff /> Hide movie
+                    </button>
+                  </div>
+                  {ratingId === film.id && (
+                    <fieldset className="pick-scores" aria-label={`Rate ${film.name}`}>
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          disabled={busy}
+                          aria-label={`Rate ${film.name} ${n} out of 10`}
+                          onClick={() =>
+                            void run(async () => {
+                              await post('edit', { id: film.id, score: n })
+                              setRatingId(null)
+                            }, `Rated ${film.name} ${n}/10.`)
+                          }
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </fieldset>
+                  )}
+                </div>
               </article>
             ))}
           </div>

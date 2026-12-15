@@ -157,6 +157,8 @@ it('keeps a digest-only TV credential separate from settings, rejects CSRF and d
     'shelves',
     'vectors',
     'contributions',
+    'recommendation_history',
+    'recommendation_rows',
   ]) {
     expect(await sql(env, `SELECT count(*) n FROM ${table}`).first('n')).toBe(0)
   }

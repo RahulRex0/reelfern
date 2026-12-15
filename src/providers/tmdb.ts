@@ -1,4 +1,4 @@
-import { isRegionId, type RegionId, type Movie } from '../shared/types'
+import { isRegionId, type Movie, type RegionId, type SearchResult } from '../shared/types'
 import { movieSignature } from '../engine/semantic'
 import { day, sql, tt } from '../server/common'
 
@@ -7,8 +7,9 @@ const MAX_BYTES = 1024 * 1024
 type Data = Record<string, unknown>
 const isRecord = (x: unknown): x is Data => typeof x === 'object' && x !== null && !Array.isArray(x)
 const object = (x: unknown): Data => (isRecord(x) ? x : {})
-const validId = (x: unknown): x is number =>
+export const validTmdbId = (x: unknown): x is number =>
   typeof x === 'number' && Number.isSafeInteger(x) && x > 0 && x <= 2147483647
+const validId = validTmdbId
 const numeric = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0)
 const text = (x: unknown, max = 100) => (typeof x === 'string' ? x.trim().slice(0, max) : '')
 const records = (x: unknown): Data[] => (Array.isArray(x) ? x.filter(isRecord) : [])
@@ -136,6 +137,46 @@ export async function find(env: Env, id: string): Promise<Movie | null> {
   if (results.length !== 1 || !validId(results[0].id)) return null
   const movie = await details(env, results[0].id)
   return movie?.id === id ? movie : null
+}
+
+function validRelease(value: string) {
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value
+  )
+}
+
+export async function searchMovies(env: Env, query: string): Promise<SearchResult[]> {
+  const trimmed = query.trim().slice(0, 100)
+  if (trimmed.length < 2) return []
+  const params = new URLSearchParams({ query: trimmed, include_adult: 'false', page: '1' })
+  const data = await get(env, `/search/movie?${params}`)
+  if (!data) return []
+  if (!Array.isArray(data.results)) throw new Error('Missing TMDB search results.')
+  const seen = new Set<number>()
+  const matches: SearchResult[] = []
+  for (const item of records(data.results)) {
+    if (item.adult || item.video || !validId(item.id) || seen.has(item.id)) continue
+    const name = text(item.title, 200) || text(item.original_title, 200)
+    if (!name) continue
+    seen.add(item.id)
+    const poster = text(item.poster_path, 160)
+    const release = text(item.release_date, 12)
+    const language = text(item.original_language)
+    matches.push({
+      tmdb: item.id,
+      name,
+      poster: /^\/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/.test(poster)
+        ? `https://image.tmdb.org/t/p/w185${poster}`
+        : '',
+      release: validRelease(release) ? release : '',
+      language: /^[a-z]{2}$/.test(language) ? language : '',
+      overview: text(item.overview, 220),
+    })
+    if (matches.length >= 10) break
+  }
+  return matches
 }
 
 const iso = (time: number) => new Date(time).toISOString().slice(0, 10)

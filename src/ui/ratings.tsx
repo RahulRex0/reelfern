@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Star, Upload } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Search, Star, Upload, X } from 'lucide-react'
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
-import type { LibraryItem } from '../shared/types'
+import type { LibraryItem, SearchResult } from '../shared/types'
 import { api, RequestError, useProfile } from './shared'
 import { HistoryConnection, HistoryGuide } from './history'
 import './library.css'
@@ -383,55 +383,225 @@ function Imdb({ choose }: { choose: () => void }) {
 }
 
 function Manual({ changed }: { changed: () => void }) {
-  const { busy, post, run } = useProfile()
+  const { status, busy, post, run, signOut } = useProfile()
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<SearchResult[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [searchedQuery, setSearchedQuery] = useState('')
+  const [picked, setPicked] = useState<SearchResult | null>(null)
   const [id, setId] = useState('')
   const [score, setScore] = useState('')
+  const trimmed = query.trim()
+
+  useEffect(() => {
+    if (!status.tmdb || picked || trimmed.length < 2) {
+      setSearching(false)
+      return
+    }
+    let current = true
+    setSearching(true)
+    setSearchError('')
+    const timer = window.setTimeout(() => {
+      void api<{ results: SearchResult[] }>(`search?q=${encodeURIComponent(trimmed)}`)
+        .then((data) => {
+          if (!current) return
+          setResults(data.results)
+          setSearchedQuery(trimmed)
+          setSearching(false)
+        })
+        .catch((err) => {
+          if (!current) return
+          if (err instanceof RequestError && err.code === 401) {
+            signOut()
+            return
+          }
+          setResults([])
+          setSearchedQuery(trimmed)
+          setSearchError(err instanceof Error ? err.message : 'Unable to search movies right now.')
+          setSearching(false)
+        })
+    }, 250)
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [trimmed, picked, status.tmdb, signOut])
+
+  function choose(movie: SearchResult) {
+    setPicked(movie)
+    setId(movie.id ?? '')
+    setResults([])
+    setSearchError('')
+    setSearchedQuery('')
+  }
+
+  function clearPicked() {
+    setPicked(null)
+    setId('')
+  }
+
   return (
-    <form
-      className="stack"
-      onSubmit={(event) => {
-        event.preventDefault()
-        void run(
-          async () => {
-            await post('edit', { id, ...(score ? { score: Number(score) } : { watched: true }) })
+    <>
+      <h2>Rate a movie</h2>
+      {!picked && (
+        <div className="stack tight movie-search">
+          <label className="stack tight">
+            Search movies
+            <span className="region-search">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                autoComplete="off"
+                aria-label="Search movies"
+                placeholder={status.tmdb ? 'Search by movie name…' : 'Search unavailable until TMDB is configured'}
+                value={query}
+                maxLength={100}
+                disabled={busy || !status.tmdb}
+                onChange={(event) => {
+                  const next = event.target.value
+                  setQuery(next)
+                  if (next.trim().length < 2) {
+                    setResults([])
+                    setSearchError('')
+                    setSearchedQuery('')
+                  }
+                }}
+              />
+            </span>
+          </label>
+          {searching && (
+            <p className="small" role="status">
+              Searching movies…
+            </p>
+          )}
+          {searchError && (
+            <p className="warning" role="alert">
+              {searchError}
+            </p>
+          )}
+          {!searching && results.length > 0 && (
+            <div className="search-results" role="listbox" aria-label="Movie search results">
+              {results.map((movie) => (
+                <button
+                  key={movie.tmdb}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  className="search-result"
+                  disabled={busy}
+                  onClick={() => choose(movie)}
+                >
+                  <img
+                    src={movie.poster || '/poster.svg'}
+                    alt=""
+                    width={46}
+                    height={69}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                  />
+                  <span className="search-meta">
+                    <strong>
+                      {movie.name} {movie.release && <small>{movie.release.slice(0, 4)}</small>}
+                    </strong>
+                    {movie.overview && <span className="small search-overview">{movie.overview}</span>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!searching && !searchError && trimmed.length >= 2 && searchedQuery === trimmed && results.length === 0 && (
+            <p className="small" role="status">
+              No movies found for “{trimmed}”. Try another title or enter an IMDb ID below.
+            </p>
+          )}
+        </div>
+      )}
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const target = picked ? (picked.id ? { id: picked.id } : { tmdb: picked.tmdb }) : { id }
+          const label = picked?.name
+          const ratingMessage = score
+            ? label
+              ? `Rated ${label} ${score}/10.`
+              : 'Manual rating saved.'
+            : label
+              ? `Marked ${label} as watched.`
+              : 'Marked watched without a score.'
+          void run(async () => {
+            await post('edit', { ...target, ...(score ? { score: Number(score) } : { watched: true }) })
             setScore('')
             setId('')
+            setPicked(null)
+            setQuery('')
+            setResults([])
+            setSearchedQuery('')
+            setSearchError('')
             changed()
-          },
-          score ? 'Manual rating saved.' : 'Marked watched without a score.',
-        )
-      }}
-    >
-      <h2>Rate a movie</h2>
-      <label className="stack tight">
-        IMDb movie ID
-        <input
-          type="text"
-          pattern="tt[0-9]{7,10}"
-          title="tt followed by 7 to 10 digits"
-          value={id}
-          onChange={(event) => setId(event.target.value.trim())}
-          maxLength={40}
-          required
-          placeholder="tt0000001"
-        />
-      </label>
-      <label className="stack tight">
-        Your score
-        <select value={score} onChange={(event) => setScore(event.target.value)}>
-          <option value="">Watched without rating</option>
-          <Scores />
-        </select>
-      </label>
-      <p className="small">
-        Rating a movie marks it watched. You can also mark it watched without a score. Undo a manual rating in
-        your library to restore the imported score.
-      </p>
-      <button type="submit" className="primary" disabled={busy}>
-        <Star />
-        {score ? 'Save rating' : 'Mark watched'}
-      </button>
-    </form>
+          }, ratingMessage)
+        }}
+      >
+        {picked ? (
+          <div className="selected-movie">
+            <img
+              src={picked.poster || '/poster.svg'}
+              alt=""
+              width={52}
+              height={78}
+              referrerPolicy="no-referrer"
+            />
+            <div className="stack tight">
+              <strong>
+                {picked.name} {picked.release && <small>{picked.release.slice(0, 4)}</small>}
+              </strong>
+              <span className="small">
+                {[picked.id, picked.language?.toUpperCase()].filter(Boolean).join(' · ') || 'Selected movie'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="bare"
+              aria-label="Clear selected movie"
+              disabled={busy}
+              onClick={clearPicked}
+            >
+              <X />
+            </button>
+          </div>
+        ) : (
+          <label className="stack tight">
+            IMDb movie ID
+            <input
+              type="text"
+              pattern="tt[0-9]{7,10}"
+              title="tt followed by 7 to 10 digits"
+              value={id}
+              onChange={(event) => setId(event.target.value.trim())}
+              maxLength={40}
+              required
+              placeholder="Or enter tt0000001 directly"
+            />
+          </label>
+        )}
+        <label className="stack tight">
+          Your score
+          <select value={score} onChange={(event) => setScore(event.target.value)}>
+            <option value="">Watched without rating</option>
+            <Scores />
+          </select>
+        </label>
+        <p className="small">
+          Rating a movie marks it watched. You can also mark it watched without a score. Undo a manual rating in
+          your library to restore the imported score.
+        </p>
+        <button type="submit" className="primary" disabled={busy}>
+          <Star />
+          {score ? 'Save rating' : 'Mark watched'}
+        </button>
+      </form>
+    </>
   )
 }
 

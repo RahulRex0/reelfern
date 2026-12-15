@@ -1,4 +1,4 @@
-import type { Preferences } from '../shared/types'
+import type { Movie, Preferences } from '../shared/types'
 import { rowOptions, isRegionId, languageCodes } from '../shared/types'
 declare global {
   interface Env {
@@ -124,3 +124,34 @@ export const synced = 'EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.
 export const visible = `(l.score IS NOT NULL OR l.watched=1 OR l.hidden=1 OR ${synced})`
 export const excluded = (id: string) =>
   `NOT EXISTS(SELECT 1 FROM library l WHERE l.profile=? AND l.id=${id} AND ${visible})`
+
+export function storeMovie(env: Env, m: Movie | null, id: string, tmdb: number | null) {
+  return sql(
+    env,
+    `INSERT INTO movies VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+ tmdb=coalesce(excluded.tmdb,movies.tmdb),
+ data=coalesce(excluded.data,CASE WHEN movies.data IS NOT NULL AND json_type(movies.data,'$.overview') IS NULL THEN json_set(movies.data,'$.overview','') ELSE movies.data END),
+ expires=excluded.expires
+ ON CONFLICT(tmdb) DO UPDATE SET
+ data=CASE WHEN movies.data IS NOT NULL AND json_type(movies.data,'$.overview') IS NULL THEN json_set(movies.data,'$.overview','') ELSE movies.data END,
+ expires=excluded.expires`,
+    id,
+    tmdb,
+    m ? JSON.stringify(m) : null,
+    Date.now() + (m ? 7 : 1) * day,
+  )
+}
+
+export async function tmdbPausedUntil(env: Env) {
+  const until = await sql(env, "SELECT expires FROM counters WHERE key='tmdb-pause'").first<number>('expires')
+  return until && until > Date.now() ? until : 0
+}
+
+export function pauseTmdb(env: Env, retryAfter: number) {
+  return sql(
+    env,
+    `INSERT INTO counters VALUES('tmdb-pause',0,?) ON CONFLICT(key)
+     DO UPDATE SET expires=max(expires,excluded.expires)`,
+    Date.now() + retryAfter,
+  ).run()
+}

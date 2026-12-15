@@ -1,19 +1,88 @@
-import type { LibraryItem, Rating } from '../shared/types'
-import { check, day, digest, mutationBudget, spend, sql, synced, tt, visible } from './common'
+import type { LibraryItem, Movie, Rating } from '../shared/types'
+import { fixtureMovie } from '../engine/fixtures'
+import { details, ProviderDelay, validTmdbId } from '../providers/tmdb'
+import {
+  ApiError,
+  check,
+  day,
+  digest,
+  fixture,
+  mutationBudget,
+  pauseTmdb,
+  spend,
+  sql,
+  storeMovie,
+  synced,
+  tmdbPausedUntil,
+  tt,
+  visible,
+} from './common'
 
 export const dirty = (env: Env, p: string) =>
   sql(env, 'UPDATE profiles SET revision=revision+1,next_due=0,retry_at=NULL,error=NULL WHERE id=?', p)
 export async function edit(env: Env, p: string, b: Record<string, unknown>) {
-  const { id, score, watched, hidden } = b
-  check(typeof id === 'string' && tt.test(id), 'Enter a valid IMDb title ID.')
+  const { id, tmdb, score, watched, hidden } = b
+  check(
+    (typeof id === 'string' && tt.test(id)) || (id === undefined && validTmdbId(tmdb)),
+    'Enter a valid IMDb title ID or choose a movie.',
+  )
   check(score !== undefined || watched !== undefined || hidden !== undefined)
   check(score == null || validScore(score), 'Use an integer rating from 1 to 10.')
   check(
     (watched === undefined || typeof watched === 'boolean') &&
       (hidden === undefined || typeof hidden === 'boolean'),
   )
-  await env.DB.batch([
-    sql(env, 'INSERT OR IGNORE INTO items(profile,id) VALUES(?,?)', p, id),
+  let targetId: string
+  let resolvedMovie: Movie | null = null
+  let resolvedName: string | undefined
+  if (typeof id === 'string') {
+    targetId = id
+  } else {
+    const tmdbId = tmdb as number
+    const cached = await sql(env, 'SELECT id,data,expires FROM movies WHERE tmdb=?', tmdbId).first<{
+      id: string
+      data: string | null
+      expires: number
+    }>()
+    const cachedMovie = cached && tt.test(cached.id) && cached.data ? (JSON.parse(cached.data) as Movie) : null
+    if (cachedMovie && cached && cached.expires > Date.now()) {
+      targetId = cached.id
+      resolvedName = cachedMovie.name
+    } else if (fixture(env)) {
+      const n = tmdbId - 8_000_000
+      check(n > 0 && n <= 1_000_000 && !(n >= 989 && n <= 1000), 'Movie not found.', 404)
+      resolvedMovie = fixtureMovie(n)
+      targetId = resolvedMovie.id
+      resolvedName = resolvedMovie.name
+    } else if (cachedMovie && (await tmdbPausedUntil(env))) {
+      targetId = cachedMovie.id
+      resolvedName = cachedMovie.name
+    } else {
+      check(env.TMDB_READ_TOKEN, 'Movie lookup is unavailable until TMDB is configured.', 503)
+      if (await tmdbPausedUntil(env)) throw new ApiError('TMDB is busy. Try again shortly.', 429)
+      try {
+        resolvedMovie = await details(env, tmdbId)
+      } catch (error) {
+        if (error instanceof ProviderDelay) {
+          await pauseTmdb(env, error.retryAfter)
+          throw new ApiError('TMDB is busy. Try again shortly.', 429)
+        }
+        throw error
+      }
+      check(resolvedMovie, 'This movie does not have an IMDb ID yet and cannot be added.', 422)
+      targetId = resolvedMovie.id
+      resolvedName = resolvedMovie.name
+    }
+  }
+  const writes: D1PreparedStatement[] = []
+  if (resolvedMovie) {
+    writes.push(
+      sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', resolvedMovie.tmdb, resolvedMovie.id),
+      storeMovie(env, resolvedMovie, resolvedMovie.id, resolvedMovie.tmdb),
+    )
+  }
+  writes.push(
+    sql(env, 'INSERT OR IGNORE INTO items(profile,id) VALUES(?,?)', p, targetId),
     sql(
       env,
       `UPDATE items SET manual=CASE WHEN ? THEN ? ELSE manual END,
@@ -29,10 +98,12 @@ export async function edit(env: Env, p: string, b: Record<string, unknown>) {
       watched === undefined ? null : Number(watched),
       hidden === undefined ? null : Number(hidden),
       p,
-      id,
+      targetId,
     ),
     dirty(env, p),
-  ])
+  )
+  await env.DB.batch(writes)
+  return { id: targetId, ...(resolvedName ? { name: resolvedName } : {}) }
 }
 const validScore = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 10
 export function valid(r: Rating) {
