@@ -21,8 +21,9 @@ async function cloud<T>(path: string): Promise<T> {
   if (!r.ok) throw Error(`Could not verify Cloudflare ${path} (${r.status}).`)
   return ((await r.json()) as { result: T }).result
 }
-const plan = await cloud<{ free_tier: boolean }>('/workers/settings')
-if (plan.free_tier !== true) throw Error('Workers Free could not be confirmed. Nothing deployed.')
+const plan = await cloud<{ enabled?: boolean; free_tier?: boolean }>('/workers/settings')
+if (plan.enabled === false) throw Error('Workers could not be confirmed on this account. Nothing deployed.')
+const tier = plan.free_tier === false ? 'Workers Paid' : 'Workers Free'
 const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'))
 const name = config.name
 const databases = await cloud<{ name: string; uuid: string }[]>('/d1/database')
@@ -74,7 +75,7 @@ if (process.argv.includes('--init')) {
     if (!contents.TMDB_READ_TOKEN || Object.keys(contents).length !== 1)
       throw Error('Expected one TMDB_READ_TOKEN in the secrets file.')
   }
-  console.log('Verified Workers Free and ReelFern database binding.')
+  console.log(`Verified ${tier} and ReelFern database binding.`)
   run('d1', 'migrations', 'apply', name, '--remote', '--config', live)
   if (!process.argv.includes('--migrate'))
     run('deploy', '--config', live, ...(existsSync(secrets) ? ['--secrets-file', secrets] : []))

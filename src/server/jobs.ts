@@ -25,7 +25,7 @@ import { recordError } from './errors'
 
 const leaseMs = 8 * 60000
 const budgetMessage =
-  'Free daily work budget reserved. Saved rows remain available. Refresh resumes after UTC midnight.'
+  'Daily work budget reserved. Saved rows remain available. Refresh resumes after UTC midnight.'
 export type Payload = { job: string; owner: string }
 type Stage = {
   phase: string
@@ -155,7 +155,7 @@ export async function scheduled(env: Env) {
     env,
     `SELECT p.id FROM profiles p WHERE p.next_due<=? AND p.fixture=? AND NOT EXISTS
  (SELECT 1 FROM jobs j WHERE j.profile=p.id AND j.revision=p.revision AND j.lease>?)
- ORDER BY p.next_due,p.id LIMIT 10`,
+ ORDER BY p.next_due,p.id LIMIT 50`,
     now,
     Number(fixture(env)),
     now,

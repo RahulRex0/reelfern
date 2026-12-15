@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fixtureMovie } from '../src/engine/fixtures'
 import { defaults } from '../src/shared/types'
-import { day, digest, sql } from '../src/server/common'
+import { day, digest, sql, stepBudget } from '../src/server/common'
 import { scheduled, type Payload } from '../src/server/jobs'
 import worker, { RefreshWorkflow } from '../src/worker'
 import { meter } from './meter'
@@ -235,7 +235,7 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
     env,
     'INSERT OR REPLACE INTO counters VALUES(?,?,?)',
     `steps:${nextDay}`,
-    3000,
+    stepBudget,
     (nextDay + 1) * day,
   ).run()
   const beforeQuota = requests.upstream
