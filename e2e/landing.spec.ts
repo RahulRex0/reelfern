@@ -7,12 +7,13 @@ test.describe('Public landing page without JavaScript', () => {
     await page.goto('/')
     await expect(page.getByRole('heading', { level: 1, name: /\S/ })).toBeVisible()
     await expect(page.locator('a[href="/configure"]:visible').first()).toHaveAccessibleName(/\S/)
-    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-      'href',
-      'https://reelfern.rahulrex551.workers.dev/',
-    )
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://reelfern.me/')
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://reelfern.me/')
     await expect(page.locator('meta[property="og:title"]')).toHaveAttribute('content', /ReelFern/i)
-    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', /^https:\/\//)
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      'content',
+      'https://reelfern.me/reelfern-og.jpg',
+    )
     await expect(page.locator('meta[name="robots"][content*="noindex" i]')).toHaveCount(0)
   })
 })

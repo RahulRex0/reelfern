@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://reelfern.rahulrex551.workers.dev/configure"><img src="docs/images/reelfern.webp" width="1100" alt="ReelFern — Your ratings. Your next film."></a>
+  <a href="https://reelfern.me/configure"><img src="docs/images/reelfern.webp" width="1100" alt="ReelFern — Your ratings. Your next film."></a>
 </h1>
 
 <p align="center">
@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://reelfern.rahulrex551.workers.dev/configure"><strong>Try ReelFern →</strong></a> &nbsp;·&nbsp;
+  <a href="https://reelfern.me/configure"><strong>Try ReelFern →</strong></a> &nbsp;·&nbsp;
   <a href="#install-on-android-tv">Install on TV</a> &nbsp;·&nbsp;
   <a href="#run-locally">Run locally</a>
 </p>
@@ -19,7 +19,7 @@ Say you gave *Zodiac* and *Se7en* **9/10** each. You finished a third thriller j
 
 Your watch history shows three finished thrillers. Your ratings tell ReelFern which two you’d like more of. The **2/10** counts against similar picks, and ReelFern won’t build a **Because You Watched…** row around that film. [How ratings shape your picks](docs/engine.md#how-watch-history-influences-a-pick)
 
-In the [interactive sample](https://reelfern.rahulrex551.workers.dev/configure), **For You** suggests *Prisoners* and explains why. Switch to **Outside Your Comfort Zone** for a change of pace with *Past Lives*.
+In the [interactive sample](https://reelfern.me/configure), **For You** suggests *Prisoners* and explains why. Switch to **Outside Your Comfort Zone** for a change of pace with *Past Lives*.
 
 <p>
 <img width="49%"  alt="image" src="https://github.com/user-attachments/assets/08756669-578e-423d-8e61-7433a198e732" />
@@ -33,7 +33,9 @@ ReelFern adds movie recommendations to your TV home screen. Your existing provid
 
 ## Set up your rows
 
-1. **[Create a profile](https://reelfern.rahulrex551.workers.dev/configure).** It’s free and requires no email or API key. Save your recovery key in a password manager. You’ll see it only once, and it’s the only way to sign back in.
+**Already using ReelFern?** Your existing TV link and dashboard still work. To open the same profile at [reelfern.me](https://reelfern.me/configure), select **Recover profile** and enter your recovery key. You can leave the add-on installed as it is.
+
+1. **[Create a profile](https://reelfern.me/configure).** It’s free and requires no email or API key. Save your recovery key in a password manager. You’ll see it only once, and it’s the only way to sign back in.
 2. **Add ratings.** In **Ratings → IMDb CSV**, choose your [IMDb ratings export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV), check the preview and confirm. Or use **Manual** to enter an IMDb movie ID and score it from 1 to 10.
 3. **Open My rows.** Hide movies, add up to four language or country rows and adjust **Exploration** for more variety. Reorder the rows with the arrows and select **Save preferences**.
 
@@ -70,7 +72,7 @@ Reopen the app on your TV with the same account and profile. Your rows refresh a
 <details>
 <summary><strong>Missing rows, old ratings or a shared link?</strong></summary>
 
-- **No rows appeared.** Check that you copied the link from **Install**. The [public directory manifest](https://reelfern.rahulrex551.workers.dev/manifest.json) points to setup and contains no personal catalogs. For cached row names or order, reload the add-on or reinstall the same private link. A new profile can show **Discover Movies** or **Exploratory Picks** before **For You** appears.
+- **No rows appeared.** Check that you copied the link from **Install**. The [public directory manifest](https://reelfern.me/manifest.json) points to setup and contains no personal catalogs. For cached row names or order, reload the add-on or reinstall the same private link. A new profile can show **Discover Movies** or **Exploratory Picks** before **For You** appears.
 - **A row is short or empty.** Each first page holds up to 20 movies. A director, language or other filter may leave fewer matches. Check **Account → Refresh schedule** for progress or a retry.
 - **Your IMDb scores changed.** Import a fresh export. Saving an IMDb profile URL only stores a reference. Reimporting keeps manual edits and titles missing from the new file. Undo a manual score to restore the imported one.
 - **A watched film is still there.** Installing the add-on gives ReelFern no access to watch history. Connect the right profile under **Ratings** and check its last sync. Enable **Nuvio Sync** on Nuvio or mark the film watched in Stremio. You can also mark it watched manually in ReelFern.
