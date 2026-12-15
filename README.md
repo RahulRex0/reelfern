@@ -22,12 +22,11 @@ Your watch history shows three finished thrillers. Your ratings tell ReelFern wh
 In the [interactive sample](https://reelfern.rahulrex551.workers.dev/configure), **For You** suggests *Prisoners* and explains why. Switch to **Outside Your Comfort Zone** for a change of pace with *Past Lives*.
 
 <p>
-  <a href="https://reelfern.rahulrex551.workers.dev/configure">
-    <picture>
-      <source media="(max-width: 640px)" srcset="docs/images/sample-mobile.webp">
-      <img src="docs/images/sample-rows.webp" alt="Sample picks for Prisoners, Arrival and Memories of Murder, each with a reason for the recommendation.">
-    </picture>
-  </a>
+<img width="49%"  alt="image" src="https://github.com/user-attachments/assets/08756669-578e-423d-8e61-7433a198e732" />
+<img width="49%"  alt="02-Because-You-Watched" src="https://github.com/user-attachments/assets/7dd121ce-cd58-4283-bec1-3ae272286aa3" />
+<img width="49%" alt="07-New-Releases-for-You" src="https://github.com/user-attachments/assets/00c21a61-533f-492a-be92-d55c293b83ea" />
+<img width="49%" alt="05-Movies-from-India" src="https://github.com/user-attachments/assets/a6aeacf7-bebc-452d-9a03-0246df74dcf6" />
+
 </p>
 
 ReelFern adds movie recommendations to your TV home screen. Your existing providers handle playback. You can try the sample before creating a profile.
