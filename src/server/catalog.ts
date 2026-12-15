@@ -1,5 +1,5 @@
 import { rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
-import { check, digest, excluded, fixture, sql, type Profile } from './common'
+import { check, day, digest, excluded, fixture, sql, type Profile } from './common'
 
 const pageSize = 20
 const id = 'io.github.rahulrex0.reelfern'
@@ -28,7 +28,37 @@ export function pickQuery(env: Env, p: Profile, prefs: Preferences, row: RowId, 
 export function readPicks(result: D1Result<Record<string, unknown>>) {
   return result.results.map((x) => JSON.parse(x.pick as string) as SavedPick)
 }
-export async function tv(request: Request, env: Env, url: URL) {
+// Record at most one write per active profile per UTC day. Concurrent rows
+// can arrive together. Recompute against the current row inside the UPDATE.
+async function markActivity(env: Env, id: string, today: number) {
+  try {
+    await sql(
+      env,
+      `UPDATE profiles SET installed_day=coalesce(installed_day,?1),
+         first_row_day=coalesce(first_row_day,?1),
+         row_days=((row_days << min(30,?1-coalesce(last_row_day,?1))) & 1073741823) | 1,
+         last_row_day=?1
+       WHERE id=?2 AND fixture=0 AND (last_row_day IS NULL OR last_row_day<?1)`,
+      today,
+      id,
+    ).run()
+  } catch {
+    // Best effort. Do not leak private URLs or fail a catalog if D1 is busy.
+  }
+}
+async function markInstalled(env: Env, id: string, today: number) {
+  try {
+    await sql(
+      env,
+      'UPDATE profiles SET installed_day=?1 WHERE id=?2 AND fixture=0 AND installed_day IS NULL',
+      today,
+      id,
+    ).run()
+  } catch {
+    // Best effort. Never fail manifest delivery if D1 is busy.
+  }
+}
+export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, 'waitUntil'>) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   check(request.method === 'GET', 'Read only.', 405)
   if (url.pathname === '/manifest.json') {
@@ -51,14 +81,14 @@ export async function tv(request: Request, env: Env, url: URL) {
     return new Response(null, { status: 303, headers: { Location: '/configure' } })
   const profile = await sql(
     env,
-    'SELECT id,preferences,active,mode,favorite FROM profiles WHERE token=? AND fixture=?',
+    'SELECT id,preferences,active,mode,favorite,installed_day,last_row_day FROM profiles WHERE token=? AND fixture=?',
     await digest(match[1]),
     Number(fixture(env)),
   ).first<Profile>()
   check(profile, 'Unknown link.', 404)
   const prefs: Preferences = JSON.parse(profile.preferences)
   if (match[2] === 'manifest.json') {
-    return Response.json({
+    const response = Response.json({
       id,
       version: '1.1.0',
       name: 'ReelFern · Personal Movie Rows',
@@ -75,6 +105,12 @@ export async function tv(request: Request, env: Env, url: URL) {
         extra: [{ name: 'skip', isRequired: false }],
       })),
     })
+    if (!env.FIXTURES && profile.installed_day == null) {
+      const pending = markInstalled(env, profile.id, Math.floor(Date.now() / day))
+      if (ctx) ctx.waitUntil(pending)
+      else await pending
+    }
+    return response
   }
   const path = /^catalog\/movie\/([^/]+?)(?:\/([^/]+))?\.json$/.exec(match[2])
   check(path, 'Unknown resource.', 404)
@@ -90,7 +126,7 @@ export async function tv(request: Request, env: Env, url: URL) {
   const skip = Number(extra.slice(5))
   if (!profile.active || skip >= 24) return Response.json({ metas: [] })
   const page = readPicks(await pickQuery(env, profile, prefs, row, skip).all())
-  return Response.json({
+  const response = Response.json({
     metas: page.map((m) => ({
       id: m.id,
       type: 'movie',
@@ -102,4 +138,11 @@ export async function tv(request: Request, env: Env, url: URL) {
       genres: m.genres,
     })),
   })
+  const today = Math.floor(Date.now() / day)
+  if (!env.FIXTURES && page.length && (profile.last_row_day == null || profile.last_row_day < today)) {
+    const pending = markActivity(env, profile.id, today)
+    if (ctx) ctx.waitUntil(pending)
+    else await pending
+  }
+  return response
 }

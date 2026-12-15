@@ -30,6 +30,8 @@ export type Profile = {
   favorite: string | null
   next_due: number
   last_update: number | null
+  installed_day?: number | null
+  last_row_day?: number | null
   error: string | null
   retry_at: number | null
   fixture: number

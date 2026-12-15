@@ -11,11 +11,12 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 | First import, cold caches | 2 | 0 | 8 | 61 | 256 | 9,364 | 1,544 |
 | Same export again | 2 | 0 | 2 | 12 | 0 | 6,045 | 114 |
 | One day with one due profile | 0 | 24 | 2 | 13 | 12 | 6,055 | 128 |
-| One For You page, 20 films | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
+| First nonempty For You page that UTC day, 20 films | 1 | 0 | 0 | 0 | 0 | 52 | 1 |
+| Same page again that day | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
 
 The first import starts from an existing empty profile with no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 12 list and credit requests and 120 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest measured step makes 14 D1 calls, counting a SQL batch once. The first import executes 1,055 SQL statements in 417 D1 calls across the HTTP requests and workflows.
 
-The repeat sends the same ratings under a different import ID. The day includes 24 manual invocations of the hourly dispatcher, with one scheduled refresh after the daily list cache expires. The TMDB responses return the same candidates. The TV measurement uses two D1 calls for a single HTTP GET for the first page and excludes calls from the client to poster hosts. Registration, the initial discovery refresh, setup polling, Trakt, and other TV activity are outside this sample.
+The repeat sends the same ratings under a different import ID. The day includes 24 manual invocations of the hourly dispatcher, with one scheduled refresh after the daily list cache expires. The TMDB responses return the same candidates. A TV page uses two D1 reads. The first nonempty response per profile each UTC day schedules a conditional update. Concurrent requests can issue multiple attempts but change one row at most. These counts exclude poster requests. Registration, the initial discovery refresh, setup polling, Trakt, and other TV activity are outside this sample.
 
 [The D1 meter](../tests/meter.ts) sums `meta.rows_read` and `meta.rows_written` for each result, including each statement in batches. This incorporates index maintenance reported by local D1. Reads may vary slightly with generated keys. [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) explains how index changes count. [The engine notes](engine.md) record local computation timings. No per-invocation Cloudflare CPU measurements or production workflow storage figures are available from this harness.
 

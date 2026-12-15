@@ -206,7 +206,9 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
   requests.api++
   expect(catalog.status).toBe(200)
   expect(((await catalog.json()) as { metas: unknown[] }).metas).toHaveLength(20)
-  expect(report('tv')).toMatchObject({ upstream: 0, writes: 0, workflows: 0, steps: 0 })
+  expect(report('first tv row')).toMatchObject({ upstream: 0, writes: 1, workflows: 0, steps: 0 })
+  await worker.fetch(new Request(`https://example.test/a/${tvToken}/catalog/movie/for-you.json`), instance)
+  expect(report('repeat tv row')).toMatchObject({ upstream: 0, writes: 0, statements: 2, workflows: 0, steps: 0 })
 
   rateLimited = true
   await tick(24)

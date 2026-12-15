@@ -368,6 +368,11 @@ function App() {
             private.
           </p>
           <p>
+            To measure usage, ReelFern saves the dates you joined, first fetched your private add-on manifest,
+            and first and last received movie rows, plus up to 30 days of activity ending on the last such
+            date. These counts can include automatic loads. They exclude titles and playback.
+          </p>
+          <p>
             You can export or delete your profile from Account. This catalog add-on leaves playback to your
             existing providers.
           </p>

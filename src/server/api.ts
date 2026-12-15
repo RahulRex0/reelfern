@@ -155,7 +155,7 @@ export async function api(req: Request, env: Env, url: URL) {
       id = crypto.randomUUID()
       await sql(
         env,
-        'INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due) VALUES(?,?,?,?,?,?,?)',
+        'INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day) VALUES(?,?,?,?,?,?,?,?)',
         id,
         await digest(key),
         await digest(token),
@@ -163,6 +163,7 @@ export async function api(req: Request, env: Env, url: URL) {
         JSON.stringify(defaults),
         Number(fixture(env)),
         now,
+        fixture(env) ? null : Math.floor(now / day),
       ).run()
     } else {
       check(typeof b.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(b.key), 'Invalid recovery key.', 401)

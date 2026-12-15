@@ -18,13 +18,13 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, Payload> {
     await step.do('continue', () => continueJob(this.env, event.payload))
   }
 }
-async function fetchWorker(request: Request, env: Env) {
+async function fetchWorker(request: Request, env: Env, ctx?: Pick<ExecutionContext, 'waitUntil'>) {
   const url = new URL(request.url)
   const addon = url.pathname.startsWith('/a/') || url.pathname === '/manifest.json'
   let response: Response
   try {
     if (fixture(env) && !local(url)) throw new ApiError('Local fixtures only.', 403)
-    if (addon) response = await tv(request, env, url)
+    if (addon) response = await tv(request, env, url, ctx)
     else if (url.pathname.startsWith('/api/')) response = await api(request, env, url)
     else if (url.pathname === '/configure' || url.pathname === '/configure.html')
       response = await env.ASSETS.fetch(new Request(new URL('/configure', url)))

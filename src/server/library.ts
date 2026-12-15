@@ -310,15 +310,29 @@ export async function exportData(env: Env, p: string) {
       p,
     ),
     sql(env, 'SELECT imdb FROM source_accounts WHERE profile=?', p),
-    sql(env, 'SELECT preferences FROM profiles WHERE id=?', p),
+    sql(
+      env,
+      'SELECT preferences,registered_day,installed_day,first_row_day,last_row_day,row_days FROM profiles WHERE id=?',
+      p,
+    ),
     sql(
       env,
       'SELECT source,content_id,id,watched_at FROM history_watches WHERE profile=? ORDER BY watched_at DESC',
       p,
     ),
   ])
-  const profileRow = parts[3].results[0] as { preferences: string } | undefined
+  const profileRow = parts[3].results[0] as
+    | {
+        preferences: string
+        registered_day: number | null
+        installed_day: number | null
+        first_row_day: number | null
+        last_row_day: number | null
+        row_days: number
+      }
+    | undefined
   check(profileRow, 'Session expired.', 401)
+  const date = (d: number | null) => (d == null ? null : new Date(d * 86400000).toISOString().slice(0, 10))
   return Response.json(
     {
       ratings: parts[0].results,
@@ -326,6 +340,17 @@ export async function exportData(env: Env, p: string) {
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
       preferences: JSON.parse(profileRow.preferences),
+      activityUTC: {
+        registered: date(profileRow.registered_day),
+        installed: date(profileRow.installed_day),
+        firstRowServed: date(profileRow.first_row_day),
+        lastRowServed: date(profileRow.last_row_day),
+        recentDays: Array.from({ length: 30 }, (_, i) =>
+          profileRow.last_row_day != null && (profileRow.row_days & (1 << i))
+            ? date(profileRow.last_row_day - i)
+            : null,
+        ).filter(Boolean),
+      },
     },
     { headers: { 'Content-Disposition': 'attachment; filename="reelfern.json"' } },
   )
