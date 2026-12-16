@@ -1,0 +1,45 @@
+name: Deploy ReelFern
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Let an active migration and publish finish. Check the head again inside the lock.
+concurrency:
+  group: reelfern-production
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  production:
+    if: github.repository == 'RahulRex0/reelfern' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: production
+      url: https://reelfern.me
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test -- --maxWorkers=2
+      - name: Type-check and build production assets
+        run: npm run build
+      - name: Migrate D1, deploy and confirm the Worker version
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run deploy:ci
+      - name: Check the public site and manifest
+        run: node scripts/check-production.ts

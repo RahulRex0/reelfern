@@ -219,16 +219,21 @@ See the [integration tests](tests), [browser tests](e2e) and [evaluation and dep
 <details>
 <summary><strong>Automatic releases from main</strong></summary>
 
-To enable [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) for an existing instance, open the `reelfern` Worker's **Settings → Builds**. Connect the repository root to `main`, watch all paths and disable preview builds. Use Node.js 24 and a [user-owned build token](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token) with Workers Scripts edit, D1 edit and Account Settings read on the target account. Cloudflare's default generated token needs D1 edit added before it can apply migrations.
+The [production workflow](.github/workflows/production.yml) runs on pushes to `main`, including merges. [GitHub Actions](https://github.com/RahulRex0/reelfern/actions/workflows/production.yml) queues releases so only one runs at a time. Keep Workers Builds triggers disabled to avoid a second publisher.
 
 | Step | Command |
 | --- | --- |
-| Build | `npm run lint && npm test -- --maxWorkers=2 && npm run build` |
-| Deploy | `npm run deploy:ci` |
+| Install on Node.js 24 | `npm ci` |
+| Check | `npm run lint` and `npm test -- --maxWorkers=2` |
+| Type-check and build | `npm run build` runs `npm run typecheck` and then Vite |
+| Verify bindings, package, migrate and publish | `npm run deploy:ci` |
+| Check public pages and manifest | `node scripts/check-production.ts` |
 
-Once connected, each push or merge to `main` runs the checks before publishing. The deploy step verifies the existing Worker, D1 binding, workflow and production secrets, then applies pending D1 migrations and deploys the Worker and assets. Keep migrations compatible with the previous version in case publishing fails. The Worker version message includes the Git commit SHA.
+The deploy script checks the latest GitHub `main` commit immediately before migrations and again before publishing. A stale checkout, a failed check or a mismatch in the D1 migration history stops the release. Append new numbered SQL files and keep them compatible with the previous Worker. Successful migrations stay applied if a later step fails.
 
-Keep `TMDB_READ_TOKEN` and `HISTORY_ENCRYPTION_KEY` on the Worker. The build uses Cloudflare's deployment credentials and generates its own ignored `wrangler.live.jsonc`. Use the manual setup below for a new instance.
+GitHub's `production` environment accepts only the `main` branch. Store `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as environment secrets. The account token needs Editor on the existing `reelfern` Worker, D1 write for migrations and Account Settings read for the plan check. Keep `TMDB_READ_TOKEN` and `HISTORY_ENCRYPTION_KEY` on the Worker.
+
+After publishing, the workflow checks that the Worker serving 100% of traffic has the full commit SHA in its version message. A failure during this verification or the public site checks occurs after publication. Inspect the active version before retrying or rolling back.
 
 </details>
 
