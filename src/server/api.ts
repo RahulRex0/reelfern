@@ -22,6 +22,7 @@ import {
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
 import { historyStatus, historyStatusQuery, linkHistory, recheckNuvioPin, unlinkHistory } from './history'
+import { installStatus, startCheck, type InstallRecord } from './install'
 import { pickPage } from './catalog'
 import { popular } from './popular'
 
@@ -46,7 +47,7 @@ const stages: Record<string, string> = {
   score: 'Scoring candidates',
   publish: 'Saving your rows',
 }
-async function status(env: Env, p: Profile, csrf: string, origin: string) {
+async function status(env: Env, p: Profile & InstallRecord, csrf: string, origin: string) {
   const prefs: Preferences = JSON.parse(p.preferences)
   // One D1 round trip for counts, progress and all enabled previews, even
   // with four regional rows. Each page uses the same exclusions as the TV.
@@ -103,6 +104,7 @@ async function status(env: Env, p: Profile, csrf: string, origin: string) {
     semantic: Boolean(p.semantic),
     mode: p.mode,
     favorite: p.favorite ?? undefined,
+    install: installStatus(p),
     hasLink: !!p.token,
     linkFingerprint: p.token?.slice(0, 16) ?? null,
     manifest: p.link_token ? manifest(origin, p.link_token) : undefined,
@@ -181,7 +183,11 @@ async function search(env: Env, profileId: string, url: URL) {
 }
 async function readBody(req: Request, url: URL) {
   check(req.headers.get('Origin') === url.origin, 'Use the setup website to make changes.', 403)
-  check(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json', 'Expected JSON.', 415)
+  check(
+    req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json',
+    'Expected JSON.',
+    415,
+  )
   const contentLength = req.headers.get('content-length')
   check(
     contentLength === null || (Number.isFinite(Number(contentLength)) && Number(contentLength) <= 16384),
@@ -232,7 +238,7 @@ export async function api(req: Request, env: Env, url: URL) {
       id = crypto.randomUUID()
       await sql(
         env,
-        'INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day) VALUES(?,?,?,?,?,?,?,?)',
+        'INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day,catalog_tracked) VALUES(?,?,?,?,?,?,?,?,1)',
         id,
         await digest(key),
         await digest(token),
@@ -262,14 +268,21 @@ export async function api(req: Request, env: Env, url: URL) {
   const sid = req.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-reelfern=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1]
   check(sid, 'Sign in to continue.', 401)
   const hash = await digest(sid)
+  // Frequent verification polls only need this link's receipt. Avoid loading
+  // the library, sources, private link value or any recommendations.
+  const poll = !post && path === '/api/install'
+  const fields = poll
+    ? 'p.token,p.install_started_at,p.install_manifest_at,p.install_attempt_at,p.install_outcome,p.install_row_at'
+    : 'p.*'
   const p = await sql(
     env,
-    `SELECT p.* FROM sessions s JOIN profiles p ON p.id=s.profile WHERE s.digest=? AND s.expires>? AND p.fixture=?`,
+    `SELECT ${fields} FROM sessions s JOIN profiles p ON p.id=s.profile WHERE s.digest=? AND s.expires>? AND p.fixture=?`,
     hash,
     now,
     Number(fixture(env)),
-  ).first<Profile>()
+  ).first<Profile & InstallRecord>()
   check(p, 'Session expired.', 401)
+  if (poll) return Response.json(installStatus(p))
   const csrf = await digest(`csrf:${sid}`)
   if (!post) {
     if (path === '/api/status') return status(env, p, csrf, url.origin)
@@ -294,7 +307,8 @@ export async function api(req: Request, env: Env, url: URL) {
     const token = path.endsWith('rotate') ? random() : null
     await sql(
       env,
-      'UPDATE profiles SET token=?,link_token=? WHERE id=?',
+      `UPDATE profiles SET token=?,link_token=?,install_started_at=NULL,install_manifest_at=NULL,
+         install_attempt_at=NULL,install_outcome=NULL,install_row_at=NULL WHERE id=?`,
       token ? await digest(token) : null,
       token,
       p.id,
@@ -307,6 +321,7 @@ export async function api(req: Request, env: Env, url: URL) {
     'Too many updates. Try again in a minute.',
     429,
   )
+  if (path === '/api/install') return startCheck(env, p, b.linkFingerprint, now)
   if (importing) {
     check(
       await spend(env, 'imports', importBudget, day),

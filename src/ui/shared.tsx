@@ -66,11 +66,13 @@ export function Secret({
   value,
   copy,
   masked = true,
+  onCopied,
 }: {
   label: string
   value: string
   copy: string
   masked?: boolean
+  onCopied?: () => void
 }) {
   const field = useRef<HTMLInputElement>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -81,6 +83,8 @@ export function Secret({
     window.clearTimeout(timer.current)
     try {
       await navigator.clipboard.writeText(value)
+      if (!field.current) return
+      onCopied?.()
       setResult('Copied')
       timer.current = window.setTimeout(() => setResult(''), 3500)
     } catch {

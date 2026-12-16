@@ -20,7 +20,7 @@ import { api, dateLabel, Profile, RequestError, Secret, useProfile, views, type 
 import { Ratings } from './ratings'
 import { useQuickRatings } from './quick-ratings'
 import { Rows } from './rows'
-import { Account, Install } from './access'
+import { Account, Install, preparingLink, readyRows } from './access'
 import './style.css'
 
 const storageKey = 'reelfern-manifest'
@@ -129,14 +129,21 @@ function App() {
     },
     [signOut, remember],
   )
+  const reloadProfile = useCallback(() => {
+    if (!active.current && session.current) void reload()
+  }, [reload])
+  const post = useCallback(
+    <T,>(path: string, body: unknown = {}) => api<T>(path, body, status?.csrf),
+    [status?.csrf],
+  )
   useEffect(() => {
     void reload()
     const check = () => {
-      if (!document.hidden && !active.current && session.current) void reload()
+      if (!document.hidden) reloadProfile()
     }
     document.addEventListener('visibilitychange', check)
     return () => document.removeEventListener('visibilitychange', check)
-  }, [reload])
+  }, [reload, reloadProfile])
   const polling = !!(status?.progress || status?.nuvio.syncing || status?.stremio.syncing) && !status?.retryAt
   useEffect(() => {
     if (!polling) return
@@ -210,30 +217,31 @@ function App() {
     )
   }
   const signedIn = !!status
-  const keyBanner = key && status ? (
-    <section className="panel key-banner stack tight" aria-label="Save your recovery key">
-      <div className="between wrapline">
-        <div className="line">
-          <KeyRound className="accent" />
-          <h2>Save your recovery key</h2>
+  const keyBanner =
+    key && status ? (
+      <section className="panel key-banner stack tight" aria-label="Save your recovery key">
+        <div className="between wrapline">
+          <div className="line">
+            <KeyRound className="accent" />
+            <h2>Save your recovery key</h2>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setKey('')
+            }}
+          >
+            I’ve saved my key <ArrowRight />
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setKey('')
-          }}
-        >
-          I’ve saved my key <ArrowRight />
-        </button>
-      </div>
-      <p className="small">
-        Save this key in a password manager before signing out. You can start importing ratings or linking your
-        TV right below.
-      </p>
-      <Secret label="Recovery key" value={key} copy="Copy key" />
-    </section>
-  ) : null
+        <p className="small">
+          Save this key in a password manager before signing out. You can start importing ratings or linking
+          your TV right below.
+        </p>
+        <Secret label="Recovery key" value={key} copy="Copy key" />
+      </section>
+    ) : null
   return (
     <>
       <header className="site wrap">
@@ -253,7 +261,7 @@ function App() {
                   disabled={busy}
                   onClick={() => go(item)}
                 >
-                  <Icon />
+                  {item === 'Install' && preparingLink(status) ? <LoaderCircle className="spin" /> : <Icon />}
                   {item}
                 </button>
               )
@@ -349,10 +357,8 @@ function App() {
               run,
               signOut,
               ratingWrites,
-              reload: () => {
-                if (!active.current && session.current) void reload()
-              },
-              post: (path, body = {}) => api(path, body, status.csrf),
+              reload: reloadProfile,
+              post,
             }}
           >
             <div className="stack">
@@ -373,9 +379,9 @@ function App() {
           <summary>Privacy &amp; credits</summary>
           <p>
             ReelFern keeps ratings, watched and hidden IDs, preferences, source connections and generated rows
-            in Cloudflare D1. Your CSV stays on this device. Searching and matching send movie titles or IDs to
-            TMDB. Poster images load from TMDB. Anyone with a TV link can view the rows. Keep both your link and
-            recovery key private.
+            in Cloudflare D1. Your CSV stays on this device. Searching and matching send movie titles or IDs
+            to TMDB. Poster images load from TMDB. Anyone with a TV link can view the rows. Keep both your
+            link and recovery key private.
           </p>
           <p>
             When you save a rating, ReelFern records which screen you used so we can count ratings by screen.
@@ -384,7 +390,10 @@ function App() {
           <p>
             To measure usage, ReelFern saves the dates you joined, first fetched your private add-on manifest,
             and first and last received movie rows, plus up to 30 days of activity ending on the last such
-            date. These counts can include automatic loads. They exclude titles and playback.
+            date. ReelFern also records the first observed movie row request outcome and which outcomes have
+            occurred, including empty rows and errors. To check delivery, it keeps times for the current TV
+            link’s check, link opening, row request and movie delivery. These events can include automatic
+            loads and exclude device IDs, movie titles and playback.
           </p>
           <p>
             You can export or delete your profile from Account. This catalog add-on leaves playback to your
@@ -472,8 +481,7 @@ const SAMPLES = {
         title: 'The Holdovers',
         year: '2023',
         genres: 'Comedy · Drama',
-        reason:
-          'An exploratory change of pace centered on sharp dialogue, warmth, and unlikely mentorship.',
+        reason: 'An exploratory change of pace centered on sharp dialogue, warmth, and unlikely mentorship.',
       },
       {
         title: 'Anatomy of a Fall',
@@ -533,8 +541,8 @@ function Welcome({
           </h1>
           <p>
             Turn your IMDb ratings, Stremio, and Nuvio watch history into personal movie rows on your TV.
-            Already-watched films stay hidden, every pick explains why it fits, and catalogs focus on
-            movies only (TV series are not included yet).
+            Already-watched films stay hidden, every pick explains why it fits, and catalogs focus on movies
+            only (TV series are not included yet).
           </p>
           <button className="primary cta" type="button" disabled={busy} onClick={() => enter()}>
             Create profile {busy ? <LoaderCircle className="spin" /> : <ArrowRight />}
@@ -564,7 +572,9 @@ function Welcome({
         <div>
           <TvMinimal />
           <h2>Connect your TV</h2>
-          <p>Copy or scan one link into Stremio or Nuvio. Your rows refresh automatically while you’re away.</p>
+          <p>
+            Copy or scan one link into Stremio or Nuvio. Your rows refresh automatically while you’re away.
+          </p>
         </div>
       </section>
       <section className="panel stack sample-section" aria-label="Interactive sample preview">
@@ -575,12 +585,7 @@ function Welcome({
           </div>
           <div className="switch sample-switch">
             {(Object.keys(SAMPLES) as (keyof typeof SAMPLES)[]).map((id) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={sample === id}
-                onClick={() => setSample(id)}
-              >
+              <button key={id} type="button" aria-pressed={sample === id} onClick={() => setSample(id)}>
                 {SAMPLES[id].label}
               </button>
             ))}
@@ -608,6 +613,8 @@ function Dashboard({ view }: { view: View }) {
   const { status, busy, run, post, go } = useProfile()
   const quick = useQuickRatings()
   const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
+  const preparing = view === 'Install' && preparingLink(status)
+  const available = readyRows(status)
   return (
     <div className="stack dashboard">
       {status.fixture && (
@@ -626,7 +633,7 @@ function Dashboard({ view }: { view: View }) {
             }[view]
           }
         </h1>
-        {progress && !retryAt ? (
+        {preparing ? null : progress && !retryAt ? (
           <span className="line small" role="status" aria-live="polite">
             <RefreshCw className="spin" />
             {view === 'Ratings' ? 'Updating…' : 'Updating automatically…'}
@@ -643,27 +650,39 @@ function Dashboard({ view }: { view: View }) {
         )}
       </div>
       <div className="status">
-        <div className="stats" aria-live="polite">
-          <span>
-            <b>{counts.movies}</b> movie{counts.movies !== 1 && 's'}
-          </span>
-          <span>
-            <b>{counts.scored}</b> scored
-          </span>
-          <span>
-            <b>{counts.unresolved}</b> unresolved
-          </span>
-          {status.stremio.name && (
+        {view === 'Install' ? (
+          <div className="stats" aria-live="polite">
+            {preparing ? (
+              <span>Preparing movie rows</span>
+            ) : (
+              <span>
+                <b>{available}</b> movie {available === 1 ? 'row' : 'rows'} ready
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="stats" aria-live="polite">
             <span>
-              <b>{status.stremio.watched}</b> watched on Stremio
+              <b>{counts.movies}</b> movie{counts.movies !== 1 && 's'}
             </span>
-          )}
-          {status.nuvio.name && (
             <span>
-              <b>{status.nuvio.watched}</b> watched on Nuvio
+              <b>{counts.scored}</b> scored
             </span>
-          )}
-        </div>
+            <span>
+              <b>{counts.unresolved}</b> unresolved
+            </span>
+            {status.stremio.name && (
+              <span>
+                <b>{status.stremio.watched}</b> watched on Stremio
+              </span>
+            )}
+            {status.nuvio.name && (
+              <span>
+                <b>{status.nuvio.watched}</b> watched on Nuvio
+              </span>
+            )}
+          </div>
+        )}
         <div className="timing">
           <span>
             {progress || (lastUpdate ? `Updated ${dateLabel(lastUpdate)}` : 'Awaiting first update')}
@@ -698,7 +717,7 @@ function Dashboard({ view }: { view: View }) {
       ) : view === 'My rows' ? (
         <Rows />
       ) : view === 'Install' ? (
-        <Install />
+        <Install key={status.linkFingerprint} />
       ) : (
         <Account />
       )}

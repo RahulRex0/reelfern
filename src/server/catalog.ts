@@ -1,7 +1,16 @@
 import { matchesCountry } from '../engine/country'
 import { ROW_SIZE } from '../engine'
-import { regionOf, rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
-import { check, day, digest, excluded, fixture, sql, type Profile } from './common'
+import {
+  regionOf,
+  rowLabel,
+  shelfKey,
+  type CatalogOutcome,
+  type Preferences,
+  type RowId,
+  type SavedPick,
+} from '../shared/types'
+import { observe, type InstallRecord } from './install'
+import { ApiError, check, digest, excluded, fixture, sql, type Profile } from './common'
 
 const pageSize = 20
 const addon = {
@@ -48,36 +57,6 @@ export function pickPage(env: Env, p: Profile, prefs: Preferences, row: RowId, s
   }
   return { query, read }
 }
-// Record at most one write per active profile per UTC day. Concurrent rows
-// can arrive together. Recompute against the current row inside the UPDATE.
-async function markActivity(env: Env, id: string, today: number) {
-  try {
-    await sql(
-      env,
-      `UPDATE profiles SET installed_day=coalesce(installed_day,?1),
-         first_row_day=coalesce(first_row_day,?1),
-         row_days=((row_days << min(30,?1-coalesce(last_row_day,?1))) & 1073741823) | 1,
-         last_row_day=?1
-       WHERE id=?2 AND fixture=0 AND (last_row_day IS NULL OR last_row_day<?1)`,
-      today,
-      id,
-    ).run()
-  } catch {
-    // Best effort. Do not leak private URLs or fail a catalog if D1 is busy.
-  }
-}
-async function markInstalled(env: Env, id: string, today: number) {
-  try {
-    await sql(
-      env,
-      'UPDATE profiles SET installed_day=?1 WHERE id=?2 AND fixture=0 AND installed_day IS NULL',
-      today,
-      id,
-    ).run()
-  } catch {
-    // Best effort. Never fail manifest delivery if D1 is busy.
-  }
-}
 export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, 'waitUntil'>) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   check(request.method === 'GET', 'Read only.', 405)
@@ -97,15 +76,29 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   check(match, 'Unknown link.', 404)
   if (match[2] === 'configure')
     return new Response(null, { status: 303, headers: { Location: '/configure' } })
+  const at = Date.now()
   const profile = await sql(
     env,
-    'SELECT id,preferences,active,mode,favorite,installed_day,last_row_day FROM profiles WHERE token=? AND fixture=?',
+    `SELECT id,token,preferences,active,mode,favorite,last_row_day,catalog_flags,
+      install_started_at,install_manifest_at,install_row_at,install_outcome
+     FROM profiles WHERE token=? AND fixture=?`,
     await digest(match[1]),
     Number(fixture(env)),
-  ).first<Profile>()
+  ).first<Profile & InstallRecord>()
   check(profile, 'Unknown link.', 404)
-  const prefs: Preferences = JSON.parse(profile.preferences)
+  const record = async (event: CatalogOutcome | 'manifest', openingPage = true) => {
+    // Keep delivery independent of analytics availability.
+    try {
+      const pending = observe(env, profile, event, at, openingPage)
+      if (!pending) return
+      if (ctx) ctx.waitUntil(pending.catch(() => {}))
+      else await pending
+    } catch {
+      // Retry on the next real request. Never log private links.
+    }
+  }
   if (match[2] === 'manifest.json') {
+    const prefs: Preferences = JSON.parse(profile.preferences)
     const response = Response.json({
       ...addon,
       description: `Your personal movie recommendation rows (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
@@ -121,45 +114,48 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
         extra: [{ name: 'skip', isRequired: false }],
       })),
     })
-    if (!env.FIXTURES && profile.installed_day == null) {
-      const pending = markInstalled(env, profile.id, Math.floor(Date.now() / day))
-      if (ctx) ctx.waitUntil(pending)
-      else await pending
-    }
+    await record('manifest')
     return response
   }
-  const path = /^catalog\/movie\/([^/]+?)(?:\/([^/]+))?\.json$/.exec(match[2])
-  check(path, 'Unknown resource.', 404)
-  let row: RowId, extra: string
+  let openingPage = true
+  if (!match[2].startsWith('catalog/')) throw new ApiError('Unknown resource.', 404)
   try {
-    row = decodeURIComponent(path[1]) as RowId
-    extra = decodeURIComponent(path[2] ?? 'skip=0')
-  } catch {
-    return Response.json({ error: 'Invalid encoding.' }, { status: 400 })
+    const prefs: Preferences = JSON.parse(profile.preferences)
+    const path = /^catalog\/movie\/([^/]+?)(?:\/([^/]+))?\.json$/.exec(match[2])
+    check(path, 'Unknown resource.', 404)
+    let row: RowId, extra: string
+    try {
+      row = decodeURIComponent(path[1]) as RowId
+      extra = decodeURIComponent(path[2] ?? 'skip=0')
+    } catch {
+      throw new ApiError('Invalid encoding.')
+    }
+    check(/^skip=\d{1,10}$/.test(extra), 'Invalid offset.')
+    const skip = Number(extra.slice(5))
+    openingPage = skip === 0
+    check(prefs.rows.includes(row), 'Unknown shelf.', 404)
+    if (!profile.active || skip >= ROW_SIZE) {
+      if (openingPage) await record('preparing')
+      return Response.json({ metas: [] })
+    }
+    const picks = pickPage(env, profile, prefs, row, skip)
+    const page = picks.read(await picks.query.all())
+    const response = Response.json({
+      metas: page.map((m) => ({
+        id: m.id,
+        type: 'movie',
+        name: m.name,
+        poster: new URL(m.poster, url.origin).href,
+        posterShape: 'poster',
+        releaseInfo: m.release.slice(0, 4),
+        released: `${m.release}T00:00:00.000Z`,
+        genres: m.genres,
+      })),
+    })
+    await record(page.length ? 'served' : 'empty', openingPage)
+    return response
+  } catch (error) {
+    await record('failed', openingPage)
+    throw error
   }
-  check(prefs.rows.includes(row), 'Unknown shelf.', 404)
-  check(/^skip=\d{1,10}$/.test(extra), 'Invalid offset.')
-  const skip = Number(extra.slice(5))
-  if (!profile.active || skip >= ROW_SIZE) return Response.json({ metas: [] })
-  const picks = pickPage(env, profile, prefs, row, skip)
-  const page = picks.read(await picks.query.all())
-  const response = Response.json({
-    metas: page.map((m) => ({
-      id: m.id,
-      type: 'movie',
-      name: m.name,
-      poster: new URL(m.poster, url.origin).href,
-      posterShape: 'poster',
-      releaseInfo: m.release.slice(0, 4),
-      released: `${m.release}T00:00:00.000Z`,
-      genres: m.genres,
-    })),
-  })
-  const today = Math.floor(Date.now() / day)
-  if (!env.FIXTURES && page.length && (profile.last_row_day == null || profile.last_row_day < today)) {
-    const pending = markActivity(env, profile.id, today)
-    if (ctx) ctx.waitUntil(pending)
-    else await pending
-  }
-  return response
 }

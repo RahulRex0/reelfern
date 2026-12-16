@@ -2,9 +2,11 @@ import { env } from 'cloudflare:workers'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fixtureMovie } from '../src/engine/fixtures'
 import { day, digest, sql } from '../src/server/common'
-import type { Status } from '../src/shared/types'
+import type { InstallStatus, Status } from '../src/shared/types'
 import worker from '../src/worker'
 import { meter } from './meter'
+import { startCheck } from '../src/server/install'
+import type { Profile } from '../src/server/common'
 
 const origin = 'http://localhost'
 const start = Date.UTC(2026, 11, 15)
@@ -77,6 +79,9 @@ async function setup(fixture = false) {
     post,
     catalog,
     activity,
+    install: async () => (await (await request('/api/install', cookie)).json()) as InstallStatus,
+    outcomes: () =>
+      sql(env, 'SELECT catalog_tracked,catalog_first,catalog_flags FROM profiles WHERE id=?', id).first(),
     publish,
     pending,
     flush,
@@ -125,6 +130,8 @@ it('records private manifest install once without counting rows, and ignores pub
   expect(await (await h.catalog('for-you/skip=24')).json()).toEqual({ metas: [] })
   expect((await h.catalog('for-you/skip=-1')).status).toBe(400)
   expect((await h.catalog('unknown')).status).toBe(404)
+  await h.flush()
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'preparing', catalog_flags: 7 })
   expect((await h.post('revoke')).status).toBe(200)
   expect((await h.catalog()).status).toBe(404)
   expect(h.pending).toHaveLength(0)
@@ -277,4 +284,162 @@ it('exposes no admin report to anonymous requests, invalid sessions or signed-in
       expect(await response.json()).toEqual({ error: expect.any(String) })
     }
   }
+})
+
+it('checks a link without creating a signal and requires fresh delivery for another check', async () => {
+  const h = await setup()
+  const { linkFingerprint, install } = await h.current()
+  const initial = {
+    linkFingerprint,
+    startedAt: null,
+    manifestAt: null,
+    rowAt: null,
+    outcome: null,
+    attemptAt: null,
+    now: start,
+  }
+  expect(install).toEqual(initial)
+  expect(await h.install()).toEqual(initial)
+  expect((await h.request('/api/install')).status).toBe(401)
+  expect((await h.request('/api/install', h.cookie, { linkFingerprint })).status).toBe(403)
+  expect((await h.post('install', { linkFingerprint: 'old' })).status).toBe(409)
+  expect(await (await h.post('install', { linkFingerprint })).json()).toEqual({
+    ...initial,
+    startedAt: start,
+  })
+  const before = { ...h.counts }
+  expect(await h.install()).toEqual({ ...initial, startedAt: start })
+  expect(h.counts.statements - before.statements).toBe(1)
+  expect(h.counts.writes - before.writes).toBe(0)
+  expect(await h.activity()).toEqual({ registered_day: first, ...empty })
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_flags: 0, catalog_first: null })
+  h.clock.mockReturnValue(start + 1000)
+  await h.request(h.manifest)
+  await h.flush()
+  expect(await h.install()).toMatchObject({ manifestAt: start + 1000, rowAt: null, outcome: null })
+  await h.catalog()
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'preparing', attemptAt: start + 1000, rowAt: null })
+  await h.publish()
+  h.clock.mockReturnValue(start + 2000)
+  await h.catalog('because')
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'empty', rowAt: null })
+  await h.catalog('for-you/skip=0')
+  await h.flush()
+  await h.catalog('unknown')
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'served', rowAt: start + 2000 })
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'preparing', catalog_flags: 15 })
+  h.clock.mockReturnValue(start + 3000)
+  expect((await h.post('install', { linkFingerprint })).status).toBe(200)
+  expect(await h.install()).toMatchObject({
+    startedAt: start + 3000,
+    manifestAt: null,
+    rowAt: null,
+    outcome: null,
+  })
+  expect(await h.activity()).toMatchObject({ first_row_day: first, row_days: 1 })
+  await h.catalog('because')
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'empty', rowAt: null })
+  h.clock.mockReturnValue(start + 4000)
+  await h.catalog()
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'served', rowAt: start + 4000, manifestAt: null })
+  expect(await h.activity()).toMatchObject({ first_row_day: first, row_days: 1 })
+  const report = (await (await h.request('/api/export', h.cookie)).json()) as { catalogActivity: unknown }
+  expect(report.catalogActivity).toMatchObject({
+    firstRecordedOutcome: 'preparing',
+    recordedOutcomes: ['preparing', 'empty', 'failed', 'served'],
+    currentLinkCheck: { rowAt: start + 4000 },
+  })
+  expect(JSON.stringify(report)).not.toContain(linkFingerprint)
+  const rotated = (await (await h.post('rotate')).json()) as { manifest: string }
+  expect(await h.install()).toMatchObject({
+    startedAt: null,
+    manifestAt: null,
+    rowAt: null,
+    attemptAt: null,
+    outcome: null,
+  })
+  expect((await h.post('install', { linkFingerprint })).status).toBe(409)
+  expect((await h.request(h.manifest)).status).toBe(404)
+  expect((await h.request(rotated.manifest)).status).toBe(200)
+  await h.flush()
+  expect(await h.install()).toMatchObject({ manifestAt: start + 4000, rowAt: null })
+  await h.post('revoke')
+  expect(await h.install()).toMatchObject({ manifestAt: null, rowAt: null, linkFingerprint: null })
+  expect(await h.outcomes()).toMatchObject({ catalog_flags: 15 })
+})
+
+it('separates pagination, first-page failures, empty replies and retries without inflating signups', async () => {
+  const h = await setup()
+  await h.publish()
+  await h.catalog('for-you/skip=24')
+  await h.catalog('because/skip=20')
+  await h.catalog('unknown/skip=20')
+  expect(h.pending).toHaveLength(0)
+  expect(await h.outcomes()).toMatchObject({ catalog_first: null, catalog_flags: 0 })
+  expect((await h.catalog('unknown')).status).toBe(404)
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'failed', rowAt: null })
+  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 4 })
+  await h.catalog('unknown')
+  expect(h.pending).toHaveLength(0)
+  await h.catalog('because')
+  await h.flush()
+  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 6 })
+  expect(await h.activity()).toEqual({ registered_day: first, ...empty })
+  await Promise.all([h.catalog(), h.catalog(), h.catalog('because')])
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'served', rowAt: start })
+  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 14 })
+  expect(await h.activity()).toMatchObject({ first_row_day: first, row_days: 1 })
+})
+
+it('keeps legacy gaps unknown and detects an empty-only first page even for a previously seen manifest', async () => {
+  const h = await setup()
+  await sql(env, 'UPDATE profiles SET catalog_tracked=0,installed_day=? WHERE id=?', first, h.id).run()
+  await h.request(h.manifest)
+  await h.flush()
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 0, catalog_first: null, catalog_flags: 0 })
+  await h.publish()
+  await h.catalog('because')
+  await h.flush()
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 0, catalog_first: 'empty', catalog_flags: 2 })
+  expect(await h.install()).toMatchObject({ outcome: 'empty', rowAt: null })
+})
+
+it('keeps a delivery received while a verification POST is still starting', async () => {
+  const h = await setup()
+  const p = await sql(env, 'SELECT * FROM profiles WHERE id=?', h.id).first<Profile>()
+  if (!p) throw new Error('Missing test profile')
+  const { linkFingerprint } = await h.current()
+  h.clock.mockReturnValue(start + 250)
+  await h.publish()
+  await h.request(h.manifest)
+  await h.catalog()
+  await h.flush()
+  const reply = await startCheck(env, p, linkFingerprint, start)
+  expect(await reply.json()).toMatchObject({
+    startedAt: start,
+    manifestAt: start + 250,
+    rowAt: start + 250,
+    outcome: 'served',
+  })
+  expect(await h.install()).toMatchObject({ rowAt: start + 250 })
+})
+
+it('records an internal catalog failure without exposing details or counting a delivery', async () => {
+  const h = await setup()
+  await h.publish()
+  await sql(env, "UPDATE shelves SET picks='invalid' WHERE profile=?", h.id).run()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const response = await h.catalog()
+  expect(response.status).toBe(503)
+  await h.flush()
+  expect(await h.install()).toMatchObject({ outcome: 'failed', rowAt: null })
+  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 4 })
+  expect(await h.activity()).toEqual({ registered_day: first, ...empty })
 })

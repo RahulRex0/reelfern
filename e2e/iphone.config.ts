@@ -9,7 +9,7 @@ const fixture = `.wrangler/iphone-fixture-${process.pid}`
 export default defineConfig({
   testDir: '.',
   outputDir: '../.wrangler/iphone-results',
-  testMatch: 'setup.spec.ts',
+  testMatch: ['setup.spec.ts', 'install.spec.ts'],
   grep: /phone-sized|blocked sign-in cookie/,
   workers: 1,
   timeout: 60_000,

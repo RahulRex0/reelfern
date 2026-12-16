@@ -102,7 +102,20 @@ export interface HistoryStatus {
   pending: number
   syncing: boolean
 }
+export type CatalogOutcome = 'preparing' | 'empty' | 'failed' | 'served'
+
+export interface InstallStatus {
+  linkFingerprint: string | null
+  startedAt: number | null
+  manifestAt: number | null
+  attemptAt: number | null
+  outcome: CatalogOutcome | null
+  rowAt: number | null
+  now: number
+}
+
 export interface Status {
+  install: InstallStatus
   csrf: string
   fixture: boolean
   tmdb: boolean

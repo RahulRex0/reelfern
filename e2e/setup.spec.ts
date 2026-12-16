@@ -159,7 +159,7 @@ test('phone-sized setup, IMDb fallback, file picker, manual override and recover
   await expect(score).toHaveValue('8')
   await expect(page.locator('.record').getByText('Watched', { exact: true })).toBeVisible()
   await button(page, 'Install').click()
-  await expect(page.getByLabel('Manifest URL', { exact: true })).toHaveValue(/\/manifest\.json$/)
+  await expect(page.getByLabel('Manifest URL', { exact: true })).toHaveValue(/\/manifest\.json$/, { timeout: 25000 })
   await fits(page)
   await remove(page)
 })

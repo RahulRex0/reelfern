@@ -488,6 +488,35 @@ button.cta {
 .secret [role="status"]:empty {
   display: none;
 }
+.link-feedback {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid #375b48;
+  background: #142b22;
+  border-radius: 14px;
+  color: var(--green);
+}
+.link-feedback.caution {
+  color: var(--warn);
+  background: #2b241d;
+  border-color: #65482b;
+}
+.link-feedback > svg {
+  width: 22px;
+  height: 22px;
+  align-self: start;
+  margin-top: 2px;
+}
+.link-feedback .small {
+  color: #c6d3cd;
+  margin-top: 3px;
+}
+.link-help {
+  margin-top: 12px;
+}
 .qr-wrap {
   display: flex;
   align-items: center;
@@ -905,6 +934,14 @@ td small,
   }
 }
 @media (max-width: 660px) {
+  .link-feedback {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 13px;
+    gap: 10px;
+  }
+  .link-feedback > button {
+    grid-column: 1 / -1;
+  }
   .wrap {
     width: calc(100% - 36px);
   }

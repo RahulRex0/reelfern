@@ -18,6 +18,8 @@ import {
   visible,
 } from './common'
 
+import { outcomeBits, type InstallRecord } from './install'
+
 const ratingOrigins = new Set(['popular', 'rows', 'manual', 'library'])
 
 export const dirty = (env: Env, p: string) =>
@@ -50,7 +52,8 @@ export async function edit(env: Env, p: string, b: Record<string, unknown>) {
       data: string | null
       expires: number
     }>()
-    const cachedMovie = cached && tt.test(cached.id) && cached.data ? (JSON.parse(cached.data) as Movie) : null
+    const cachedMovie =
+      cached && tt.test(cached.id) && cached.data ? (JSON.parse(cached.data) as Movie) : null
     if (cachedMovie && cached && cached.expires > Date.now()) {
       targetId = cached.id
       resolvedName = cachedMovie.name
@@ -419,7 +422,9 @@ export async function exportData(env: Env, p: string) {
     sql(env, 'SELECT imdb FROM source_accounts WHERE profile=?', p),
     sql(
       env,
-      'SELECT preferences,registered_day,installed_day,first_row_day,last_row_day,row_days FROM profiles WHERE id=?',
+      `SELECT preferences,registered_day,installed_day,first_row_day,last_row_day,row_days,
+        catalog_tracked,catalog_first,catalog_flags,install_started_at,install_manifest_at,
+        install_attempt_at,install_outcome,install_row_at FROM profiles WHERE id=?`,
       p,
     ),
     sql(
@@ -429,14 +434,14 @@ export async function exportData(env: Env, p: string) {
     ),
   ])
   const profileRow = parts[3].results[0] as
-    | {
+    | (InstallRecord & {
         preferences: string
         registered_day: number | null
         installed_day: number | null
         first_row_day: number | null
         last_row_day: number | null
         row_days: number
-      }
+      })
     | undefined
   check(profileRow, 'Session expired.', 401)
   const date = (d: number | null) => (d == null ? null : new Date(d * 86400000).toISOString().slice(0, 10))
@@ -447,13 +452,27 @@ export async function exportData(env: Env, p: string) {
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
       preferences: JSON.parse(profileRow.preferences),
+      catalogActivity: {
+        trackedFromFirstSignal: Boolean(profileRow.catalog_tracked),
+        firstRecordedOutcome: profileRow.catalog_first,
+        recordedOutcomes: Object.entries(outcomeBits)
+          .filter(([, bit]) => profileRow.catalog_flags & bit)
+          .map(([outcome]) => outcome),
+        currentLinkCheck: {
+          startedAt: profileRow.install_started_at,
+          manifestAt: profileRow.install_manifest_at,
+          attemptAt: profileRow.install_attempt_at,
+          outcome: profileRow.install_outcome,
+          rowAt: profileRow.install_row_at,
+        },
+      },
       activityUTC: {
         registered: date(profileRow.registered_day),
         installed: date(profileRow.installed_day),
         firstRowServed: date(profileRow.first_row_day),
         lastRowServed: date(profileRow.last_row_day),
         recentDays: Array.from({ length: 30 }, (_, i) =>
-          profileRow.last_row_day != null && (profileRow.row_days & (1 << i))
+          profileRow.last_row_day != null && profileRow.row_days & (1 << i)
             ? date(profileRow.last_row_day - i)
             : null,
         ).filter(Boolean),

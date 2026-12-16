@@ -1,11 +1,20 @@
-import { useState } from 'react'
-import { Download, KeyRound, LogOut, RefreshCw, Trash2, Unlink } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import {
+  Download,
+  KeyRound,
+  LoaderCircle,
+  LogOut,
+  RefreshCw,
+  Trash2,
+  TriangleAlert,
+  Unlink,
+} from 'lucide-react'
+import type { Status } from '../shared/types'
+import { DeliveryStatus, useInstallCheck } from './install-check'
 import { qrMatrix } from './qr'
 import { dateLabel, Secret, useProfile } from './shared'
 
-function QrCode({ value, label }: { value: string; label: string }) {
-  const matrix = qrMatrix(value)
-  if (!matrix) return null
+function QrCode({ matrix, label }: { matrix: boolean[][]; label: string }) {
   const n = matrix.length
   const cells: string[] = []
   for (let r = 0; r < n; r++) {
@@ -30,8 +39,18 @@ function QrCode({ value, label }: { value: string; label: string }) {
   )
 }
 
+// The authenticated preview uses the same enabled rows and exclusions as the
+// add-on. An existing row remains available during a background refresh.
+export function readyRows(status: Status) {
+  return status.preferences.rows.filter((row) => status.preview[row]?.length).length
+}
+
+export function preparingLink(status: Status) {
+  return !!status.progress && !status.retryAt && !status.error && !readyRows(status)
+}
+
 export function Install() {
-  const { manifest, remember, post, run, busy, status } = useProfile()
+  const { manifest, remember, post, run, busy, status, go } = useProfile()
   function rotate() {
     if (
       status.hasLink &&
@@ -52,27 +71,71 @@ export function Install() {
       remember('')
     }, 'TV link revoked.')
   }
-  const ready = manifest.startsWith('https://') && !status.fixture
+  const movies = readyRows(status) > 0
+  const showLink =
+    movies && status.hasLink && !!manifest && (!status.manifest || status.manifest === manifest)
+  const qr = useMemo(() => (showLink ? qrMatrix(manifest) : null), [showLink, manifest])
+  const verify = showLink && !status.fixture
+  const ready = verify && manifest.startsWith('https://')
+  const delivery = useInstallCheck(verify)
+  const revokeButton = status.hasLink && (
+    <button type="button" className="danger" disabled={busy} onClick={revoke}>
+      <Unlink /> Revoke link
+    </button>
+  )
   return (
     <div className="stack">
       <section className="panel stack">
         <h2>TV link</h2>
-        <p>
-          Install this link in Stremio or Nuvio to show your movie rows. The link stays the same when your
-          picks update.
-        </p>
-        {manifest ? (
-          <div className="qr-wrap">
-            <div className="stack tight qr-copy">
-              <Secret key={manifest} label="Manifest URL" value={manifest} copy="Copy link" masked={false} />
+        {preparingLink(status) ? (
+          <div className="link-feedback" role="status">
+            <LoaderCircle className="spin" />
+            <div>
+              <strong>Preparing your TV link…</strong>
+              <p className="small">Your link will appear here as soon as your first movie row is ready.</p>
+            </div>
+          </div>
+        ) : !movies ? (
+          <div className="link-feedback caution">
+            <TriangleAlert />
+            <div role="status">
+              <strong>No movies ready yet</strong>
               <p className="small">
-                {qrMatrix(manifest)
-                  ? 'Scan the QR code with your phone to open or paste this link in Stremio or Nuvio.'
-                  : 'Copy or paste this link in Stremio or Nuvio.'}
+                {status.retryAt
+                  ? `Try Refresh from ${dateLabel(status.retryAt)}.`
+                  : 'Use Refresh above to try again, or enable more movie rows in My rows.'}
               </p>
             </div>
-            <QrCode value={manifest} label="QR code for TV manifest URL" />
+            <button type="button" disabled={busy} onClick={() => go('My rows')}>
+              Review rows
+            </button>
           </div>
+        ) : showLink ? (
+          <>
+            <p>
+              Install this link in Stremio or Nuvio to show your movie rows. The link stays the same when your
+              picks update.
+            </p>
+            <div className="qr-wrap">
+              <div className="stack tight qr-copy">
+                <Secret
+                  key={manifest}
+                  label="Manifest URL"
+                  value={manifest}
+                  copy="Copy link"
+                  masked={false}
+                  onCopied={delivery.start}
+                />
+                <p className="small">
+                  {qr
+                    ? 'Scan the QR code or copy the link, then paste it in Stremio or Nuvio and choose Install.'
+                    : 'Copy or paste this link in Stremio or Nuvio.'}
+                </p>
+              </div>
+              {qr && <QrCode matrix={qr} label="QR code for TV manifest URL" />}
+            </div>
+            {verify && <DeliveryStatus {...delivery} />}
+          </>
         ) : (
           <p className="warning">
             {status.hasLink
@@ -80,20 +143,25 @@ export function Install() {
               : 'No active TV link. Generate one to install ReelFern.'}
           </p>
         )}
-        {manifest && !ready && (
+        {showLink && !ready && (
           <p className="warning">Local preview only. Installation requires a live HTTPS address.</p>
         )}
-        <div className="line wrapline">
-          <button type="button" disabled={busy} onClick={rotate}>
-            <RefreshCw />
-            {status.hasLink ? 'Replace link' : 'Generate link'}
-          </button>
-          {status.hasLink && (
-            <button type="button" className="danger" disabled={busy} onClick={revoke}>
-              <Unlink /> Revoke link
+        {movies ? (
+          <div className="line wrapline">
+            <button type="button" disabled={busy} onClick={rotate}>
+              <RefreshCw />
+              {status.hasLink ? 'Replace link' : 'Generate link'}
             </button>
-          )}
-        </div>
+            {revokeButton}
+          </div>
+        ) : (
+          status.hasLink && (
+            <details>
+              <summary className="small">Manage TV link</summary>
+              {revokeButton}
+            </details>
+          )
+        )}
       </section>
       <div className="halves">
         <section className="panel stack">
@@ -112,7 +180,7 @@ export function Install() {
             <li>Reopen Stremio on Android TV. Check Home for your movie rows.</li>
           </ol>
           {ready && (
-            <a className="button" href={manifest.replace('https:', 'stremio:')}>
+            <a className="button" href={manifest.replace('https:', 'stremio:')} onClick={delivery.start}>
               Open in Stremio
             </a>
           )}
@@ -134,15 +202,15 @@ export function Install() {
             <li>Reopen Nuvio on Android TV and check for ReelFern on the same profile.</li>
           </ol>
           {ready && (
-            <a className="button" href={manifest.replace('https:', 'nuvio:')}>
+            <a className="button" href={manifest.replace('https:', 'nuvio:')} onClick={delivery.start}>
               Open in Nuvio
             </a>
           )}
         </section>
       </div>
       <p className="small">
-        ReelFern recommends movies only (TV series are not included yet). Keep your existing playback providers
-        installed.
+        ReelFern recommends movies only (TV series are not included yet). Keep your existing playback
+        providers installed.
       </p>
     </div>
   )
@@ -242,7 +310,11 @@ export function Account() {
         <div>
           <b>Retry status</b>
           {retries.length ? (
-            retries.map(({ name, at }) => <p key={name}>{name} · Retry from {dateLabel(at)}</p>)
+            retries.map(({ name, at }) => (
+              <p key={name}>
+                {name} · Retry from {dateLabel(at)}
+              </p>
+            ))
           ) : (
             <p>{status.progress || 'No retry pending'}</p>
           )}

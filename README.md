@@ -58,14 +58,16 @@ Malayalam is selected by default. To replace it, add another choice first. Unche
 
 ## Install on Android TV
 
-Open **Install** in your [ReelFern dashboard](https://reelfern.me/configure). If you have the app on your device, select **Open in Stremio** or **Open in Nuvio**. Otherwise, use **Copy link** to get your private **Manifest URL** ending in `manifest.json`, or scan the QR code with your phone.
+Open **Install** in your [ReelFern dashboard](https://reelfern.me/configure). While ReelFern prepares your first row, the Install tab shows a spinner. Your TV link, QR code and app buttons appear once an enabled row has movies. You can keep using an existing link during a refresh. If you have the app on your device, select **Open in Stremio** or **Open in Nuvio**. Otherwise, use **Copy link** to get your private **Manifest URL** ending in `manifest.json`, or scan the QR code with your phone.
 
 | App | Where to paste the link |
 | --- | --- |
 | [Stremio Web](https://web.stremio.com) | **Addons → Add Addon**. Paste the URL and select **Install**. |
 | [Nuvio](https://nuvio.tv) | **Account → Addons** on the web, or **Settings → Content & Discovery → Addons** in the app. |
 
-Reopen the app on your TV with the same account and profile. Your rows refresh automatically through the same link, even when your computer is off.
+Reopen the app on your TV with the same account and profile. Return to **Install** to see delivery progress. **TV link opened** means a client fetched the private manifest. A preview can trigger this step. **Movies delivered** means ReelFern served at least one movie through the current link. Any device using that link can trigger it, even through an automatic load. You can select **Check again** to wait for a fresh delivery. If you're still waiting after a minute, follow the troubleshooting steps in Install.
+
+Your rows refresh automatically through the same link, even when your computer is off.
 
 > [!IMPORTANT]
 > Keep your **TV link and QR code** private. Anyone with either can see your rows, including the title in **Because You Watched…**. To hide that title, uncheck it under **My rows → Personalize** and save. Explanations stay in your dashboard.
@@ -118,7 +120,7 @@ Rows normally refresh daily. Connected history is checked about every 12 hours. 
 - **IMDb files** · Your browser reads the CSV locally and sends validated title IDs, personal scores, dates and title types in batches of up to 40. The raw file stays on your device. Use UTF-8 and keep the `Const`, `Your Rating`, `Date Rated` and `Title Type` headers. Split exports over 10 MiB or 4,000 records and repeat the header in each file.
 - **History** · Your browser sends passwords and any Stremio PIN directly to the provider. **Connect & sync** gives ReelFern a session, which it encrypts in D1. ReelFern reads history without posting changes back. Under **Ratings**, disconnect a service to remove its session and imported watches. [Supported profiles and Stremio Link](docs/sources.md#watch-history)
 - **Storage** · Cloudflare hosts the app. D1 stores profile data, saved rows, job progress and the active TV link. ReelFern stores a hash of your recovery key and uses a secure, HttpOnly cookie for settings. A hash of your IP helps limit repeated sign-in and profile creation attempts. TMDB receives movie IDs and discovery queries and serves poster images.
-- **Usage counts** · ReelFern stores UTC dates for signup, first private manifest fetch, first and last nonempty private catalog responses, and a 30-day activity window ending on the last response. One profile counts once per day across devices. Automatic loads can count. These dates are included in profile exports and disappear with the profile. No movie titles, IPs or device IDs are collected for these counts.
+- **Usage counts** · ReelFern stores UTC dates for signup, first private manifest fetch, first and last nonempty private catalog responses, and a 30-day activity window ending on the last response. One profile counts once per day across devices. Automatic loads can count. ReelFern also remembers the first observed opening-page outcome and which outcomes occurred (preparing, empty, failed or served). It keeps timestamps for the current TV link check, manifest, request outcome and delivery. Starting a new check, replacing the link or revoking it resets the check without erasing profile counts. Usage details are included in profile exports and disappear with the profile. No movie titles, IPs or device IDs are collected for these counts.
 - **Ratings in ReelFern** · Each saved score includes the screen where you last rated the movie (Popular movies, My rows, Manual or Your library). This lets the operator compare aggregate usage. Editing a score replaces its source, and undoing it removes that source. Older scores can have no recorded source. Skipping a movie doesn’t save a score.
 - **Your data** · Under **Account**, **Export profile** downloads JSON including watch records and excluding provider sessions. Keep your IMDb CSV for reimport because the app can’t restore JSON. **Delete profile** removes the active profile, ratings, history, connections, jobs, rows and access links. Older backups can retain records until they expire.
 
