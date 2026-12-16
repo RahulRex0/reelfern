@@ -219,14 +219,14 @@ See the [integration tests](tests), [browser tests](e2e) and [evaluation and dep
 <details>
 <summary><strong>Automatic releases from main</strong></summary>
 
-ReelFern uses [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) for production. In the `reelfern` Worker's **Settings → Builds**, connect the repository root to `main`, watch all paths and disable preview builds. Use Node.js 24 and a dedicated build token with Workers Scripts edit, D1 edit and Account Settings read on the target account.
+To enable [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) for an existing instance, open the `reelfern` Worker's **Settings → Builds**. Connect the repository root to `main`, watch all paths and disable preview builds. Use Node.js 24 and a [user-owned build token](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token) with Workers Scripts edit, D1 edit and Account Settings read on the target account. Cloudflare's default generated token needs D1 edit added before it can apply migrations.
 
 | Step | Command |
 | --- | --- |
 | Build | `npm run lint && npm test -- --maxWorkers=2 && npm run build` |
 | Deploy | `npm run deploy:ci` |
 
-Each push or merge to `main` runs the checks before publishing. The deploy step verifies the existing Worker, D1 binding, workflow and production secrets, then applies pending D1 migrations and deploys the Worker and assets. Keep migrations compatible with the previous version in case publishing fails. The Worker version message includes the Git commit SHA.
+Once connected, each push or merge to `main` runs the checks before publishing. The deploy step verifies the existing Worker, D1 binding, workflow and production secrets, then applies pending D1 migrations and deploys the Worker and assets. Keep migrations compatible with the previous version in case publishing fails. The Worker version message includes the Git commit SHA.
 
 Keep `TMDB_READ_TOKEN` and `HISTORY_ENCRYPTION_KEY` on the Worker. The build uses Cloudflare's deployment credentials and generates its own ignored `wrangler.live.jsonc`. Use the manual setup below for a new instance.
 
