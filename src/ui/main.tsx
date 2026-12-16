@@ -378,6 +378,10 @@ function App() {
             recovery key private.
           </p>
           <p>
+            When you save a rating, ReelFern records which screen you used so we can count ratings by screen.
+            Editing a score replaces its screen label. Undoing the rating removes the label.
+          </p>
+          <p>
             To measure usage, ReelFern saves the dates you joined, first fetched your private add-on manifest,
             and first and last received movie rows, plus up to 30 days of activity ending on the last such
             date. These counts can include automatic loads. They exclude titles and playback.

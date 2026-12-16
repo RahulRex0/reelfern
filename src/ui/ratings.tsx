@@ -536,7 +536,10 @@ function Manual({ changed }: { changed: () => void }) {
               ? `Marked ${label} as watched.`
               : 'Marked watched without a score.'
           void run(async () => {
-            await post('edit', { ...target, ...(score ? { score: Number(score) } : { watched: true }) })
+            await post('edit', {
+              ...target,
+              ...(score ? { score: Number(score), origin: 'manual' } : { watched: true }),
+            })
             setScore('')
             setId('')
             setPicked(null)
@@ -902,7 +905,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                       aria-label={`Score for ${item.id}`}
                       value={item.score ?? ''}
                       disabled={busy}
-                      onChange={(e) => edit(item.id, { score: Number(e.target.value) })}
+                      onChange={(e) => edit(item.id, { score: Number(e.target.value), origin: 'library' })}
                     >
                       <option value="" disabled>
                         Unrated

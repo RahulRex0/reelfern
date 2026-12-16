@@ -45,7 +45,7 @@ export function useQuickRatings() {
       const { movie, score } = queue.current[0]
       const target = !status.fixture && movie.id ? { id: movie.id } : { tmdb: movie.tmdb }
       try {
-        await post('edit', { ...target, score })
+        await post('edit', { ...target, score, origin: 'popular' })
         if (!queue.current.length) return
         setSaved(({ count }) => ({ count: count + 1, last: { movie, score } }))
       } catch (error) {

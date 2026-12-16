@@ -149,6 +149,63 @@ describe('TMDB popularPage provider', () => {
   })
 })
 
+describe('in-app rating origin', () => {
+  it('exports the latest rating screen and preserves it across watch and hide edits', async () => {
+    const { request } = await createSession(false)
+    const { id, tmdb } = fixtureMovie(3)
+    const exported = async () => {
+      const response = await request('/api/export')
+      expect(response.status).toBe(200)
+      const data = (await response.json()) as { overrides: Record<string, unknown>[] }
+      return data.overrides[0]
+    }
+
+    expect((await request('/api/edit', { tmdb, score: 9, origin: 'popular' })).status).toBe(200)
+    expect((await request('/api/edit', { id, watched: true })).status).toBe(200)
+    expect((await request('/api/edit', { id, hidden: true })).status).toBe(200)
+    expect(await exported()).toMatchObject({ id, manual: 9, manual_origin: 'popular', watched: 1, hidden: 1 })
+
+    for (const [origin, score] of [['rows', 7], ['manual', 4], ['library', 10]] as const) {
+      expect((await request('/api/edit', { id, score, origin })).status).toBe(200)
+      expect(await exported()).toMatchObject({ id, manual: score, manual_origin: origin })
+    }
+    expect((await request('/api/edit', { id, score: null })).status).toBe(200)
+    expect(await exported()).toMatchObject({ id, manual: null, manual_date: null, manual_origin: null })
+  })
+
+  it('keeps legacy scores and edits from older clients unattributed', async () => {
+    const { profile, request } = await createSession(false)
+    const id = fixtureMovie(4).id
+    const current = () =>
+      sql(env, 'SELECT manual,manual_origin FROM items WHERE profile=? AND id=?', profile, id).first()
+    await sql(env, 'INSERT INTO items(profile,id,manual) VALUES(?,?,7)', profile, id).run()
+    expect(await current()).toEqual({ manual: 7, manual_origin: null })
+    expect((await request('/api/edit', { id, score: 8, origin: 'rows' })).status).toBe(200)
+    expect(await current()).toEqual({ manual: 8, manual_origin: 'rows' })
+    expect((await request('/api/edit', { id, score: 6 })).status).toBe(200)
+    expect(await current()).toEqual({ manual: 6, manual_origin: null })
+  })
+
+  it('rejects unsupported screen labels and labels without a rating before writing', async () => {
+    const { profile, request } = await createSession(false)
+    const id = fixtureMovie(5).id
+    for (const body of [
+      { score: 8, origin: 'csv' },
+      { score: 8, origin: ['rows'] },
+      { score: 8, origin: null },
+      { score: null, origin: 'manual' },
+      { watched: true, origin: 'popular' },
+      { hidden: true, origin: 'library' },
+    ]) {
+      expect((await request('/api/edit', { id, ...body })).status).toBe(400)
+    }
+    expect(await sql(env, 'SELECT 1 FROM items WHERE profile=?', profile).first()).toBeNull()
+    await expect(
+      sql(env, "INSERT INTO items(profile,id,manual,manual_origin) VALUES(?,?,8,'csv')", profile, id).run(),
+    ).rejects.toThrow(/CHECK constraint failed/)
+  })
+})
+
 describe('/api/popular and upload non-overlap', () => {
   it('serves starter popular movies in fixture mode, excludes rated/uploaded/watched titles, and paginates', async () => {
     const { bindings, request } = await createSession(false)
@@ -170,7 +227,7 @@ describe('/api/popular and upload non-overlap', () => {
     expect(secondMovie.id).toBeTruthy()
 
     // Rate topMovie via /api/edit (as done from the Popular Movies box)
-    const rateRes = await request('/api/edit', { tmdb: topMovie.tmdb, score: 9 })
+    const rateRes = await request('/api/edit', { tmdb: topMovie.tmdb, score: 9, origin: 'popular' })
     expect(rateRes.status).toBe(200)
 
     // Upload a CSV containing BOTH topMovie (different score 3/10!) AND secondMovie (7/10)
@@ -214,6 +271,10 @@ describe('/api/popular and upload non-overlap', () => {
       topMovie.id,
     ).all<{ id: string }>()
     expect(csvRows.results).toHaveLength(0)
+    const exported = await (await request('/api/export')).json()
+    expect(exported).toMatchObject({
+      overrides: [{ id: topMovie.id, manual: 9, manual_origin: 'popular' }],
+    })
 
     // Undoing the manual rating removes the rating cleanly rather than revealing an uploaded score
     expect((await request('/api/edit', { id: topMovie.id, score: null })).status).toBe(200)

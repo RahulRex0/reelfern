@@ -127,7 +127,7 @@ export function Rows() {
                           aria-label={`Rate ${film.name} ${n} out of 10`}
                           onClick={() =>
                             void run(async () => {
-                              await post('edit', { id: film.id, score: n })
+                              await post('edit', { id: film.id, score: n, origin: 'rows' })
                               setRatingId(null)
                             }, `Rated ${film.name} ${n}/10.`)
                           }

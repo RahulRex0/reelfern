@@ -594,6 +594,13 @@ test('popular movies quick rating, upload non-overlap, poster search, and recomm
   await page.setViewportSize({ width: 1280, height: 800 })
   await start(page)
 
+  const scoreOrigins: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname !== '/api/edit' || request.method() !== 'POST') return
+    const body = request.postDataJSON()
+    if (typeof body.score === 'number') scoreOrigins.push(body.origin)
+  })
+
   // Right side displays Popular Movies instead of "How to export", with zero horizontal/layout overlap.
   const popularBox = page.getByRole('region', { name: 'Rate popular movies' })
   await expect(popularBox).toBeVisible()
@@ -737,6 +744,9 @@ test('popular movies quick rating, upload non-overlap, poster search, and recomm
   await filter.selectOption('rated')
   await expect(page.locator('.library')).toContainText(ratedTitle)
 
+  await page.getByLabel(`Score for ${ratedImdbId}`).selectOption('7')
+  await expect(page.getByText('Library updated.', { exact: true })).toBeVisible()
+  expect(scoreOrigins).toEqual(['popular', 'manual', 'rows', 'library'])
   await remove(page)
 })
 
@@ -779,7 +789,7 @@ async function rapidRatings(page: Page) {
   const first = await title.innerText()
   const request = page.waitForRequest('**/api/edit')
   await button(page, `Rate ${first} 9 out of 10`).click()
-  await request
+  expect((await request).postDataJSON()).toMatchObject({ origin: 'popular', score: 9 })
   await expect(title).not.toHaveText(first)
   const second = await title.innerText()
   expect(await positions()).toEqual(initial)

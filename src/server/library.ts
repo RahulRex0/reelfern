@@ -18,16 +18,22 @@ import {
   visible,
 } from './common'
 
+const ratingOrigins = new Set(['popular', 'rows', 'manual', 'library'])
+
 export const dirty = (env: Env, p: string) =>
   sql(env, 'UPDATE profiles SET revision=revision+1,next_due=0,retry_at=NULL,error=NULL WHERE id=?', p)
 export async function edit(env: Env, p: string, b: Record<string, unknown>) {
-  const { id, tmdb, score, watched, hidden } = b
+  const { id, tmdb, score, watched, hidden, origin } = b
   check(
     (typeof id === 'string' && tt.test(id)) || (id === undefined && validTmdbId(tmdb)),
     'Enter a valid IMDb title ID or choose a movie.',
   )
   check(score !== undefined || watched !== undefined || hidden !== undefined)
   check(score == null || validScore(score), 'Use an integer rating from 1 to 10.')
+  check(
+    origin === undefined || (score != null && typeof origin === 'string' && ratingOrigins.has(origin)),
+    'Invalid rating origin.',
+  )
   check(
     (watched === undefined || typeof watched === 'boolean') &&
       (hidden === undefined || typeof hidden === 'boolean'),
@@ -87,12 +93,15 @@ export async function edit(env: Env, p: string, b: Record<string, unknown>) {
       env,
       `UPDATE items SET manual=CASE WHEN ? THEN ? ELSE manual END,
     manual_date=CASE WHEN ? THEN ? ELSE manual_date END,
+    manual_origin=CASE WHEN ? THEN ? ELSE manual_origin END,
     watched_at=CASE ? WHEN 1 THEN coalesce(watched_at,?) WHEN 0 THEN NULL ELSE watched_at END,
     watched=coalesce(?,watched),hidden=coalesce(?,hidden) WHERE profile=? AND id=?`,
       Number(score !== undefined),
       score ?? null,
       Number(score !== undefined),
       score ? new Date().toISOString().slice(0, 10) : null,
+      Number(score !== undefined),
+      origin ?? null,
       watched === undefined ? null : Number(watched),
       Date.now(),
       watched === undefined ? null : Number(watched),
@@ -403,7 +412,8 @@ export async function exportData(env: Env, p: string) {
     sql(env, 'SELECT id,score,source,date,kind FROM ratings WHERE profile=? ORDER BY id', p),
     sql(
       env,
-      'SELECT id,manual,manual_date,watched,watched_at,hidden FROM items WHERE profile=? AND (watched OR hidden OR manual IS NOT NULL)',
+      `SELECT id,manual,manual_date,manual_origin,watched,watched_at,hidden
+       FROM items WHERE profile=? AND (watched OR hidden OR manual IS NOT NULL)`,
       p,
     ),
     sql(env, 'SELECT imdb FROM source_accounts WHERE profile=?', p),
