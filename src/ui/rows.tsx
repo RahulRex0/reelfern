@@ -1,8 +1,71 @@
-import { useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Check, EyeOff, Star } from 'lucide-react'
-import { rowLabel, rowOptions, type Preferences, type RowId } from '../shared/types'
+import { type ReactElement, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, EyeOff, Star } from 'lucide-react'
+import { rowLabel, rowOptions, shelfKey, type Preferences, type RowId } from '../shared/types'
 import { RegionPicker } from './regions'
 import { useProfile } from './shared'
+
+function MovieStrip({ children }: { children: ReactElement[] }) {
+  const strip = useRef<HTMLDivElement>(null)
+  const [back, setBack] = useState(false)
+  const [next, setNext] = useState(false)
+
+  useLayoutEffect(() => {
+    const row = strip.current
+    if (!row) return
+    const update = () => {
+      // Allow for fractional card widths and Safari's overscroll at either end.
+      const end = children.length > 1 ? row.scrollWidth - row.clientWidth : 0
+      setBack(end > 1 && row.scrollLeft > 1)
+      setNext(end > 1 && row.scrollLeft < end - 1)
+    }
+    update()
+    const resize = new ResizeObserver(update)
+    resize.observe(row)
+    row.addEventListener('scroll', update)
+    return () => {
+      resize.disconnect()
+      row.removeEventListener('scroll', update)
+    }
+  }, [children.length])
+
+  function page(direction: number) {
+    const row = strip.current
+    const first = row?.firstElementChild
+    if (!row || !first) return
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap)
+    const stride = first.getBoundingClientRect().width + gap
+    const visible = Math.max(1, Math.floor((row.clientWidth + gap + 1) / stride))
+    row.scrollBy({ left: direction * visible * stride })
+  }
+
+  return (
+    <div className="movie-strip">
+      {back && (
+        <button
+          type="button"
+          className="strip-arrow strip-back"
+          aria-label="Previous movies"
+          onClick={() => page(-1)}
+        >
+          <ChevronLeft />
+        </button>
+      )}
+      {next && (
+        <button
+          type="button"
+          className="strip-arrow strip-next"
+          aria-label="Next movies"
+          onClick={() => page(1)}
+        >
+          <ChevronRight />
+        </button>
+      )}
+      <div className="picks" ref={strip}>
+        {children}
+      </div>
+    </div>
+  )
+}
 
 export function Rows() {
   const { status, busy, go, post, run } = useProfile()
@@ -64,7 +127,7 @@ export function Rows() {
           </p>
         )}
         {films.length ? (
-          <div className="picks">
+          <MovieStrip key={shelfKey(shown, preferences)}>
             {films.map((film) => (
               <article key={film.id}>
                 <img
@@ -140,7 +203,7 @@ export function Rows() {
                 </div>
               </article>
             ))}
-          </div>
+          </MovieStrip>
         ) : (
           <p className="empty">
             {status.progress

@@ -774,10 +774,46 @@ td small,
   flex-shrink: 0;
   gap: 0;
 }
+.movie-strip {
+  position: relative;
+  --poster-width: calc((100% - 80px) / 5);
+}
+.strip-arrow {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  /* Vertical percentage margins use the strip width, just like the 2:3 posters. */
+  margin-top: calc(var(--poster-width) * 0.75);
+  transform: translateY(-50%);
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 50%;
+  border-color: #b3f5be99;
+  background: #0b211ef5;
+  color: var(--green);
+  box-shadow: 0 3px 14px #0007;
+}
+.strip-arrow svg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2.5;
+}
+.strip-arrow:hover,
+.strip-arrow:focus-visible {
+  background: var(--green);
+  color: #0b241d;
+}
+.strip-next {
+  right: -16px;
+}
+.strip-back {
+  left: -16px;
+}
 .picks {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: calc((100% - 80px) / 5);
+  grid-auto-columns: var(--poster-width);
   gap: 20px;
   overflow-x: auto;
   padding-bottom: 12px;
@@ -882,6 +918,9 @@ td small,
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .picks {
+    scroll-behavior: smooth;
+  }
   .spin {
     animation: spin 1.5s linear infinite;
   }
@@ -891,8 +930,8 @@ td small,
   .split {
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
-  .picks {
-    grid-auto-columns: calc((100% - 60px) / 4);
+  .movie-strip {
+    --poster-width: calc((100% - 60px) / 4);
   }
   .steps {
     gap: 4%;
@@ -1063,8 +1102,10 @@ td small,
   .guide {
     font-size: 0.9rem;
   }
+  .movie-strip {
+    --poster-width: min(65%, 190px);
+  }
   .picks {
-    grid-auto-columns: min(65%, 190px);
     gap: 15px;
   }
   .picks h3 {
