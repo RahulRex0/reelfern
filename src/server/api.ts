@@ -21,7 +21,7 @@ import {
 } from './common'
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
-import { historyStatus, historyStatusQuery, linkHistory, unlinkHistory } from './history'
+import { historyStatus, historyStatusQuery, linkHistory, recheckNuvioPin, unlinkHistory } from './history'
 import { pickQuery, readPicks } from './catalog'
 import { popular } from './popular'
 
@@ -337,18 +337,26 @@ export async function api(req: Request, env: Env, url: URL) {
       dirty(env, p.id),
     ])
   else if (path === '/api/refresh') {
-    const changed = await sql(
-      env,
-      `UPDATE profiles SET manual_after=?,next_due=0 WHERE id=? AND manual_after<=?
-   AND (retry_at IS NULL OR retry_at<=?) AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?) RETURNING id`,
-      now + 300000,
-      p.id,
-      now,
-      now,
-      p.id,
-      now,
-    ).first()
-    check(changed, 'Refresh already running or paused. Wait at least five minutes between requests.', 429)
+    const [changed] = await env.DB.batch([
+      sql(
+        env,
+        `UPDATE profiles SET manual_after=?,next_due=0 WHERE id=? AND manual_after<=?
+   AND (retry_at IS NULL OR retry_at<=?) AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?)`,
+        now + 300000,
+        p.id,
+        now,
+        now,
+        p.id,
+        now,
+      ),
+      // The second statement requires changes()=1 from the authorized refresh above.
+      recheckNuvioPin(env, p.id),
+    ])
+    check(
+      changed.meta.changes === 1,
+      'Refresh already running or paused. Wait at least five minutes between requests.',
+      429,
+    )
   } else {
     const result = await sourceApi(path, req, env, p.id, b)
     if (result.ok && (path === '/api/trakt/disconnect' || path === '/api/removals'))

@@ -365,7 +365,7 @@ function Connect({ source, changed }: Props) {
         {profiles.some((profile) => profile.locked) && (
           <p className="small">
             {source === 'Nuvio'
-              ? 'Nuvio doesn’t support syncing PIN-protected profiles here.'
+              ? 'Only profiles Nuvio confirms are unlocked can sync. Check the profile in Nuvio and try again.'
               : 'Locked profiles are unavailable. Check your profile in Stremio.'}
           </p>
         )}

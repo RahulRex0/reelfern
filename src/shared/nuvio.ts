@@ -13,17 +13,29 @@ const endpoints = {
 
 const messages = {
   credentials: 'Nuvio could not verify this session. Check your email and password and sign in again.',
-  locked: 'Choose an unlocked Nuvio profile. PIN-protected profiles cannot be synced.',
+  locked: 'Nuvio could not confirm that this profile is unlocked. Try again later.',
   temporary: 'Nuvio is temporarily unavailable. Please try again later.',
   incomplete: 'Nuvio returned incomplete data. Please try again later.',
 }
+
+const lockMessages = {
+  pin_enabled: 'Nuvio reports that this profile has a PIN. ReelFern can only sync unlocked profiles.',
+  temporary_lock: 'Nuvio reports that this profile is temporarily locked.',
+  unknown_lock: messages.locked,
+}
+type LockReason = keyof typeof lockMessages
 
 export class NuvioError extends Error {
   constructor(
     readonly reason: keyof typeof messages,
     readonly retryAfter = 0,
+    readonly lockReason: LockReason = 'unknown_lock',
   ) {
-    super(messages[reason])
+    super(reason === 'locked' ? lockMessages[lockReason] : messages[reason])
+  }
+
+  get diagnostic() {
+    return this.reason === 'locked' ? `nuvio:profile:${this.lockReason}` : `nuvio:${this.reason}`
   }
 }
 
@@ -103,6 +115,31 @@ export interface NuvioProfile {
   name: string
   locked: boolean
 }
+
+// Only an explicit false and an absent or verifiably elapsed lock permit a read.
+// Date.parse alone accepts ambiguous inputs such as "0" and normalizes Feb 30.
+function lockExpiry(value: unknown) {
+  if (value == null) return 0
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  )
+    return NaN
+  const date = value.slice(0, 10)
+  if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return NaN
+  return Date.parse(value)
+}
+
+function profileLock(enabled: unknown, until: unknown) {
+  const expiry = lockExpiry(until)
+  if (!Number.isFinite(expiry)) return new NuvioError('locked')
+  const delay = Math.max(0, expiry - Date.now())
+  if (typeof enabled !== 'boolean') return new NuvioError('locked', delay)
+  // Wait out a timed lock before checking whether PIN protection still applies.
+  if (delay > 0) return new NuvioError('locked', delay, 'temporary_lock')
+  return enabled ? new NuvioError('locked', 0, 'pin_enabled') : null
+}
+
 export async function readProfiles(access: string) {
   const data = await nuvioRequest('profiles', {}, access)
   if (!Array.isArray(data) || data.length > 6) throw new NuvioError('incomplete')
@@ -135,11 +172,8 @@ export async function readProfiles(access: string) {
       throw new NuvioError('incomplete')
     seen.add(index)
     ids.add(id)
-    const locked =
-      pin_enabled !== false ||
-      (pin_locked_until != null &&
-        !(typeof pin_locked_until === 'string' && Date.parse(pin_locked_until) <= Date.now()))
-    return { user, id, index, name, locked }
+    const lock = profileLock(pin_enabled, pin_locked_until)
+    return { user, id, index, name, locked: !!lock, lock }
   })
   if (rows.some((row) => row.user !== rows[0].user)) throw new NuvioError('incomplete')
   return rows

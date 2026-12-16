@@ -58,7 +58,9 @@ async function setup() {
     stremioMeta: undefined as [string, number][] | undefined,
     fetched: [] as string[][],
     partial: false,
-    locked: false,
+    locked: false as boolean | undefined,
+    lockedUntil: null as string | null,
+    nuvioId: 'slot',
     limited: false,
     during: async () => {},
   }
@@ -110,7 +112,14 @@ async function setup() {
       })
     if (name === 'sync_pull_profiles')
       return Response.json([
-        { user_id: 'owner', id: 'slot', name: 'Cinema', profile_index: 2, pin_enabled: provider.locked },
+        {
+          user_id: 'owner',
+          id: provider.nuvioId,
+          name: 'Cinema',
+          profile_index: 2,
+          pin_enabled: provider.locked,
+          pin_locked_until: provider.lockedUntil,
+        },
       ])
     if (body.p_profile_id !== 2) throw Error('Wrong profile')
     if (name === 'sync_get_watched_items_delta_cursor') return Response.json(7)
@@ -239,6 +248,8 @@ it('protects a saved feed during provider throttling and resumes at the prior ev
   expect(b.nuvio.lastSync).toBe(a.nuvio.lastSync)
   expect(b.nextDue).toBe(Date.now() + 7200000)
   const calls = h.provider.calls.length
+  expect((await h.api('refresh', {})).status).toBe(200)
+  expect((await h.finish()).nuvio.retryAt).toBe(b.nuvio.retryAt)
   await h.tick(1)
   expect(h.provider.calls.length).toBe(calls)
   h.provider.limited = false
@@ -248,6 +259,127 @@ it('protects a saved feed during provider throttling and resumes at the prior ev
   expect(c.nuvio.error).toBeNull()
   expect(c.nuvio.retryAt).toBeNull()
   expect(h.provider.cursors).toEqual([7, 8, 8])
+})
+
+it('does not recommend disconnecting a profile for an ambiguous legacy Nuvio pause', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const { nuvio } = await h.finish()
+  const retryAt = Date.now() + day / 2
+  await sql(
+    env,
+    "UPDATE history_accounts SET error=?,retry_at=? WHERE source='nuvio'",
+    'Reconnect your profile to resume sync. Saved watches are preserved.',
+    retryAt,
+  ).run()
+  const paused = (await h.status()).nuvio
+  expect(paused.error).toContain('automatically')
+  expect(paused.error).not.toMatch(/Reconnect|PIN|nuvio:/)
+  expect(paused).toMatchObject({ watched: nuvio.watched, lastSync: nuvio.lastSync, retryAt })
+  expect((await h.api('refresh', {})).status).toBe(200)
+  expect((await h.finish()).nuvio.retryAt).toBe(retryAt)
+})
+
+it('rechecks a PIN only on accepted Refresh and resumes from the saved cursor once unlocked', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const { nuvio: original } = await h.finish()
+  h.provider.locked = true
+  h.provider.delta = [event(9, 'tt0000005')]
+  const paused = (await h.tick(12)).nuvio
+  expect(paused).toMatchObject({
+    watched: original.watched,
+    lastSync: original.lastSync,
+    retryAt: Date.now() + day / 2,
+  })
+  expect(paused.error).toContain('PIN')
+  expect(paused.error).toContain('Refresh')
+  expect(paused.error).not.toMatch(/Reconnect|nuvio:/)
+  const code = 'nuvio:profile:pin_enabled'
+  expect(await sql(env, "SELECT error FROM history_accounts WHERE source='nuvio'").first('error')).toBe(
+    `${paused.error} [${code}]`,
+  )
+  expect(await sql(env, "SELECT code FROM error_events WHERE phase='nuvio'").first('code')).toBe(code)
+  expect(h.provider.cursors).toEqual([7])
+  const checks = () => h.provider.calls.filter((name) => name === 'sync_pull_profiles').length
+  const before = checks()
+  expect((await h.api('refresh', {})).status).toBe(200)
+  expect((await h.finish()).nuvio.error).toBe(paused.error)
+  expect(checks()).toBe(before + 1)
+  expect(h.provider.cursors).toEqual([7])
+  h.provider.locked = false
+  expect((await h.api('refresh', {})).status).toBe(429)
+  expect((await h.status()).nuvio.retryAt).toBe(paused.retryAt)
+  await h.tick(0.1)
+  expect(checks()).toBe(before + 1)
+  expect((await h.api('refresh', {})).status).toBe(200)
+  expect((await h.finish()).nuvio).toMatchObject({ watched: 4, error: null, retryAt: null })
+  expect(h.provider.cursors).toEqual([7, 8])
+})
+
+it('honors a temporary Nuvio lock, keeps watches and resumes automatically after it expires', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const first = await h.finish()
+  const until = Date.now() + (day * 14) / 24
+  h.provider.lockedUntil = new Date(until).toISOString()
+  const paused = (await h.tick(12)).nuvio
+  expect(paused).toMatchObject({
+    watched: first.nuvio.watched,
+    lastSync: first.nuvio.lastSync,
+    retryAt: until,
+  })
+  expect(paused.error).toContain('temporarily locked')
+  expect(paused.error).not.toMatch(/Reconnect|nuvio:/)
+  expect(await sql(env, "SELECT code FROM error_events WHERE phase='nuvio'").first('code')).toBe(
+    'nuvio:profile:temporary_lock',
+  )
+  const calls = h.provider.calls.length
+  expect((await h.api('refresh', {})).status).toBe(200)
+  expect((await h.finish()).nuvio.retryAt).toBe(until)
+  await h.tick(1)
+  expect(h.provider.calls.length).toBe(calls)
+  expect((await h.tick(1)).nuvio).toMatchObject({ watched: 3, error: null, retryAt: null })
+  expect(h.provider.cursors).toEqual([7, 8])
+})
+
+it('backs off unknown lock metadata, keeps the cursor, and refuses a replaced slot before reporting locks', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  h.provider.locked = undefined
+  const paused = (await h.tick(12)).nuvio
+  expect(paused.error).toContain('could not confirm')
+  expect(paused.error).not.toMatch(/Reconnect|nuvio:/)
+  expect(paused.retryAt).toBe(Date.now() + day / 24)
+  expect(await sql(env, "SELECT code FROM error_events WHERE phase='nuvio'").first('code')).toBe(
+    'nuvio:profile:unknown_lock',
+  )
+  const calls = h.provider.calls.length
+  expect((await h.api('refresh', {})).status).toBe(200)
+  await h.finish()
+  expect(h.provider.calls.length).toBe(calls)
+  h.provider.locked = false
+  h.provider.lockedUntil = 'private provider data'
+  expect((await h.tick(1)).nuvio.retryAt).toBe(Date.now() + day / 12)
+  h.provider.nuvioId = 'different-private-id'
+  h.provider.locked = true
+  const wrong = (await h.tick(2)).nuvio
+  expect(wrong.error).toContain('Reconnect your Nuvio profile')
+  expect(wrong.retryAt).toBe(Date.now() + day / 2)
+  expect(wrong.watched).toBe(3)
+  expect(wrong.error).not.toContain('nuvio:')
+  const events = await sql(env, "SELECT code,reason FROM error_events WHERE phase='nuvio'").all()
+  expect(events.results.map((x) => x.code).sort()).toEqual([
+    'nuvio:credentials',
+    'nuvio:profile:unknown_lock',
+  ])
+  expect(JSON.stringify(events)).not.toMatch(/private|Cinema|synthetic|tt000/)
+  const stopped = h.provider.calls.length
+  expect((await h.api('refresh', {})).status).toBe(200)
+  await h.finish()
+  expect(h.provider.calls.length).toBe(stopped)
+  expect(h.provider.cursors).toEqual([7])
 })
 
 it('handles paged history and paged deltas, keeps older exclusions and forgets history on deletion', async () => {

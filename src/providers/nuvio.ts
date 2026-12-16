@@ -82,7 +82,6 @@ function expiry(access: string, seconds?: unknown): number {
 async function selected(access: string, index: number) {
   const row = (await readProfiles(access)).find((r) => r.index === index)
   if (!row) throw new NuvioError('credentials')
-  if (row.locked) throw new NuvioError('locked')
   return row
 }
 
@@ -90,7 +89,8 @@ export async function connectNuvio(env: Env, owner: string, access: string, refr
   if (!validToken(access) || !validToken(refresh) || !Number.isInteger(index) || index < 1 || index > 6)
     throw new NuvioError('credentials')
   const key = await encryptionKey(env)
-  const { user, id, name } = await selected(access, index)
+  const { user, id, name, lock } = await selected(access, index)
+  if (lock) throw lock
   return {
     sealed: await seal(key, owner, { user, id, index, access, refresh, expires: expiry(access) }),
     name,
@@ -179,6 +179,7 @@ export async function resumeNuvio(
   })
   // Slots can be deleted and reused. Refuse to follow a new account or profile in the same slot.
   if (current.user !== user || current.id !== id) throw new NuvioError('credentials')
+  if (current.lock) throw current.lock
   const profile = { p_profile_id: index }
   return {
     async cursor() {

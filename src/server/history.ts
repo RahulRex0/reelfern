@@ -47,6 +47,43 @@ async function logStremio(env: Env, phase: 'stremio' | 'stremio:link', error: St
   return code
 }
 
+// A PIN can change between scheduled checks. Only the explicit PIN pause
+// can be rechecked early, never a provider delay or an uncertain lock state.
+const pinPause =
+  'Sync paused. This Nuvio profile has a PIN. If it is now unlocked, select Refresh to check again. Saved watches are preserved.'
+export const recheckNuvioPin = (env: Env, profile: string) =>
+  sql(
+    env,
+    `UPDATE history_accounts SET retry_at=0,next_sync=0
+     WHERE profile=? AND source='nuvio' AND claim IS NULL AND error=? AND changes()=1`,
+    profile,
+    `${pinPause} [nuvio:profile:pin_enabled]`,
+  )
+
+function nuvioPause(error: NuvioError, backoff: number) {
+  const preserved = 'Saved watches are preserved.'
+  const retry = `${preserved} ReelFern will retry automatically.`
+  switch (error.diagnostic) {
+    case 'nuvio:profile:pin_enabled':
+      return { message: pinPause, wait: interval }
+    case 'nuvio:profile:temporary_lock':
+      return { message: `Sync paused. Nuvio temporarily locked this profile. ${retry}`, wait: 0 }
+    case 'nuvio:profile:unknown_lock':
+      return {
+        message: `Sync paused. Nuvio could not confirm this profile is unlocked. ${retry}`,
+        wait: backoff,
+      }
+    case 'nuvio:credentials':
+      return {
+        message:
+          'Reconnect your Nuvio profile to verify the session. Saved watches stay until you disconnect.',
+        wait: interval,
+      }
+    default:
+      return { message: `Sync paused. ${retry}`, wait: backoff }
+  }
+}
+
 // Browser credentials go directly to the selected service. This protected endpoint receives
 // only the dedicated session after the user confirms which profile to link.
 export async function linkHistory(
@@ -124,6 +161,12 @@ export function historyStatus(
   data: Record<string, unknown> | undefined,
   active: boolean,
 ): Status['nuvio'] {
+  // Older Nuvio pauses used the same message for a lock and a failed session check.
+  const error =
+    source === 'nuvio' &&
+    data?.error === 'Reconnect your profile to resume sync. Saved watches are preserved.'
+      ? 'Nuvio sync paused. ReelFern will check the profile and session again automatically. Saved watches are preserved.'
+      : data?.error
   return {
     enabled: enabled(env, source),
     name: typeof data?.name === 'string' ? data.name : null,
@@ -131,7 +174,7 @@ export function historyStatus(
     pending: Number(data?.pending ?? 0),
     lastSync: data?.last_sync ? Number(data.last_sync) : null,
     retryAt: data?.retry_at ? Number(data.retry_at) : null,
-    error: typeof data?.error === 'string' ? data.error.replace(/ \[stremio:[a-z0-9:_-]+\]$/, '') : null,
+    error: typeof error === 'string' ? error.replace(/ \[(?:stremio|nuvio):[a-z0-9:_-]+\]$/, '') : null,
     syncing: !!data && active,
   }
 }
@@ -383,16 +426,21 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     return { phase: finished ? following : source, writes, writeCost: writeCost + cost }
   } catch (error) {
     if (!(error instanceof NuvioError || error instanceof StremioError)) throw error
-    const code = error instanceof StremioError ? await logStremio(env, 'stremio', error) : null
+    const code = error instanceof StremioError ? await logStremio(env, 'stremio', error) : error.diagnostic
     if (error instanceof NuvioError)
-      await recordError(env, 'history', source, error, `${source}:${error.reason}`, error.message)
+      await recordError(env, 'history', 'nuvio', error, error.diagnostic, error.message)
     // An offline or expired source must not block IMDb imports and normal recommendations.
-    const relink = error.reason === 'locked' || error.reason === 'credentials'
-    const wait = Math.max(relink ? interval : hour * 2 ** Math.min(3, account.attempts), error.retryAfter)
-    const retry = Date.now() + wait
-    const message = relink
-      ? 'Reconnect your profile to resume sync. Saved watches are preserved.'
-      : 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.'
+    const backoff = hour * 2 ** Math.min(3, account.attempts)
+    const { wait, message } =
+      error instanceof NuvioError
+        ? nuvioPause(error, backoff)
+        : error.reason === 'locked' || error.reason === 'credentials'
+          ? { wait: interval, message: 'Reconnect your profile to resume sync. Saved watches are preserved.' }
+          : {
+              wait: backoff,
+              message: 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.',
+            }
+    const retry = Date.now() + Math.max(wait, error.retryAfter)
     const writes = guardedUpdate(
       env,
       sql(

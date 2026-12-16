@@ -120,16 +120,34 @@ describe('Nuvio private connection', () => {
       [{ ...profile, pin_enabled: undefined }],
       [profile],
       [{ ...profile, pin_locked_until: '2999-01-01T00:00:00Z' }],
-      [{ ...profile, id: 'reused-slot' }],
-      [{ ...profile, user_id: 'reassigned-owner' }],
+      [{ ...profile, id: 'reused-slot', pin_enabled: true }],
+      [{ ...profile, user_id: 'reassigned-owner', pin_enabled: true }],
     )
-    await expect(link()).rejects.toMatchObject({ reason: 'locked' })
-    await expect(link()).rejects.toMatchObject({ reason: 'locked' })
+    await expect(link()).rejects.toMatchObject({ reason: 'locked', diagnostic: 'nuvio:profile:pin_enabled' })
+    await expect(link()).rejects.toMatchObject({ reason: 'locked', diagnostic: 'nuvio:profile:unknown_lock' })
     const { sealed } = await link()
-    await expect(resume(sealed)).rejects.toMatchObject({ reason: 'locked' })
-    await expect(resume(sealed)).rejects.toMatchObject({ reason: 'credentials' })
-    await expect(resume(sealed)).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(resume(sealed)).rejects.toMatchObject({
+      reason: 'locked',
+      diagnostic: 'nuvio:profile:temporary_lock',
+    })
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:credentials' })
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:credentials' })
     expect(calls.every((c) => c.url === `${rpc}sync_pull_profiles`)).toBe(true)
+  })
+  it('keeps unverified lock metadata closed and accepts an elapsed provider lock', async () => {
+    const malformed = [false, 1, '', '0', '2020-02-30T11:00:00Z', '2020-01-01T11:00:00', 'not a date']
+    network(
+      ...malformed.map((pin_locked_until) => [{ ...profile, pin_locked_until }]),
+      [{ ...profile, pin_enabled: 'false' }],
+      [{ ...profile, pin_enabled: true, pin_locked_until: 'invalid' }],
+      [{ ...profile, pin_enabled: true, pin_locked_until: '2999-01-01T00:00:00Z' }],
+      [{ ...profile, pin_locked_until: '2020-02-29T05:44:12.555555+00:00' }],
+    )
+    for (let i = 0; i < malformed.length + 2; i++) {
+      await expect(link()).rejects.toMatchObject({ diagnostic: 'nuvio:profile:unknown_lock' })
+    }
+    await expect(link()).rejects.toMatchObject({ diagnostic: 'nuvio:profile:temporary_lock' })
+    await expect(link()).resolves.toMatchObject({ name: profile.name })
   })
   it('saves a rotated session before the next read and uses the new tokens on resume', async () => {
     const calls = network(
