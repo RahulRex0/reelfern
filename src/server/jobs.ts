@@ -17,6 +17,7 @@ import { aiEnabled } from '../providers/ai'
 import {calibrate} from '../engine/semantic'
 import {embeddings,tastePage} from './semantic'
 import {explainShelves} from './explanations'
+import { applyRatingCaptions } from './references'
 import { historyPage, resolveHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
@@ -506,6 +507,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         rotation,
         today,
       )
+      if (ranked.mode === 'personalized') await applyRatingCaptions(env, p.id, ranked.rows, items)
       for (const key of requested) {
         const movies = ranked.rows[key]
         if (!movies) throw new Error('Missing ranked row.')

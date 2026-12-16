@@ -89,6 +89,12 @@ To reduce day-to-day repetition without churning recommendations abruptly, ReelF
 
 This rule can omit international films in less common or unrecorded languages. Language rows still use the exact original language across borders. Both the preview and the TV catalog recheck saved country picks against cached metadata before pagination, so eligible alternates can fill gaps immediately.
 
+After ranking, [caption matching](../src/engine/captions.ts) considers every matched, unhidden movie rated at least 7/10 for each pick with positive rating evidence. This applies to every original language, including films in mixed and country rows. The 12 representatives still guide ranking. Caption choices leave the films, their order and their scores intact.
+
+A shared director, actor or meaningful keyword takes priority over genre overlap alone. Two or more shared genres take priority over a single one. Within the strongest group, the rating times feature similarity determines match strength. Among matches within 10% of the strongest, ReelFern favours the least repeated example in that row, then the same original language, then the stronger match. Newer rating dates break ties before the IMDb ID. A clear cross-language match can win, and a sole good example can repeat. Language, country, decade and duration alone cannot justify naming a film.
+
+**Because You Watched** keeps its watch or rating anchor. **From Your Favourite Directors** keeps its director evidence. Watch-only, discovery and exploratory explanations remain available, and **Outside Your Comfort Zone** keeps its introduction.
+
 A complete snapshot publishes with captions based directly on each selection. For the first five cards per row, [Granite](../src/server/explanations.ts) may choose one of two equivalent phrasings. The cache key includes the profile, movie, role, proof and model version. Unrecognized wording or missing AI leaves the original reason intact. TV requests never run a model or receive the private explanations.
 
 ## Testing quality

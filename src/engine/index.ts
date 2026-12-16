@@ -1,3 +1,4 @@
+import { exploreReason, label, shared, withWatchDetail } from './captions'
 import { matchesCountry } from './country'
 import { interestScorer } from './interests'
 import {
@@ -66,6 +67,8 @@ type Scored = {
   stretch?: string
   direct?: boolean
   reason: string
+  // Only positive explicit matches can cite a rating during publication.
+  ratingCaption?: { watchDetail?: string }
   because: number
   becauseReason: string
   director?: string
@@ -115,34 +118,6 @@ export function verified(movie: Movie): boolean {
     Number.isFinite(Date.parse(movie.release)) &&
     new Date(movie.release).toISOString().slice(0, 10) === movie.release
   )
-}
-
-function label(key: string): string {
-  const index = key.indexOf(':')
-  const field = key.slice(0, index)
-  const value = key.slice(index + 1)
-  if (field === 'director') return `director ${value}`
-  if (field === 'cast') return `actor ${value}`
-  if (field === 'language' || field === 'country') return `${field} (${value})`
-  return value
-}
-
-function shared(q: Vector, x: Vector, name: string): string {
-  const overlap = Object.keys(q)
-    .filter((k) => x[k] && /^(director|keyword|cast|genre):/.test(k))
-    .sort((a, b) => q[b] * x[b] - q[a] * x[a])
-  if (!overlap.length) return ''
-  const main = overlap[0]
-  const other = overlap.find((k) => k !== main && !k.startsWith('director:') && !k.startsWith('cast:'))
-  const trait = label(main)
-  const second = other ? ` and ${label(other)}` : ''
-  if (main.startsWith('director:'))
-    return `The same director as “${name}”, ${trait.slice(9)}, returns here${other ? ` with another connection to ${label(other)}` : ''}.`
-  if (main.startsWith('cast:'))
-    return `${trait.slice(6)} appears in this film and in “${name}”${other ? `. The two also share ${label(other)}` : ''}.`
-  if (main.startsWith('keyword:')) return `Like “${name}”, this film explores ${trait}${second}.`
-  if (other) return `This film brings together ${trait}${second}, a combination you’ve seen in “${name}”.`
-  return `A looser match for “${name}”. Both are in the ${trait} genre, so this pick gives you another way into a familiar genre.`
 }
 
 // Only explicit ratings enter A, B, the baseline and favorite counts. The
@@ -311,13 +286,10 @@ export function scoreBatch(
     else if (detail) reason = `Your higher scores favor ${label(detail)}.`
     else if (explicit === 0 && bonus > 0) reason = 'Matches your recent watch language.'
     else reason = 'A small positive match across your ratings.'
-    if (
-      watchDetail &&
-      explicit > 0 &&
-      /^(keyword|cast|director):/.test(watchDetail) &&
-      !reason.includes(label(watchDetail))
-    )
-      reason += ` Your recent watches also include ${label(watchDetail)}.`
+    const ratingCaption =
+      mode === 'personalized' && explicit > 0
+        ? { watchDetail: /^(keyword|cast|director):/.test(watchDetail) ? watchDetail : undefined }
+        : undefined
 
     const freshGenre = movie.genres.find((g) => !usualGenres.has(g))
     const stretch = !positive.length
@@ -337,7 +309,8 @@ export function scoreBatch(
       reliability,
       movie,
       affinity: score,
-      reason,
+      reason: withWatchDetail(reason, ratingCaption?.watchDetail),
+      ratingCaption,
       because,
       becauseReason,
       director: movie.directors.find((d) => aggregate.favoriteDirectors[`director:${d}`] >= 2),
@@ -459,7 +432,7 @@ function selectGreedy(
     for (const [key] of keys) recent.set(key, selected.length)
     const reason =
       row === 'explore'
-        ? `${item.stretch ?? 'A stretch beyond your usual picks.'} ${item.reason}`
+        ? exploreReason(item.reason, item.stretch)
         : row === 'because'
           ? item.becauseReason
           : row === 'directors'

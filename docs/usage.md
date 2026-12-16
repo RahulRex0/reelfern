@@ -8,13 +8,15 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 
 | Scenario | HTTP calls | Cron calls | Workflow instances | Steps | External calls | D1 reads | D1 writes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First import, cold caches | 2 | 0 | 8 | 58 | 256 | 8,301 | 1,526 |
-| Same export again | 2 | 0 | 1 | 4 | 0 | 4,923 | 75 |
-| One day with one due profile | 0 | 24 | 1 | 7 | 12 | 4,981 | 99 |
+| First import, cold caches | 2 | 0 | 8 | 58 | 256 | 9,513 | 1,821 |
+| Same export again | 2 | 0 | 1 | 4 | 0 | 6,192 | 75 |
+| One day with one due profile | 0 | 24 | 1 | 7 | 12 | 6,312 | 394 |
 | First nonempty For You page that UTC day, 20 films | 1 | 0 | 0 | 0 | 0 | 52 | 1 |
 | Same page again that day | 1 | 0 | 0 | 0 | 0 | 51 | 0 |
 
-The first import starts from an existing empty profile with no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 12 list and credit requests and 120 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest step on the first import makes 14 D1 calls, counting a SQL batch once. The first import executes 1,024 SQL statements in 397 D1 calls across the HTTP requests and workflows.
+The first import starts from an existing empty profile with no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 12 list and credit requests and 120 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest step on the first import makes 14 D1 calls, counting a SQL batch once. The first import executes 1,037 SQL statements in 401 D1 calls across the HTTP requests and workflows.
+
+When a group of up to four rows has picks that can cite ratings, [caption selection](../src/server/references.ts) reads their cached details together and scans eligible favourites in pages of 256. Only the strongest alternatives for each selected card are kept in memory. Large libraries increase reads and CPU time within the publish step. The lookup adds no TMDB requests or TV page queries.
 
 The repeat sends the same ratings under a different import ID. The day includes 24 manual invocations of the hourly dispatcher, with one scheduled refresh after the daily list cache expires. The TMDB responses return the same candidates. A TV page uses two D1 reads. The first nonempty response per profile each UTC day schedules a conditional update. Concurrent requests can issue multiple attempts but change one row at most. The current version also writes once for a newly observed opening-page outcome or a fresh link verification. Repeated loads of an already recorded outcome need no separate event log. The signed-in Install screen reads a small status record about every three seconds while visible, pauses in the background and slows down after three minutes. These counts exclude poster requests. Registration, the initial discovery refresh, setup polling, Trakt, and other TV activity are outside this sample.
 
