@@ -1,3 +1,5 @@
+import type diagnostics from './nuvio-diagnostics.json'
+
 // Public client configuration from https://nuvio.tv/docs/server-api#publishable-key.
 // The same fixed API and client key serve sign-in in the browser and read-only sync in the Worker.
 const origin = 'https://api.nuvio.tv'
@@ -24,18 +26,25 @@ const lockMessages = {
   unknown_lock: messages.locked,
 }
 type LockReason = keyof typeof lockMessages
+export type NuvioSessionCode = keyof typeof diagnostics
 
 export class NuvioError extends Error {
   constructor(
     readonly reason: keyof typeof messages,
     readonly retryAfter = 0,
     readonly lockReason: LockReason = 'unknown_lock',
+    readonly sessionCode?: NuvioSessionCode,
   ) {
     super(reason === 'locked' ? lockMessages[lockReason] : messages[reason])
   }
 
   get diagnostic() {
+    if (this.reason === 'credentials' && this.sessionCode) return this.sessionCode
     return this.reason === 'locked' ? `nuvio:profile:${this.lockReason}` : `nuvio:${this.reason}`
+  }
+
+  static session(code: NuvioSessionCode) {
+    return new NuvioError('credentials', 0, 'unknown_lock', code)
   }
 }
 
@@ -74,13 +83,59 @@ async function json(response: Response, max: number): Promise<unknown> {
   }
 }
 
+// Only names from the auth service's public error vocabulary are accepted.
+// An upstream string must never be able to name one of our local checks.
+const refreshErrors = [
+  'refresh_token_not_found',
+  'refresh_token_already_used',
+  'session_not_found',
+  'session_expired',
+  'user_not_found',
+  'user_banned',
+  'invalid_credentials',
+  'validation_failed',
+  'conflict',
+] as const
+
+async function refreshFailure(response: Response): Promise<NuvioSessionCode> {
+  const status = response.status
+  if (status >= 400 && status < 500) {
+    const reported = response.headers.get('x-sb-error-code')
+    const headerCode = refreshErrors.find((candidate) => candidate === reported)
+    if (headerCode) {
+      await response.body?.cancel()
+      return `nuvio:refresh:${headerCode}`
+    }
+    try {
+      const body = nuvioRecord(await json(response, 8192))
+      const code = refreshErrors.find((candidate) => candidate === (body.error_code ?? body.code))
+      if (code) return `nuvio:refresh:${code}`
+    } catch {
+      // An absent, oversized or unreadable error body must not hide the HTTP failure.
+    }
+  } else {
+    await response.body?.cancel()
+  }
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 409 ||
+    status === 422
+  )
+    return `nuvio:refresh:http_${status}`
+  if ([301, 302, 303, 307, 308].includes(status)) return 'nuvio:refresh:redirect'
+  return 'nuvio:refresh:unexpected_status'
+}
+
 export async function nuvioRequest(
   endpoint: keyof typeof endpoints,
   body: Record<string, string | number>,
   access?: string,
 ): Promise<unknown> {
   const auth = endpoint === 'login' || endpoint === 'refresh'
-  if (!auth && !validToken(access)) throw new NuvioError('credentials')
+  if (!auth && !validToken(access)) throw NuvioError.session('nuvio:session:invalid_access_token')
   try {
     const headers = new Headers({ 'Content-Type': 'application/json', apikey: publishable })
     if (!auth) headers.set('Authorization', `Bearer ${access}`)
@@ -95,13 +150,17 @@ export async function nuvioRequest(
     })
     if (result.status === 200)
       return await json(result, endpoint === 'snapshot' || endpoint === 'delta' ? 512 * 1024 : 64 * 1024)
-    await result.body?.cancel()
     if (result.status === 429 || result.status >= 500 || result.status === 408) {
+      await result.body?.cancel()
       const after = result.headers.get('Retry-After') ?? ''
       const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
       throw new NuvioError('temporary', Number.isSafeInteger(delay) && delay > 0 ? delay : 0)
     }
-    if (auth || result.status === 401 || result.status === 403) throw new NuvioError('credentials')
+    if (endpoint === 'refresh') throw NuvioError.session(await refreshFailure(result))
+    await result.body?.cancel()
+    if (endpoint === 'login') throw new NuvioError('credentials')
+    if (result.status === 401 || result.status === 403)
+      throw NuvioError.session(`nuvio:${endpoint}:http_${result.status}`)
     throw new NuvioError('incomplete')
   } catch (error) {
     // Never propagate provider bodies, session tokens, or network error text to the UI or logs.

@@ -36,6 +36,8 @@ Each page commits together with its progress. A temporary failure keeps saved wa
 
 If Nuvio reports a PIN, sync pauses and keeps the saved watches. Once the profile is unlocked, use **Refresh** to check again. ReelFern waits for temporary locks to expire and automatically rechecks unclear lock information. It verifies the original account and profile before reading any history. Older pauses may lack the exact lock reason.
 
+For a failed Nuvio session check, the Worker records the last failed step with a [fixed diagnostic code](../src/shared/nuvio-diagnostics.json). It distinguishes a missing or replaced profile, a session that could not be read or refreshed, and a rejected history request. It recognizes specific [auth error codes](https://supabase.com/docs/guides/auth/debugging/error-codes) when available. Otherwise it records the HTTP status for common failures or a general response category. It never records raw error text, response bodies, tokens or account IDs in these diagnostics. The original `nuvio:credentials` code cannot identify the failed step. A successful retry clears the pause and keeps the earlier event in the daily count.
+
 For failed Stremio connections and syncs, the Worker records the step and check that failed, such as a missing watch count or an HTTP 429 response. Diagnostic events use [fixed codes and descriptions](../src/shared/stremio-diagnostics.json) and daily counts. They exclude account details, session keys, library IDs and raw responses. The current sync error clears when a page succeeds. Earlier events still count in the daily totals.
 
 ### Permissions and stored data

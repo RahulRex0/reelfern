@@ -21,6 +21,7 @@ const login = {
   expires_in: 3600,
 }
 const owner = 'reelfern-profile'
+const expired = `test.${btoa(JSON.stringify({ exp: 1 }))}.signature`
 const link = (accessToken = access) =>
   connectNuvio(enabled, owner, accessToken, refresh, profile.profile_index)
 const resume = (sealed: string, save: (value: string) => Promise<void> = async () => {}) =>
@@ -97,6 +98,10 @@ describe('Nuvio private connection', () => {
     expect(nuvioEnabled({ ...enabled, HISTORY_ENCRYPTION_KEY: 'bad' })).toBe(false)
     expect(nuvioEnabled(enabled)).toBe(true)
     await expect(connectNuvio(env, owner, access, refresh, 2)).rejects.toBeInstanceOf(NuvioError)
+    await expect(resumeNuvio(env, owner, 'unused', async () => {})).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'nuvio:session:key_unavailable',
+    })
     await expect(connectNuvio(enabled, owner, access, refresh, 7)).rejects.toBeInstanceOf(NuvioError)
     await expect(link('contains spaces')).rejects.toBeInstanceOf(NuvioError)
     expect(calls).toHaveLength(0)
@@ -110,8 +115,10 @@ describe('Nuvio private connection', () => {
     expect((await link()).sealed).not.toEqual(sealed)
     await expect(resumeNuvio(enabled, 'someone else', sealed, async () => {})).rejects.toMatchObject({
       reason: 'credentials',
+      diagnostic: 'nuvio:session:decrypt_failed',
     })
     await expect(resume(sealed.slice(0, -4))).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(resume('!invalid!')).rejects.toMatchObject({ diagnostic: 'nuvio:session:invalid_encoding' })
     expect(calls).toHaveLength(2)
   })
   it('requires a verified unlocked profile on every session, even if a slot is reused', async () => {
@@ -130,8 +137,8 @@ describe('Nuvio private connection', () => {
       reason: 'locked',
       diagnostic: 'nuvio:profile:temporary_lock',
     })
-    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:credentials' })
-    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:credentials' })
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:profile_mismatch' })
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:account_mismatch' })
     expect(calls.every((c) => c.url === `${rpc}sync_pull_profiles`)).toBe(true)
   })
   it('keeps unverified lock metadata closed and accepts an elapsed provider lock', async () => {
@@ -157,7 +164,7 @@ describe('Nuvio private connection', () => {
       0,
       [profile],
     )
-    const { sealed } = await link(`test.${btoa(JSON.stringify({ exp: 1 }))}.signature`)
+    const { sealed } = await link(expired)
     let replacement = ''
     let callsAtSave = 0
     const session = await resume(sealed, async (next) => {
@@ -189,9 +196,96 @@ describe('Nuvio private connection', () => {
       }),
     ).rejects.toThrow('lost lease')
     const save = vi.fn(async () => {})
-    await expect(resume(sealed, save)).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(resume(sealed, save)).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'nuvio:refresh:account_mismatch',
+    })
     expect(save).not.toHaveBeenCalled()
     expect(calls).toHaveLength(5)
+  })
+  it('retries a rejected profile read once and only reports the final failed check', async () => {
+    const denied = (status = 401) => new Response(null, { status })
+    const retry = (result: unknown) => [denied(), login, result]
+    const calls = network(
+      [profile],
+      ...retry([profile]),
+      ...retry([]),
+      ...retry(denied()),
+      ...retry(denied(403)),
+    )
+    const { sealed } = await link()
+    const save = vi.fn(async () => {})
+    await expect(resume(sealed, save)).resolves.toBeDefined()
+    await expect(resume(sealed, save)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:missing' })
+    await expect(resume(sealed, save)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:http_401' })
+    await expect(resume(sealed, save)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:http_403' })
+    expect(save).toHaveBeenCalledTimes(4)
+    expect(calls).toHaveLength(13)
+  })
+  it.each([
+    ['error_code', 'refresh_token_not_found'],
+    ['error_code', 'refresh_token_already_used'],
+    ['code', 'session_expired'],
+    ['code', 'session_not_found'],
+    ['code', 'user_not_found'],
+    ['code', 'user_banned'],
+    ['code', 'invalid_credentials'],
+    ['code', 'conflict'],
+  ])('recognizes refresh %s=%s without exposing provider text', async (field, code) => {
+    network([profile], Response.json({ [field]: code, message: 'private provider detail' }, { status: 400 }))
+    const { sealed } = await link(expired)
+    await expect(resume(sealed)).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: `nuvio:refresh:${code}`,
+      message: expect.not.stringContaining('private'),
+    })
+  })
+  it('accepts only known refresh codes in the auth error header', async () => {
+    const header = (code: string) =>
+      new Response('private', { status: 400, headers: { 'x-sb-error-code': code } })
+    network([profile], header('validation_failed'), header('claim_lost'))
+    const { sealed } = await link(expired)
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:refresh:validation_failed' })
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:refresh:http_400' })
+  })
+  it('falls back to the refresh HTTP status for unsafe, unknown or unreadable codes', async () => {
+    const bad = (code: unknown) => Response.json({ code }, { status: 400 })
+    const errors = [
+      bad('private-provider-code'),
+      bad('account_mismatch'),
+      bad(['session_expired']),
+      bad('__proto__'),
+      new Response('session_expired', { status: 401 }),
+      new Response(null, { status: 403 }),
+      Response.json({ error_code: 'session_expired', msg: 'x'.repeat(65537) }, { status: 422 }),
+    ]
+    network([profile], ...errors, new Response(null, { status: 302 }))
+    const { sealed } = await link(expired)
+    for (const { status } of errors) {
+      await expect(resume(sealed)).rejects.toMatchObject({
+        reason: 'credentials',
+        diagnostic: `nuvio:refresh:http_${status}`,
+      })
+    }
+    await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:refresh:redirect' })
+  })
+  it('distinguishes unusable refreshed tokens from temporary provider errors', async () => {
+    const busy = [429, 503].map((status) =>
+      Response.json({ code: 'session_expired' }, { status, headers: { 'Retry-After': '60' } }),
+    )
+    network([profile], { ...login, access_token: '' }, { ...login, refresh_token: null }, ...busy)
+    const { sealed } = await link(expired)
+    const save = vi.fn(async () => {})
+    for (const token of ['access', 'refresh']) {
+      await expect(resume(sealed, save)).rejects.toMatchObject({
+        reason: 'credentials',
+        diagnostic: `nuvio:refresh:invalid_${token}_token`,
+      })
+    }
+    for (const _ of busy) {
+      await expect(resume(sealed, save)).rejects.toMatchObject({ reason: 'temporary', retryAfter: 60000 })
+    }
+    expect(save).not.toHaveBeenCalled()
   })
   it('honors provider retry delays and removes private failure details from errors', async () => {
     network(
@@ -215,6 +309,17 @@ describe('Nuvio private connection', () => {
   })
 })
 describe('Nuvio watch-history reads', () => {
+  it.each([401, 403])('identifies which history read returned HTTP %i', async (status) => {
+    const denied = () => new Response('private detail', { status })
+    network([profile], [profile], denied(), denied(), denied())
+    const session = await resume((await link()).sealed)
+    for (const method of ['cursor', 'snapshot', 'delta'] as const) {
+      await expect(session[method](1)).rejects.toMatchObject({
+        reason: 'credentials',
+        diagnostic: `nuvio:${method}:http_${status}`,
+      })
+    }
+  })
   it('requests the exact cursor, snapshot and delta for the same profile, retaining non-movie events for paging', async () => {
     const calls = network(
       [profile],
@@ -259,6 +364,8 @@ describe('Nuvio watch-history reads', () => {
       -1,
       [{ ...snapshot, user_id: 'other' }],
       [{ ...snapshot, profile_id: 3 }],
+      [{ ...event, user_id: 'other' }],
+      [{ ...event, profile_id: 3 }],
       [{ ...snapshot, content_id: 'https://other.example' }],
       Array(PAGE_SIZE + 1).fill(snapshot),
       [event, event],
@@ -269,8 +376,14 @@ describe('Nuvio watch-history reads', () => {
     await expect(session.cursor()).rejects.toMatchObject({ reason: 'incomplete' })
     await expect(session.snapshot(0)).rejects.toMatchObject({ reason: 'incomplete' })
     await expect(session.delta(-1)).rejects.toMatchObject({ reason: 'incomplete' })
-    await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'credentials' })
-    await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'credentials' })
+    for (const method of ['snapshot', 'delta'] as const) {
+      for (const field of ['account', 'profile']) {
+        await expect(session[method](1)).rejects.toMatchObject({
+          reason: 'credentials',
+          diagnostic: `nuvio:${method}:${field}_mismatch`,
+        })
+      }
+    }
     await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'incomplete' })
     await expect(session.snapshot(1)).rejects.toMatchObject({ reason: 'incomplete' })
     await expect(session.delta(11)).rejects.toMatchObject({ reason: 'incomplete' })

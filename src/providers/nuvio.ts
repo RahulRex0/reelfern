@@ -1,4 +1,11 @@
-import { NuvioError, nuvioRecord, nuvioRequest, readProfiles, validToken } from '../shared/nuvio'
+import {
+  NuvioError,
+  nuvioRecord,
+  nuvioRequest,
+  type NuvioSessionCode,
+  readProfiles,
+  validToken,
+} from '../shared/nuvio'
 
 export { NuvioError }
 
@@ -33,7 +40,7 @@ export function nuvioEnabled(env: Env): boolean {
 }
 
 async function encryptionKey(env: Env) {
-  if (!nuvioEnabled(env)) throw new NuvioError('credentials')
+  if (!nuvioEnabled(env)) throw NuvioError.session('nuvio:session:key_unavailable')
   const hex = env.HISTORY_ENCRYPTION_KEY ?? ''
   const bytes = Uint8Array.from(hex.match(/../g) ?? [], (b) => Number.parseInt(b, 16))
   return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt'])
@@ -52,16 +59,32 @@ async function seal(key: CryptoKey, owner: string, value: Connection) {
 }
 
 async function open(key: CryptoKey, owner: string, sealed: string): Promise<Connection> {
+  let failure: NuvioSessionCode = 'nuvio:session:invalid_encoding'
   try {
     const bytes = Uint8Array.from(atob(sealed), (c) => c.charCodeAt(0))
+    failure = 'nuvio:session:decrypt_failed'
     const data = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: aad(owner) },
       key,
       bytes.slice(12),
     )
-    return JSON.parse(new TextDecoder().decode(data))
-  } catch {
-    throw new NuvioError('credentials')
+    failure = 'nuvio:session:invalid_json'
+    const session = JSON.parse(new TextDecoder().decode(data))
+    if (
+      typeof session?.user !== 'string' ||
+      !session.user ||
+      typeof session.id !== 'string' ||
+      !session.id ||
+      !Number.isInteger(session.index) ||
+      session.index < 1 ||
+      session.index > 6
+    )
+      throw NuvioError.session('nuvio:session:invalid_profile')
+    if (!validToken(session.refresh)) throw NuvioError.session('nuvio:session:invalid_refresh_token')
+    return session
+  } catch (error) {
+    if (error instanceof NuvioError) throw error
+    throw NuvioError.session(failure)
   }
 }
 
@@ -81,7 +104,7 @@ function expiry(access: string, seconds?: unknown): number {
 
 async function selected(access: string, index: number) {
   const row = (await readProfiles(access)).find((r) => r.index === index)
-  if (!row) throw new NuvioError('credentials')
+  if (!row) throw NuvioError.session('nuvio:profiles:missing')
   return row
 }
 
@@ -117,13 +140,13 @@ function parsePage(data: unknown, connection: Connection, since?: number): Nuvio
   let last = since ?? 0
   return data.map((item) => {
     const row = nuvioRecord(item)
-    if (
-      (row.user_id !== undefined && row.user_id !== connection.user) ||
-      (row.profile_id !== undefined && row.profile_id !== connection.index)
-    )
-      throw new NuvioError('credentials')
-    const { event_id: eventId, content_type: type, operation } = row
     const delta = since !== undefined
+    const stage = delta ? 'delta' : 'snapshot'
+    if (row.user_id !== undefined && row.user_id !== connection.user)
+      throw NuvioError.session(`nuvio:${stage}:account_mismatch`)
+    if (row.profile_id !== undefined && row.profile_id !== connection.index)
+      throw NuvioError.session(`nuvio:${stage}:profile_mismatch`)
+    const { event_id: eventId, content_type: type, operation } = row
     const deleted = delta && operation === 'delete'
     if (delta) {
       if (!isCursor(eventId) || eventId <= last || (!deleted && operation !== 'upsert'))
@@ -159,12 +182,10 @@ export async function resumeNuvio(
   async function refreshSession() {
     const response = nuvioRecord(await nuvioRequest('refresh', { refresh_token: connection.refresh }))
     const { access_token: access, refresh_token: refresh } = response
-    if (
-      !validToken(access) ||
-      !validToken(refresh) ||
-      (response.user && nuvioRecord(response.user).id !== user)
-    )
-      throw new NuvioError('credentials')
+    if (!validToken(access)) throw NuvioError.session('nuvio:refresh:invalid_access_token')
+    if (!validToken(refresh)) throw NuvioError.session('nuvio:refresh:invalid_refresh_token')
+    if (response.user && nuvioRecord(response.user).id !== user)
+      throw NuvioError.session('nuvio:refresh:account_mismatch')
     connection.access = access
     connection.refresh = refresh
     connection.expires = expiry(access, response.expires_in)
@@ -178,7 +199,8 @@ export async function resumeNuvio(
     return selected(connection.access, index)
   })
   // Slots can be deleted and reused. Refuse to follow a new account or profile in the same slot.
-  if (current.user !== user || current.id !== id) throw new NuvioError('credentials')
+  if (current.user !== user) throw NuvioError.session('nuvio:profiles:account_mismatch')
+  if (current.id !== id) throw NuvioError.session('nuvio:profiles:profile_mismatch')
   if (current.lock) throw current.lock
   const profile = { p_profile_id: index }
   return {

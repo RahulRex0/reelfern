@@ -4,6 +4,7 @@ import worker from '../src/worker'
 import { advance, scheduled, type Payload } from '../src/server/jobs'
 import { day, sql } from '../src/server/common'
 import type { LibraryItem, Status } from '../src/shared/types'
+import nuvioDiagnostics from '../src/shared/nuvio-diagnostics.json'
 import diagnostics from '../src/shared/stremio-diagnostics.json'
 import { STREMIO_PAGE_SIZE } from '../src/providers/stremio'
 import { fixtureMovie } from '../src/engine/fixtures'
@@ -61,6 +62,7 @@ async function setup() {
     locked: false as boolean | undefined,
     lockedUntil: null as string | null,
     nuvioId: 'slot',
+    refreshFailure: null as Response | null,
     limited: false,
     during: async () => {},
   }
@@ -104,6 +106,7 @@ async function setup() {
     const name = u.pathname.split('/').pop() ?? ''
     provider.calls.push(name)
     const body = JSON.parse(String(init.body))
+    if (name === 'token' && provider.refreshFailure) return provider.refreshFailure
     if (name === 'token')
       return Response.json({
         access_token: 'rotated.access',
@@ -261,6 +264,39 @@ it('protects a saved feed during provider throttling and resumes at the prior ev
   expect(h.provider.cursors).toEqual([7, 8, 8])
 })
 
+it('records only the safe refresh failure and resumes from the saved cursor after 12 hours', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const { nuvio: first } = await h.finish()
+  const code = 'nuvio:refresh:refresh_token_not_found'
+  h.provider.refreshFailure = Response.json(
+    { error_code: 'refresh_token_not_found', msg: `private detail ${cred.refresh}` },
+    { status: 400 },
+  )
+  const paused = (await h.tick(12)).nuvio
+  expect(paused).toMatchObject({
+    lastSync: first.lastSync,
+    watched: first.watched,
+    retryAt: Date.now() + day / 2,
+  })
+  expect(paused.error).toContain('Reconnect your Nuvio profile')
+  expect(paused.error).not.toMatch(/private|synthetic|nuvio:|refresh_token/)
+  const account = () => sql(env, "SELECT error,attempts FROM history_accounts WHERE source='nuvio'").first()
+  expect(await account()).toEqual({ error: `${paused.error} [${code}]`, attempts: 1 })
+  const log = () => sql(env, "SELECT code,reason,count FROM error_events WHERE phase='nuvio'").first()
+  const record = { code, reason: nuvioDiagnostics[code], count: 1 }
+  expect(await log()).toEqual(record)
+  const calls = h.provider.calls.length
+  h.provider.refreshFailure = null
+  h.provider.delta = [event(9, 'tt0000005')]
+  await h.tick(11)
+  expect(h.provider.calls).toHaveLength(calls)
+  expect((await h.tick(1)).nuvio).toMatchObject({ error: null, retryAt: null, watched: 4 })
+  expect(h.provider.cursors).toEqual([7, 8])
+  expect(await account()).toEqual({ error: null, attempts: 0 })
+  expect(await log()).toEqual(record)
+})
+
 it('does not recommend disconnecting a profile for an ambiguous legacy Nuvio pause', async () => {
   const h = await setup()
   await h.api('nuvio/connect', cred)
@@ -371,8 +407,8 @@ it('backs off unknown lock metadata, keeps the cursor, and refuses a replaced sl
   expect(wrong.error).not.toContain('nuvio:')
   const events = await sql(env, "SELECT code,reason FROM error_events WHERE phase='nuvio'").all()
   expect(events.results.map((x) => x.code).sort()).toEqual([
-    'nuvio:credentials',
     'nuvio:profile:unknown_lock',
+    'nuvio:profiles:profile_mismatch',
   ])
   expect(JSON.stringify(events)).not.toMatch(/private|Cinema|synthetic|tt000/)
   const stopped = h.provider.calls.length

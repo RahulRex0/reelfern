@@ -13,6 +13,7 @@ import {
   stremioEnabled,
   StremioError,
 } from '../providers/stremio'
+import nuvioDiagnostics from '../shared/nuvio-diagnostics.json'
 import stremioDiagnostics from '../shared/stremio-diagnostics.json'
 import type { Status } from '../shared/types'
 import { ApiError, check, day, digest, sql, tt, type Job } from './common'
@@ -47,6 +48,14 @@ async function logStremio(env: Env, phase: 'stremio' | 'stremio:link', error: St
   return code
 }
 
+async function logNuvio(env: Env, error: NuvioError) {
+  const detail = error.sessionCode
+  const known = detail && Object.hasOwn(nuvioDiagnostics, detail)
+  const code = known ? detail : error.reason === 'credentials' ? 'nuvio:credentials' : error.diagnostic
+  await recordError(env, 'history', 'nuvio', error, code, known ? nuvioDiagnostics[detail] : error.message)
+  return code
+}
+
 // A PIN can change between scheduled checks. Only the explicit PIN pause
 // can be rechecked early, never a provider delay or an uncertain lock state.
 const pinPause =
@@ -63,6 +72,12 @@ export const recheckNuvioPin = (env: Env, profile: string) =>
 function nuvioPause(error: NuvioError, backoff: number) {
   const preserved = 'Saved watches are preserved.'
   const retry = `${preserved} ReelFern will retry automatically.`
+  // Operator diagnostics are more specific than the user-facing recovery policy.
+  if (error.reason === 'credentials')
+    return {
+      message: 'Reconnect your Nuvio profile to verify the session. Saved watches stay until you disconnect.',
+      wait: interval,
+    }
   switch (error.diagnostic) {
     case 'nuvio:profile:pin_enabled':
       return { message: pinPause, wait: interval }
@@ -72,12 +87,6 @@ function nuvioPause(error: NuvioError, backoff: number) {
       return {
         message: `Sync paused. Nuvio could not confirm this profile is unlocked. ${retry}`,
         wait: backoff,
-      }
-    case 'nuvio:credentials':
-      return {
-        message:
-          'Reconnect your Nuvio profile to verify the session. Saved watches stay until you disconnect.',
-        wait: interval,
       }
     default:
       return { message: `Sync paused. ${retry}`, wait: backoff }
@@ -268,7 +277,7 @@ async function nuvioPage(env: Env, profile: string, account: HistoryAccount, cla
       profile,
       claim,
     ).run()
-    if (!result.meta.changes) throw new NuvioError('credentials')
+    if (!result.meta.changes) throw NuvioError.session('nuvio:refresh:claim_lost')
   })
   const cursor = account.cursor ?? (await source.cursor())
   const snapshot = account.page > 0
@@ -426,9 +435,8 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     return { phase: finished ? following : source, writes, writeCost: writeCost + cost }
   } catch (error) {
     if (!(error instanceof NuvioError || error instanceof StremioError)) throw error
-    const code = error instanceof StremioError ? await logStremio(env, 'stremio', error) : error.diagnostic
-    if (error instanceof NuvioError)
-      await recordError(env, 'history', 'nuvio', error, error.diagnostic, error.message)
+    const code =
+      error instanceof StremioError ? await logStremio(env, 'stremio', error) : await logNuvio(env, error)
     // An offline or expired source must not block IMDb imports and normal recommendations.
     const backoff = hour * 2 ** Math.min(3, account.attempts)
     const { wait, message } =
