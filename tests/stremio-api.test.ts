@@ -314,6 +314,35 @@ describe('Stremio read-only library sync', () => {
         diagnostic: `stremio:meta:${check}`,
       })
   })
+  it('collapses extra library records only when all requested IDs have an unambiguous latest state', async () => {
+    const modified = Date.parse(item._mtime)
+    const older = { ...item, _mtime: modified - 1 }
+    const cleared = { ...item, _mtime: modified, state: { timesWatched: 0 } }
+    const other = { ...item, _id: 'tmdb:73' }
+    const ids = [item._id, other._id]
+    const response = [older, other, cleared, other]
+    mock(
+      user,
+      user,
+      response,
+      response.slice().reverse(),
+      [item, cleared, { ...item, _mtime: modified + 1 }],
+      [item, cleared],
+      [item, item, item],
+      [item, other, { ...item, _id: 'tmdb:99' }],
+    )
+    const session = await connected()
+    const expected = [
+      { id: item._id, modified, movie: true, watched: false, watchedAt: 0 },
+      { id: other._id, modified, movie: true, watched: true, watchedAt: Date.parse(item.state.lastWatched) },
+    ]
+    expect(await session.get(ids)).toEqual(expected)
+    expect(await session.get(ids)).toEqual(expected)
+    expect(await session.get([item._id])).toMatchObject([{ modified: modified + 1, watched: true }])
+    await expect(session.get([item._id])).rejects.toMatchObject({ diagnostic: 'stremio:get:duplicate_id' })
+    await expect(session.get(ids)).rejects.toMatchObject({ diagnostic: 'stremio:get:duplicate_id' })
+    await expect(session.get(ids)).rejects.toMatchObject({ diagnostic: 'stremio:get:unexpected_id' })
+  })
   it('distinguishes incomplete pages, duplicate or unexpected IDs, missing fields and invalid watched data', async () => {
     const cases = [
       [{}, 'invalid_list'],

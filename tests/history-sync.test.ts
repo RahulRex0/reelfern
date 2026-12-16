@@ -394,6 +394,35 @@ it('fetches repeated Stremio index IDs once across pages and tracks the newest c
   expect(await cachedTime()).toBe(movie.mtime)
 })
 
+it('uses the newest watch state when the second Stremio page returns extra revisions of one movie', async () => {
+  const h = await setup()
+  const { provider } = h
+  provider.stremio = Array.from({ length: STREMIO_PAGE_SIZE }, (_, i) => ({
+    id: `tt${String(i + 1).padStart(7, '0')}`,
+    mtime: Date.now() - day - i * 60_000,
+    count: i === 0 ? 1 : 0,
+  }))
+  const first = provider.stremio[0].id
+  const movie = { id: 'tt0000101', mtime: Date.now() - 2 * day, count: 1 }
+  provider.stremio.push(movie)
+  provider.stremioMeta = provider.stremio.map(({ id, mtime }) => [id, mtime])
+  // Only the full item response repeats the ID. The last record here is stale.
+  provider.stremio.push({ ...movie, mtime: movie.mtime - day, count: 0 })
+
+  expect((await h.api('stremio/connect', stremioSession)).status).toBe(200)
+  expect((await h.finish()).stremio).toMatchObject({ watched: 2, error: null, retryAt: null })
+  expect(provider.fetched.map((ids) => ids.length)).toEqual([STREMIO_PAGE_SIZE, 1])
+  expect(provider.fetched[1]).toEqual([movie.id])
+  expect((await h.library()).map(({ id }) => id).sort()).toEqual([first, movie.id])
+
+  // The new unwatch now comes last, after the previously watched revision.
+  provider.stremio.push({ ...movie, mtime: Date.now(), count: 0 })
+  provider.stremioMeta[STREMIO_PAGE_SIZE] = [movie.id, Date.now()]
+  expect((await h.tick(12)).stremio).toMatchObject({ watched: 1, error: null, retryAt: null })
+  expect(provider.fetched.slice(2)).toEqual([[movie.id]])
+  expect((await h.library()).map(({ id }) => id)).toEqual([first])
+})
+
 it('pages Stremio watches, preserves the prior state on incomplete responses and retries', async () => {
   const h = await setup()
   h.provider.stremio = Array.from({ length: 175 }, (_, i) => ({
