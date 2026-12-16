@@ -23,6 +23,7 @@ import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
 import { historyStatus, historyStatusQuery, linkHistory, unlinkHistory } from './history'
 import { pickQuery, readPicks } from './catalog'
+import { popular } from './popular'
 
 const cookie = (sid = '') =>
   `__Host-reelfern=${sid}; Max-Age=${sid ? 2592000 : 0}; Path=/; Secure; HttpOnly; SameSite=Lax`
@@ -273,6 +274,7 @@ export async function api(req: Request, env: Env, url: URL) {
   if (!post) {
     if (path === '/api/status') return status(env, p, csrf, url.origin)
     if (path === '/api/library') return Response.json(await library(env, p.id, url))
+    if (path === '/api/popular') return popular(env, p.id, url)
     if (path === '/api/search') return search(env, p.id, url)
     if (path === '/api/export') return exportData(env, p.id)
     check(path === '/api/trakt/callback', 'Unknown action.', 404)

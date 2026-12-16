@@ -119,7 +119,14 @@ export function valid(r: Rating) {
     new Date(r.date).toISOString().slice(0, 10) === r.date
   )
 }
-type Result = { added: number; changed: number; duplicate: number; conflict: number; complete: boolean }
+type Result = {
+  added: number
+  changed: number
+  duplicate: number
+  conflict: number
+  manual: number
+  complete: boolean
+}
 export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
   const { batch, index, total, ratings } = b
   check(typeof batch === 'string' && /^[a-f0-9-]{36}$/i.test(batch))
@@ -165,15 +172,26 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
   ).first()
   check(lease, 'Another import is running. Retry in two minutes.', 409)
   const ids = ratings.map((r: Rating) => r.id)
-  const old = await sql(
-    env,
-    `SELECT id,score,date,kind FROM ratings WHERE profile=? AND source='csv'
-   AND id IN (SELECT value FROM json_each(?))`,
-    p,
-    JSON.stringify(ids),
-  ).all<Rating>()
-  const seen = new Map(old.results.map((x) => [x.id, x]))
-  const result: Result = { added: 0, changed: 0, duplicate: 0, conflict: 0, complete: false }
+  const idsJson = JSON.stringify(ids)
+  const [old, manualRows] = await env.DB.batch<Record<string, unknown>>([
+    sql(
+      env,
+      `SELECT id,score,date,kind FROM ratings WHERE profile=? AND source='csv'
+     AND id IN (SELECT value FROM json_each(?))`,
+      p,
+      idsJson,
+    ),
+    sql(
+      env,
+      `SELECT id FROM items WHERE profile=? AND manual IS NOT NULL
+     AND id IN (SELECT value FROM json_each(?))`,
+      p,
+      idsJson,
+    ),
+  ])
+  const seen = new Map((old.results as unknown as Rating[]).map((x) => [x.id, x]))
+  const manualIds = new Set(manualRows.results.map((x) => String(x.id)))
+  const result: Result = { added: 0, changed: 0, duplicate: 0, conflict: 0, manual: 0, complete: false }
   const winners = new Map<string, Rating>()
   for (const r of ratings as Rating[]) {
     const prior = winners.get(r.id)
@@ -192,6 +210,11 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
   }
   const ops: D1PreparedStatement[] = []
   for (const r of winners.values()) {
+    // Keep ratings entered in ReelFern untouched so uploads never overwrite or overlap them.
+    if (manualIds.has(r.id)) {
+      result.manual++
+      continue
+    }
     const prior = seen.get(r.id)
     if (prior && prior.date >= r.date) {
       if (prior.date === r.date && (prior.score !== r.score || prior.kind !== r.kind)) result.conflict++
@@ -204,8 +227,11 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
     ops.push(
       sql(
         env,
-        `INSERT INTO ratings VALUES(?,?,'csv',?,?,?) ON CONFLICT(profile,id,source)
-   DO UPDATE SET score=excluded.score,date=excluded.date,kind=excluded.kind WHERE excluded.date>ratings.date`,
+        `INSERT INTO ratings(profile,id,source,score,date,kind)
+     SELECT ?1,?2,'csv',?3,?4,?5
+     WHERE NOT EXISTS(SELECT 1 FROM items WHERE profile=?1 AND id=?2 AND manual IS NOT NULL)
+     ON CONFLICT(profile,id,source)
+     DO UPDATE SET score=excluded.score,date=excluded.date,kind=excluded.kind WHERE excluded.date>ratings.date`,
         p,
         r.id,
         r.score,

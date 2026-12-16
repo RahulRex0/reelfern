@@ -13,8 +13,8 @@ interface Props {
 
 export function HistoryGuide({ source }: { source: Source }) {
   return (
-    <div className="panel stack">
-      <h2>How history shapes your rows</h2>
+    <details className="helper-tip">
+      <summary>How history shapes your rows</summary>
       <ol className="guide">
         <li>
           {source === 'Nuvio' ? (
@@ -40,7 +40,7 @@ export function HistoryGuide({ source }: { source: Source }) {
       <p className="small">
         History sync runs in the cloud about every 12 hours. Use Refresh above to check sooner.
       </p>
-    </div>
+    </details>
   )
 }
 
@@ -129,6 +129,7 @@ export function HistoryConnection({ source, changed }: Props) {
           <Unlink /> Disconnect {source}
         </button>
       </div>
+      <HistoryGuide source={source} />
     </>
   )
 }
@@ -474,6 +475,7 @@ function Connect({ source, changed }: Props) {
           )}
         </button>
       </form>
+      <HistoryGuide source={source} />
     </>
   )
 }

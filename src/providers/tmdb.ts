@@ -172,6 +172,51 @@ function validRelease(value: string) {
   )
 }
 
+export const POPULAR_PATHS = [
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=1',
+  '/movie/popular?page=1',
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=2',
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=3',
+  '/movie/popular?page=2',
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=4',
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=5',
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=6',
+  '/movie/popular?page=3',
+  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=7',
+] as const
+
+export async function popularPage(env: Env, batch: number, today: string): Promise<SearchResult[]> {
+  const path = POPULAR_PATHS[batch]
+  if (!path) return []
+  const data = await get(env, path)
+  if (!data) return []
+  if (!Array.isArray(data.results)) throw new Error('Missing TMDB popular results.')
+  const minVotes = path.startsWith('/movie/popular') ? 150 : 0
+  const seen = new Set<number>()
+  const matches: SearchResult[] = []
+  for (const item of records(data.results)) {
+    if (item.adult || item.video || !validId(item.id) || seen.has(item.id)) continue
+    if (minVotes && numeric(item.vote_count) < minVotes) continue
+    const name = text(item.title, 200) || text(item.original_title, 200)
+    if (!name) continue
+    const poster = text(item.poster_path, 160)
+    if (!/^\/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/.test(poster)) continue
+    const release = text(item.release_date, 12)
+    if (!validRelease(release) || release > today) continue
+    seen.add(item.id)
+    const language = text(item.original_language)
+    matches.push({
+      tmdb: item.id,
+      name,
+      poster: `https://image.tmdb.org/t/p/w185${poster}`,
+      release,
+      language: /^[a-z]{2}$/.test(language) ? language : '',
+      overview: text(item.overview, 220),
+    })
+  }
+  return matches
+}
+
 export async function searchMovies(env: Env, query: string): Promise<SearchResult[]> {
   const trimmed = query.trim().slice(0, 100)
   if (trimmed.length < 2) return []

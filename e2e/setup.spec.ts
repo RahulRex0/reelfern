@@ -450,7 +450,7 @@ test('phone-sized Stremio sync keeps the PIN in Stremio and the Nuvio session se
   await remove(page)
 })
 
-test('phone-sized library treats ratings as watched and sorts and filters independent manual marks', async ({
+test('phone-sized library handles manual marks, sorting, filters and rapid movie ratings', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -491,6 +491,8 @@ test('phone-sized library treats ratings as watched and sorts and filters indepe
   await expect(records.getByText('Watched', { exact: true })).toHaveCount(3)
   await button(page, 'Undo rating').click()
   await expect(records).toHaveCount(2)
+  // Keep using this profile so the full suite fits the fixture's sign-in limit.
+  await test.step('Advance during a slow save and recover a failed score', () => rapidRatings(page))
   await remove(page)
 })
 
@@ -586,11 +588,99 @@ test('phone-sized landing switch grid, alert button sizing, cookie recovery flow
   await remove(page)
 })
 
-test('recommendation watched and inline rating controls plus poster-based manual movie search', async ({
+test('popular movies quick rating, upload non-overlap, poster search, and recommendation controls', async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+  await page.setViewportSize({ width: 1280, height: 800 })
   await start(page)
+
+  // Right side displays Popular Movies instead of "How to export", with zero horizontal/layout overlap.
+  const popularBox = page.getByRole('region', { name: 'Rate popular movies' })
+  await expect(popularBox).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'How to export', exact: true })).toHaveCount(0)
+  await expect(page.getByText('How to export from IMDb')).toBeVisible()
+  const card = popularBox.locator('.popular-card')
+  const title = card.locator('strong')
+  const previews = popularBox.locator('.popular-next button')
+  await expect(card).toHaveCount(1)
+  await expect(previews).toHaveCount(5)
+  await expect(card.locator('img')).toHaveJSProperty('complete', true)
+  await fits(page)
+
+  // Verify the left upload panel and right popular movies panel sit side by side without overlapping.
+  const leftBox = await page.locator('.ratings-split > .panel').boundingBox()
+  const rightBox = await popularBox.boundingBox()
+  expect(leftBox).not.toBeNull()
+  expect(rightBox).not.toBeNull()
+  expect((leftBox?.x ?? 0) + (leftBox?.width ?? 0)).toBeLessThanOrEqual((rightBox?.x ?? 0) + 1)
+
+  // Popular Movies stays visible when switching across tabs (Nuvio, Manual, back to IMDb CSV).
+  await button(page, 'Nuvio').click()
+  await expect(popularBox).toBeVisible()
+  await button(page, 'Manual').click()
+  await expect(popularBox).toBeVisible()
+  await button(page, 'IMDb CSV').click()
+  await expect(popularBox).toBeVisible()
+
+  // Choose a film out of order without rating it, then check automatic advancement.
+  const previewTitle = async (index: number) => {
+    const label = await previews.nth(index).getAttribute('aria-label')
+    expect(label).toMatch(/^Show .+/)
+    return label?.slice('Show '.length) ?? ''
+  }
+  const firstTitle = await previewTitle(2)
+  await previews.nth(2).click()
+  await expect(title).toHaveText(firstTitle)
+  await expect(page.locator('.record')).toHaveCount(0)
+  const secondTitle = await previewTitle(0)
+  await button(page, `Rate ${firstTitle} 9 out of 10`).click()
+  await expect(title).toHaveText(secondTitle)
+  await expect(popularBox.getByText(`Rated ${firstTitle} 9/10.`)).toBeVisible()
+  await expect(popularBox.getByText('1 rated', { exact: true })).toBeVisible()
+  await expect(page.locator('.record').first()).toContainText(firstTitle)
+
+  // Skipping advances the queue without adding another library entry.
+  await button(page, `Skip ${secondTitle}`).click()
+  await expect(title).not.toHaveText(secondTitle)
+  await expect(previews).toHaveCount(5)
+  await expect(page.locator('.record')).toHaveCount(1)
+
+  // Upload a conflicting rating and a new score for the currently featured film.
+  const ratedRecordText = await page.locator('.record').first().innerText()
+  const ratedImdbId = ratedRecordText.match(/tt\d{7,10}/)?.[0]
+  expect(ratedImdbId).toBeTruthy()
+  const visibleTitle = await title.innerText()
+  const visibleNum = Number(visibleTitle.match(/·\s*(\d+)$/)?.[1] ?? '0')
+  expect(visibleNum).toBeGreaterThan(0)
+  const visibleImdbId = `tt${String(visibleNum).padStart(7, '0')}`
+
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'overlap-check.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(
+      [
+        header,
+        `5.0,"${firstTitle}",2,2025-06-01,Movie,${ratedImdbId}`,
+        `6.0,"${visibleTitle}",7,2025-06-01,Movie,${visibleImdbId}`,
+      ].join('\n'),
+    ),
+  })
+  await expect(page.getByText('1 kept', { exact: true })).toBeVisible()
+  await expect(page.getByText(/1 existing ReelFern rating kept unchanged/)).toBeVisible()
+  await button(page, 'Import 2 ratings').click()
+  await expect(page.getByRole('heading', { name: 'Import complete' })).toBeVisible()
+  await expect(page.getByText('1 kept', { exact: true })).toBeVisible()
+
+  // Our 9/10 rating stayed 9/10 (not overwritten by CSV's 2/10) and the uploaded popular movie left the box.
+  await expect(page.getByLabel(`Score for ${ratedImdbId}`)).toHaveValue('9')
+  await expect(page.getByLabel(`Score for ${visibleImdbId}`)).toHaveValue('7')
+  await expect(title).not.toHaveText(visibleTitle)
+  await expect(button(page, `Show ${visibleTitle}`)).toHaveCount(0)
+  await expect(previews).toHaveCount(5)
+
+  // Switch to phone viewport and verify layout, poster-based Manual search, and My rows quick actions.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits(page)
 
   // Search by movie name with posters in Manual and rate a result.
   await button(page, 'Manual').click()
@@ -613,7 +703,7 @@ test('recommendation watched and inline rating controls plus poster-based manual
   await page.getByLabel('Your score').selectOption('8')
   await button(page, 'Save rating').click()
   await expect(page.getByText(/Rated The Copper Tides/)).toBeVisible()
-  await expect(page.locator('.record').first()).toContainText(chosenTitle.split(' ')[0])
+  await expect(page.locator('.library')).toContainText(chosenTitle.split(' ')[0])
 
   // Wait for initial discovery/personalized rows to load, then exercise Already watched and Rate beside Hide movie.
   await button(page, 'My rows').click()
@@ -649,3 +739,86 @@ test('recommendation watched and inline rating controls plus poster-based manual
 
   await remove(page)
 })
+
+async function rapidRatings(page: Page) {
+  await page.reload()
+  const records = page.locator('.record')
+  await expect(records).toHaveCount(2)
+  const popular = page.getByRole('region', { name: 'Rate popular movies' })
+  const title = popular.locator('.popular-card strong')
+  const scores = popular.getByRole('button', { name: /^Rate .+ out of 10$/ })
+  await expect(scores).toHaveCount(10)
+  await popular.scrollIntoViewIfNeeded()
+  await fits(page)
+  const positions = () =>
+    scores.evaluateAll((buttons) =>
+      buttons.map((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect()
+        return { x, y, width, height }
+      }),
+    )
+  const initial = await positions()
+  for (const target of initial) {
+    expect(target.width).toBeGreaterThanOrEqual(44)
+    expect(target.height).toBeGreaterThanOrEqual(44)
+  }
+
+  // Hold the first POST until the user has rated twice and skipped a third film.
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    '**/api/edit',
+    async (route) => {
+      await gate
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  const first = await title.innerText()
+  const request = page.waitForRequest('**/api/edit')
+  await button(page, `Rate ${first} 9 out of 10`).click()
+  await request
+  await expect(title).not.toHaveText(first)
+  const second = await title.innerText()
+  expect(await positions()).toEqual(initial)
+  await button(page, `Rate ${second} 8 out of 10`).click()
+  await expect(title).not.toHaveText(second)
+  const skipped = await title.innerText()
+  await button(page, `Skip ${skipped}`).click()
+  await expect(title).not.toHaveText(skipped)
+  expect(await positions()).toEqual(initial)
+  release()
+  await expect(popular.getByText('2 rated', { exact: true })).toBeVisible()
+  await expect(records).toHaveCount(4)
+  await button(page, 'Show skipped (1)').click()
+  await expect(title).toHaveText(skipped)
+  await button(page, `Skip ${skipped}`).click()
+  await expect(title).not.toHaveText(skipped)
+
+  // A failed POST must not count as saved. Retry writes the original movie and score.
+  await page.route(
+    '**/api/edit',
+    (route) => route.fulfill({ status: 503, json: { error: 'Temporary save error.' } }),
+    { times: 1 },
+  )
+  const failed = await title.innerText()
+  await scores.first().press('5')
+  const retry = popular.getByRole('button', { name: 'Retry' })
+  await expect(retry).toBeVisible()
+  await expect(popular.getByText('2 rated', { exact: true })).toBeVisible()
+  await expect(records).toHaveCount(4)
+  await retry.click()
+  await expect(retry).toHaveCount(0)
+  await expect(popular.getByText('3 rated', { exact: true })).toBeVisible()
+  await expect(records).toHaveCount(5)
+  await page.reload()
+  await expect(records).toHaveCount(5)
+  const score = (name: string) =>
+    records.filter({ has: page.getByText(name, { exact: true }) }).getByRole('combobox')
+  await expect(score(first)).toHaveValue('9')
+  await expect(score(second)).toHaveValue('8')
+  await expect(score(failed)).toHaveValue('5')
+  await expect(records.getByText(skipped, { exact: true })).toHaveCount(0)
+}

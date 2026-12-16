@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { type RefObject, createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import type { Status } from '../shared/types'
 
@@ -44,6 +44,7 @@ export type View = (typeof views)[number]
 interface Context {
   status: Status
   busy: boolean
+  ratingWrites: RefObject<Promise<void>>
   manifest: string
   remember: (value: string) => void
   go: (view: View) => void

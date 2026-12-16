@@ -63,6 +63,12 @@ export interface SearchResult {
   language: string
   overview: string
 }
+export interface PopularResponse {
+  movies: SearchResult[]
+  nextCursor: number
+  hasMore: boolean
+  excluded: number[]
+}
 export type Kind = 'movie' | 'series' | 'episode' | 'other'
 export interface Rating {
   id: string

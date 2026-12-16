@@ -3,7 +3,9 @@ import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Search, Star, Uploa
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
 import type { LibraryItem, SearchResult } from '../shared/types'
 import { api, RequestError, useProfile } from './shared'
-import { HistoryConnection, HistoryGuide } from './history'
+import { HistoryConnection } from './history'
+import { PopularMovies } from './popular'
+import type { QuickRatings } from './quick-ratings'
 import './library.css'
 
 interface Page {
@@ -15,11 +17,11 @@ type Batch = CsvResults & {
   batch: string
   expected: Counts
   done: number
-  result: Omit<Counts, 'manual'>
+  result: Counts
   complete: boolean
 }
 const sources = ['IMDb CSV', 'Nuvio', 'Stremio', 'Manual', 'IMDb profile', 'Trakt'] as const
-export function Ratings() {
+export function Ratings({ quick }: { quick: QuickRatings }) {
   const { status, busy, go } = useProfile()
   const [source, setSource] = useState<(typeof sources)[number]>('IMDb CSV')
   const [revision, setRevision] = useState(0)
@@ -28,7 +30,7 @@ export function Ratings() {
   const update = () => setRevision((n) => n + 1)
   return (
     <>
-      <div className="split">
+      <div className="split ratings-split">
         <div className="panel stack">
           <div className="switch rating-sources">
             {sources.map((item) => (
@@ -52,35 +54,12 @@ export function Ratings() {
           {source === 'Trakt' && <Trakt changed={update} />}
         </div>
         <aside className="stack side">
-          {history ? (
-            <HistoryGuide source={source} />
-          ) : (
-            <div className="panel stack">
-              <h2>How to export</h2>
-              <ol className="guide">
-                <li>
-                  Open{' '}
-                  <a href="https://www.imdb.com/list/ratings/" target="_blank" rel="noreferrer">
-                    Your Ratings <ArrowUpRight />
-                  </a>{' '}
-                  on IMDb.
-                </li>
-                <li>
-                  Select <b>Export</b>. When it’s ready, save the CSV to your computer or the Files app on
-                  iPhone.
-                </li>
-                <li>Review your scores here and confirm the import.</li>
-              </ol>
-              <p className="small">
-                Request a fresh export for each update. ReelFern never asks for your IMDb password.
-              </p>
-            </div>
-          )}
-          <button type="button" disabled={busy} onClick={rows}>
-            Preview my rows <ArrowRight />
-          </button>
+          <PopularMovies externalRevision={revision} quick={quick} />
         </aside>
       </div>
+      <button type="button" className="primary preview-rows-cta" disabled={busy} onClick={rows}>
+        Preview my rows <ArrowRight />
+      </button>
       <Library revision={revision} changed={update} />
       {status.removals.length > 0 && source !== 'Trakt' && (
         <button type="button" disabled={busy} onClick={() => setSource('Trakt')}>
@@ -128,7 +107,7 @@ function Uploader({ changed }: { changed: () => void }) {
           batch: crypto.randomUUID(),
           expected: compareRatings(data.ratings, saved),
           done: 0,
-          result: { added: 0, changed: 0, duplicate: 0, conflict: 0 },
+          result: { added: 0, changed: 0, duplicate: 0, conflict: 0, manual: 0 },
           complete: false,
         })
       } finally {
@@ -156,6 +135,7 @@ function Uploader({ changed }: { changed: () => void }) {
             changed: result.changed + part.changed,
             duplicate: result.duplicate + part.duplicate,
             conflict: result.conflict + part.conflict,
+            manual: result.manual + (part.manual ?? 0),
           }
           if (i + 1 === total && !part.complete)
             throw new Error('Import incomplete. Retry to verify the remaining records.')
@@ -206,9 +186,28 @@ function Uploader({ changed }: { changed: () => void }) {
           />
         </label>
         <p className="small">
-          Newer scores replace earlier CSV ratings. Manual scores always take precedence. Series, episodes and
-          other titles stay separate from your movie recommendations.
+          Newer scores replace earlier CSV ratings. Ratings you enter in ReelFern are never overwritten by
+          uploads. Series, episodes and other titles stay separate from your movie recommendations.
         </p>
+        <details className="helper-tip">
+          <summary>How to export from IMDb</summary>
+          <ol className="guide">
+            <li>
+              Open{' '}
+              <a href="https://www.imdb.com/list/ratings/" target="_blank" rel="noreferrer">
+                Your Ratings <ArrowUpRight />
+              </a>{' '}
+              on IMDb.
+            </li>
+            <li>
+              Select <b>Export</b>. When it’s ready, save the CSV to your computer or the Files app on iPhone.
+            </li>
+            <li>Review your scores here and confirm the import.</li>
+          </ol>
+          <p className="small">
+            Request a fresh export for each update. ReelFern never asks for your IMDb password.
+          </p>
+        </details>
       </>
     )
   const { ratings, names, counts, complete, expected, done, result, issues } = upload
@@ -236,11 +235,17 @@ function Uploader({ changed }: { changed: () => void }) {
         <span>
           <b>{ratings.length - counts.movie}</b> non-movie
         </span>
+        {stats.manual > 0 && (
+          <span>
+            <b>{stats.manual}</b> kept
+          </span>
+        )}
       </div>
       <p className="small">
         {counts.movie} movie{counts.movie !== 1 && 's'} · {counts.series} series · {counts.episode} episode
         {counts.episode !== 1 && 's'} · {counts.other} other.{' '}
-        {expected.manual > 0 && `${expected.manual} manual overrides stay in place. `}
+        {stats.manual > 0 &&
+          `${stats.manual} existing ReelFern rating${stats.manual === 1 ? '' : 's'} kept unchanged. `}
         {complete
           ? 'See scored and unresolved totals above as movie matching progresses.'
           : 'Counts are estimates until import. Only IDs, dates, personal scores and title types are sent.'}

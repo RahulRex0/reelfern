@@ -18,6 +18,7 @@ import {
 import type { Status } from '../shared/types'
 import { api, dateLabel, Profile, RequestError, Secret, useProfile, views, type View } from './shared'
 import { Ratings } from './ratings'
+import { useQuickRatings } from './quick-ratings'
 import { Rows } from './rows'
 import { Account, Install } from './access'
 import './style.css'
@@ -53,6 +54,7 @@ function App() {
   )
   const [notice, setNotice] = useState('')
   const active = useRef(false)
+  const ratingWrites = useRef(Promise.resolve())
   const generation = useRef(0)
   const link = useRef('')
   const session = useRef('')
@@ -168,6 +170,11 @@ function App() {
     setError('')
     setNotice('')
     try {
+      // Finish any earlier scores before a competing edit, import or sign-out.
+      if (status) {
+        await ratingWrites.current
+        if (session.current !== status.csrf) return
+      }
       await operation()
       const ok = !sync ? true : session.current || !status ? await reload(!status) : true
       if (ok && message) setNotice(message)
@@ -341,7 +348,10 @@ function App() {
               go,
               run,
               signOut,
-              reload: () => void reload(),
+              ratingWrites,
+              reload: () => {
+                if (!active.current && session.current) void reload()
+              },
               post: (path, body = {}) => api(path, body, status.csrf),
             }}
           >
@@ -591,7 +601,8 @@ function Welcome({
 }
 
 function Dashboard({ view }: { view: View }) {
-  const { status, busy, run, post } = useProfile()
+  const { status, busy, run, post, go } = useProfile()
+  const quick = useQuickRatings()
   const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
   return (
     <div className="stack dashboard">
@@ -614,7 +625,7 @@ function Dashboard({ view }: { view: View }) {
         {progress && !retryAt ? (
           <span className="line small" role="status" aria-live="polite">
             <RefreshCw className="spin" />
-            Updating automatically…
+            {view === 'Ratings' ? 'Updating…' : 'Updating automatically…'}
           </span>
         ) : (
           <button
@@ -670,8 +681,16 @@ function Dashboard({ view }: { view: View }) {
           {lastUpdate && <span>Previously published rows stay available during retries.</span>}
         </div>
       )}
+      {view !== 'Ratings' && quick.failures.length > 0 && (
+        <div role="alert" className="warning between wrapline">
+          Some movie ratings couldn’t be saved.
+          <button type="button" disabled={busy} onClick={() => go('Ratings')}>
+            Review ratings
+          </button>
+        </div>
+      )}
       {view === 'Ratings' ? (
-        <Ratings />
+        <Ratings quick={quick} />
       ) : view === 'My rows' ? (
         <Rows />
       ) : view === 'Install' ? (

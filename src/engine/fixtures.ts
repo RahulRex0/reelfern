@@ -63,6 +63,25 @@ function asSearchResult(movie: Movie): SearchResult {
   }
 }
 
+export function fixtureIdFromTmdb(tmdb: number): string | null {
+  const n = tmdb - 8_000_000
+  if (n > 0 && n <= 1_000_000 && !(n >= 989 && n <= 1000)) return `tt${String(n).padStart(7, '0')}`
+  return null
+}
+
+export function popularFixtureMovies(): SearchResult[] {
+  const movies: Movie[] = []
+  const ranges = [
+    [1, 60],
+    [2001, 2060],
+  ] as const
+  for (const [start, end] of ranges) {
+    for (let n = start; n <= end; n++) movies.push(fixtureMovie(n))
+  }
+  movies.sort((a, b) => b.popularity - a.popularity || a.tmdb - b.tmdb)
+  return movies.map(asSearchResult)
+}
+
 export function searchFixtureMovies(query: string): SearchResult[] {
   const term = query.trim().toLowerCase()
   if (term.length < 2) return []
