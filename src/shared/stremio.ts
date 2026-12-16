@@ -15,17 +15,27 @@ const messages = {
   expired: 'This sign-in link has expired. Start again to get a fresh link.',
 }
 
+// Keep the server's operator-facing descriptions out of the browser bundle.
+// Only fixed keys can be recorded. Never copy provider payloads or thrown text.
+export type StremioDiagnostic = keyof typeof import('./stremio-diagnostics.json')
+type RequestStage = 'user' | 'meta' | 'get' | 'link'
+
 export class StremioError extends Error {
   constructor(
     readonly reason: keyof typeof messages,
     readonly retryAfter = 0,
+    readonly diagnostic: StremioDiagnostic = `stremio:link:${reason}`,
   ) {
     super(messages[reason])
   }
 }
 
-export function stremioRecord(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new StremioError('incomplete')
+export function stremioRecord(
+  value: unknown,
+  diagnostic: StremioDiagnostic = 'stremio:link:incomplete',
+): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new StremioError('incomplete', 0, diagnostic)
   return value as Record<string, unknown>
 }
 
@@ -37,10 +47,11 @@ export function validStremioId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 }
 
-async function readResult(response: Response, max: number) {
-  if (!response.body || Number(response.headers.get('Content-Length')) > max) {
-    await response.body?.cancel()
-    throw new StremioError('incomplete')
+async function readResult(response: Response, max: number, stage: RequestStage) {
+  if (!response.body) throw new StremioError('incomplete', 0, `stremio:${stage}:missing_body`)
+  if (Number(response.headers.get('Content-Length')) > max) {
+    await response.body.cancel()
+    throw new StremioError('incomplete', 0, `stremio:${stage}:declared_too_large`)
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -52,22 +63,43 @@ async function readResult(response: Response, max: number) {
     bytes += value.byteLength
     if (bytes > max) {
       await reader.cancel()
-      throw new StremioError('incomplete')
+      throw new StremioError('incomplete', 0, `stremio:${stage}:body_too_large`)
     }
     raw += decoder.decode(value, { stream: true })
   }
+  let data: unknown
   try {
-    return stremioRecord(JSON.parse(raw + decoder.decode()))
+    data = JSON.parse(raw + decoder.decode())
   } catch {
-    throw new StremioError('incomplete')
+    throw new StremioError('incomplete', 0, `stremio:${stage}:invalid_json`)
   }
+  return stremioRecord(data, `stremio:${stage}:invalid_envelope`)
+}
+
+const commonStatuses = [400, 401, 403, 404, 408, 429, 500, 502, 503, 504] as const
+function httpDiagnostic(stage: RequestStage, status: number): StremioDiagnostic {
+  const known = commonStatuses.find((code) => code === status)
+  if (known) return `stremio:${stage}:http_${known}`
+  if (status >= 500 && status < 600) return `stremio:${stage}:http_5xx`
+  if (status >= 400 && status < 500) return `stremio:${stage}:http_4xx`
+  if (status >= 300 && status < 400) return `stremio:${stage}:http_3xx`
+  if (status >= 200 && status < 300) return `stremio:${stage}:http_2xx`
+  return `stremio:${stage}:http_other`
 }
 
 export async function stremioRequest(
   method: keyof typeof methods,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  if (method !== 'login' && !validStremioKey(body.authKey)) throw new StremioError('credentials')
+  if (method !== 'login' && !validStremioKey(body.authKey))
+    throw new StremioError(
+      'credentials',
+      0,
+      body.authKey == null ? 'stremio:session:missing_key' : 'stremio:session:invalid_key',
+    )
+  const stage = method === 'login' || method === 'profile' ? 'link' : method
+  const signal = AbortSignal.timeout(10000)
+  let received = false
   try {
     const response = await fetch(`https://api.strem.io/api/${methods[method]}`, {
       method: 'POST',
@@ -75,35 +107,45 @@ export async function stremioRequest(
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
       redirect: 'manual',
-      signal: AbortSignal.timeout(10000),
+      signal,
       body: JSON.stringify(body),
     })
+    received = true
     if (response.status !== 200) {
+      const diagnostic = httpDiagnostic(stage, response.status)
       await response.body?.cancel()
       if (response.status === 429 || response.status >= 500 || response.status === 408) {
         const after = response.headers.get('retry-after') ?? ''
         const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
-        throw new StremioError('temporary', Number.isSafeInteger(delay) && delay > 0 ? delay : 0)
+        throw new StremioError('temporary', Number.isSafeInteger(delay) && delay > 0 ? delay : 0, diagnostic)
       }
-      throw new StremioError(method === 'profile' ? 'locked' : 'credentials')
+      throw new StremioError(method === 'profile' ? 'locked' : 'credentials', 0, diagnostic)
     }
-    const data = await readResult(response, method === 'meta' || method === 'get' ? 1024 * 1024 : 256 * 1024)
+    const data = await readResult(
+      response,
+      method === 'meta' || method === 'get' ? 1024 * 1024 : 256 * 1024,
+      stage,
+    )
     if (data.error) {
-      const { code } = stremioRecord(data.error)
-      if (code === 429 || code === 503) throw new StremioError('temporary')
+      const { code } = stremioRecord(data.error, `stremio:${stage}:invalid_error`)
+      if (code === 429 || code === 503) throw new StremioError('temporary', 0, `stremio:${stage}:api_${code}`)
       throw new StremioError(
         method === 'profile'
           ? 'locked'
           : method === 'meta' || method === 'get'
             ? 'incomplete'
             : 'credentials',
+        0,
+        `stremio:${stage}:api_error`,
       )
     }
-    if (data.result == null) throw new StremioError('incomplete')
+    if (data.result == null) throw new StremioError('incomplete', 0, `stremio:${stage}:missing_result`)
     return data.result
   } catch (error) {
     if (error instanceof StremioError) throw error
-    throw new StremioError('temporary')
+    const timedOut = signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+    const check = timedOut ? 'timeout' : received ? 'read_failed' : 'transport'
+    throw new StremioError('temporary', 0, `stremio:${stage}:${check}`)
   }
 }
 
@@ -124,17 +166,21 @@ export interface StremioLogin {
 // Free accounts usually have no profile map. Only expose provider-issued profile
 // IDs and display labels. The rest of getUser can contain unrelated private data.
 export function stremioUser(value: unknown) {
-  const user = stremioRecord(value)
+  const user = stremioRecord(value, 'stremio:user:invalid_user')
   const primary = user._id
   const parent = user.parent_id ?? null
-  if (!validStremioId(primary) || (parent !== null && !validStremioId(parent)))
-    throw new StremioError('credentials')
-  const prefs = user.premiumPrefs == null ? {} : stremioRecord(user.premiumPrefs)
-  const names = prefs.userProfiles == null ? {} : stremioRecord(prefs.userProfiles)
+  if (primary == null) throw new StremioError('credentials', 0, 'stremio:user:missing_id')
+  if (!validStremioId(primary)) throw new StremioError('credentials', 0, 'stremio:user:invalid_id')
+  if (parent !== null && !validStremioId(parent))
+    throw new StremioError('credentials', 0, 'stremio:user:invalid_parent_id')
+  const prefs =
+    user.premiumPrefs == null ? {} : stremioRecord(user.premiumPrefs, 'stremio:user:invalid_preferences')
+  const names =
+    prefs.userProfiles == null ? {} : stremioRecord(prefs.userProfiles, 'stremio:user:invalid_profiles')
   const ids = new Set([primary, ...Object.keys(names)])
   const profiles = [...ids].map((id) => {
-    if (!validStremioId(id)) throw new StremioError('incomplete')
-    const entry = Object.hasOwn(names, id) ? stremioRecord(names[id]) : {}
+    if (!validStremioId(id)) throw new StremioError('incomplete', 0, 'stremio:user:invalid_profile_id')
+    const entry = Object.hasOwn(names, id) ? stremioRecord(names[id], 'stremio:user:invalid_profile') : {}
     const fallback = id === primary && !parent ? 'Main profile' : 'Stremio profile'
     const name =
       typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 128) : fallback
@@ -171,7 +217,7 @@ async function linkRequest(code?: string) {
       await response.body?.cancel()
       throw new StremioError('temporary')
     }
-    const data = await readResult(response, 64 * 1024)
+    const data = await readResult(response, 64 * 1024, 'link')
     if (data.error) {
       // Before approval the provider returns 101, also used for stale links.
       if (code && stremioRecord(data.error).code === 101) return null

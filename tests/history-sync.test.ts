@@ -4,6 +4,7 @@ import worker from '../src/worker'
 import { advance, scheduled, type Payload } from '../src/server/jobs'
 import { day, sql } from '../src/server/common'
 import type { LibraryItem, Status } from '../src/shared/types'
+import diagnostics from '../src/shared/stremio-diagnostics.json'
 import { fixtureMovie } from '../src/engine/fixtures'
 import { meter } from './meter'
 
@@ -289,6 +290,34 @@ it('refuses a locked profile and discards a page that arrived after disconnect',
 })
 
 const stremioSession = { authKey: 'synthetic-stremio-session', profileId: 'sample-owner' }
+
+it('counts Stremio link failures without storing the submitted profile or session in telemetry', async () => {
+  const h = await setup()
+  const input = { ...stremioSession, profileId: 'different-owner' }
+  const response = await h.api('stremio/connect', input)
+  expect(response.status).toBe(422)
+  expect(await response.text()).not.toContain('stremio:')
+  const code = 'stremio:user:profile_mismatch'
+  const event = await sql(env, "SELECT code,reason,count FROM error_events WHERE phase='stremio:link'").first()
+  expect(event).toEqual({ code, reason: diagnostics[code], count: 1 })
+  expect((await h.status()).stremio.error).toBeNull()
+})
+
+it('rebuilds a corrupt local index and only emits a fixed check label', async () => {
+  const h = await setup()
+  await h.api('stremio/connect', stremioSession)
+  await h.finish()
+  await sql(env, "UPDATE history_accounts SET meta_index=? WHERE source='stremio'", JSON.stringify(['invalid private text'])).run()
+  const status = await h.tick(12)
+  expect(status.stremio.watched).toBe(2)
+  expect(status.stremio.error).toContain('paused')
+  const code = 'stremio:queue:invalid_index_shape'
+  expect(await sql(env, "SELECT code,reason FROM error_events WHERE phase='stremio'").first()).toEqual({
+    code,
+    reason: diagnostics[code],
+  })
+  expect((await h.tick(1)).stremio).toMatchObject({ watched: 2, error: null, retryAt: null })
+})
 it('automatically checks Stremio for changes including backdated watches and retains a film watched in either app', async () => {
   const h = await setup()
   expect((await h.api('nuvio/connect', cred)).status).toBe(200)
@@ -339,12 +368,23 @@ it('pages Stremio watches, preserves the prior state on incomplete responses and
   expect(paused.stremio.error).toContain('paused')
   expect(paused.stremio.retryAt).toBe(Date.now() + 3600000)
   expect(paused.stremio.watched).toBe(1)
+  const code = 'stremio:get:count_mismatch'
+  expect(paused.stremio.error).not.toContain('stremio:')
+  const current = () => sql(env, "SELECT error FROM history_accounts WHERE source='stremio'").first('error')
+  expect(await current()).toBe(`${paused.stremio.error} [${code}]`)
+  expect(await sql(env, "SELECT code,reason,count FROM error_events WHERE phase='stremio'").first()).toEqual({
+    code,
+    reason: diagnostics[code],
+    count: 1,
+  })
   expect(await h.catalog()).not.toContain('tt0000001')
   h.provider.partial = false
   const ok = await h.tick(1)
   expect(ok.stremio.watched).toBe(0)
   expect(ok.stremio.error).toBeNull()
   expect(ok.stremio.retryAt).toBeNull()
+  expect(await current()).toBeNull()
+  expect(await sql(env, "SELECT code FROM error_events WHERE phase='stremio'").first('code')).toBe(code)
   expect(h.provider.fetched.slice(-2)).toEqual([['tt0000001'], ['tt0000001']])
 })
 

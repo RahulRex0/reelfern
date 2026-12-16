@@ -1,4 +1,5 @@
 import {
+  type StremioDiagnostic,
   StremioError,
   stremioRecord,
   stremioRequest,
@@ -25,7 +26,7 @@ export function stremioEnabled(env: Env): boolean {
 }
 
 async function key(env: Env) {
-  if (!stremioEnabled(env)) throw new StremioError('credentials')
+  if (!stremioEnabled(env)) throw new StremioError('credentials', 0, 'stremio:session:disabled')
   const hex = env.HISTORY_ENCRYPTION_KEY ?? ''
   const bytes = Uint8Array.from(hex.match(/../g) ?? [], (b) => Number.parseInt(b, 16))
   return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt'])
@@ -42,26 +43,37 @@ async function seal(secret: CryptoKey, owner: string, connection: Connection) {
 }
 
 async function open(secret: CryptoKey, owner: string, sealed: string): Promise<Connection> {
+  let diagnostic: StremioDiagnostic = 'stremio:session:invalid_encoding'
   try {
     const bytes = Uint8Array.from(atob(sealed), (char) => char.charCodeAt(0))
+    diagnostic = 'stremio:session:decrypt_failed'
     const result = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: aad(owner) },
       secret,
       bytes.slice(12),
     )
-    return JSON.parse(new TextDecoder().decode(result))
-  } catch {
-    throw new StremioError('credentials')
+    diagnostic = 'stremio:session:invalid_json'
+    const session = JSON.parse(new TextDecoder().decode(result))
+    if (!session || typeof session !== 'object' || Array.isArray(session))
+      throw new StremioError('credentials', 0, 'stremio:session:invalid_shape')
+    return session
+  } catch (error) {
+    if (error instanceof StremioError) throw error
+    throw new StremioError('credentials', 0, diagnostic)
   }
 }
 
 async function verify(authKey: string, profileId: string) {
-  if (!validStremioKey(authKey) || !validStremioId(profileId)) throw new StremioError('credentials')
+  if (authKey == null) throw new StremioError('credentials', 0, 'stremio:session:missing_key')
+  if (!validStremioKey(authKey)) throw new StremioError('credentials', 0, 'stremio:session:invalid_key')
+  if (profileId == null) throw new StremioError('credentials', 0, 'stremio:session:missing_profile_id')
+  if (!validStremioId(profileId))
+    throw new StremioError('credentials', 0, 'stremio:session:invalid_profile_id')
   // A locally supplied profileId never chooses the datastore. The provider must
   // confirm that this exact key is authenticated as that specific profile.
   const user = stremioUser(await stremioRequest('user', { authKey }))
-  if (user.primary !== profileId) throw new StremioError('credentials')
-  if (user.profiles[0].locked) throw new StremioError('locked')
+  if (user.primary !== profileId) throw new StremioError('credentials', 0, 'stremio:user:profile_mismatch')
+  if (user.profiles[0].locked) throw new StremioError('locked', 0, 'stremio:user:locked')
   return { name: user.profiles[0].name, parent: user.parent }
 }
 
@@ -75,32 +87,44 @@ function supported(id: string) {
   return /^tt\d{7,10}$/.test(id) || (/^tmdb:[1-9]\d{0,9}$/.test(id) && Number(id.slice(5)) <= 2147483647)
 }
 
-function timestamp(raw: unknown): number {
+function timestamp(raw: unknown, diagnostic: StremioDiagnostic): number {
   const time = typeof raw === 'string' && /^\d{4}-\d\d-\d\dT/.test(raw) ? Date.parse(raw) : raw
   if (typeof time !== 'number' || !Number.isSafeInteger(time) || time < 0 || time > 8.64e15)
-    throw new StremioError('incomplete')
+    throw new StremioError('incomplete', 0, diagnostic)
   return time
 }
 
 // Stremio Core defines watched() as state.timesWatched > 0. Removed and temporary
 // items can still be watched. Progress, a bookmark or a stale flaggedWatched cannot prove completion.
-function parseItem(value: unknown, expected: Set<string>): StremioEvent {
-  const row = stremioRecord(value)
+function parseItem(value: unknown, expected: Set<string>, requested: string[]): StremioEvent {
+  const row = stremioRecord(value, 'stremio:get:invalid_item')
   const id = row._id
-  if (typeof id !== 'string' || !expected.delete(id) || typeof row.type !== 'string' || !row.type)
-    throw new StremioError('incomplete')
-  const modified = timestamp(row._mtime)
+  if (id == null) throw new StremioError('incomplete', 0, 'stremio:get:missing_id')
+  if (typeof id !== 'string') throw new StremioError('incomplete', 0, 'stremio:get:invalid_id')
+  if (!expected.delete(id))
+    throw new StremioError(
+      'incomplete',
+      0,
+      requested.includes(id) ? 'stremio:get:duplicate_id' : 'stremio:get:unexpected_id',
+    )
+  if (row.type == null) throw new StremioError('incomplete', 0, 'stremio:get:missing_type')
+  if (typeof row.type !== 'string' || !row.type)
+    throw new StremioError('incomplete', 0, 'stremio:get:invalid_type')
+  if (row._mtime == null) throw new StremioError('incomplete', 0, 'stremio:get:missing_mtime')
+  const modified = timestamp(row._mtime, 'stremio:get:invalid_mtime')
   if (row.type !== 'movie') return { id, modified, movie: false, watched: false, watchedAt: 0 }
-  const state = stremioRecord(row.state)
+  if (row.state == null) throw new StremioError('incomplete', 0, 'stremio:get:missing_state')
+  const state = stremioRecord(row.state, 'stremio:get:invalid_state')
   const count = state.timesWatched
+  if (count == null) throw new StremioError('incomplete', 0, 'stremio:get:missing_watched_count')
   if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
-    throw new StremioError('incomplete')
+    throw new StremioError('incomplete', 0, 'stremio:get:invalid_watched_count')
   const watched = count > 0
   const watchedAt = !watched
     ? 0
     : state.lastWatched == null || state.lastWatched === ''
       ? modified
-      : timestamp(state.lastWatched)
+      : timestamp(state.lastWatched, 'stremio:get:invalid_last_watched')
   return { id, modified, movie: true, watched, watchedAt }
 }
 
@@ -108,37 +132,41 @@ function parseItem(value: unknown, expected: Set<string>): StremioEvent {
 export async function resumeStremio(env: Env, owner: string, sealed: string) {
   const { authKey, profileId, parent } = await open(await key(env), owner, sealed)
   const current = await verify(authKey, profileId)
-  if (parent !== current.parent) throw new StremioError('credentials')
+  if (parent !== current.parent) throw new StremioError('credentials', 0, 'stremio:user:parent_mismatch')
   const collection = { authKey, collection: 'libraryItem' }
   return {
     async meta(): Promise<StremioMeta[]> {
       const rows = await stremioRequest('meta', collection)
-      if (!Array.isArray(rows) || rows.length > maxEntries) throw new StremioError('incomplete')
+      if (!Array.isArray(rows)) throw new StremioError('incomplete', 0, 'stremio:meta:invalid_list')
+      if (rows.length > maxEntries) throw new StremioError('incomplete', 0, 'stremio:meta:too_many_rows')
       const meta: StremioMeta[] = []
       const seen = new Set<string>()
       for (const pair of rows) {
-        if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string')
-          throw new StremioError('incomplete')
+        if (!Array.isArray(pair)) throw new StremioError('incomplete', 0, 'stremio:meta:invalid_pair')
+        if (pair.length !== 2) throw new StremioError('incomplete', 0, 'stremio:meta:invalid_pair_length')
         const [id, mtime] = pair
+        if (id == null) throw new StremioError('incomplete', 0, 'stremio:meta:missing_id')
+        if (typeof id !== 'string') throw new StremioError('incomplete', 0, 'stremio:meta:invalid_id')
         if (!supported(id)) continue
-        if (seen.has(id)) throw new StremioError('incomplete')
+        if (seen.has(id)) throw new StremioError('incomplete', 0, 'stremio:meta:duplicate_id')
+        if (mtime == null) throw new StremioError('incomplete', 0, 'stremio:meta:missing_mtime')
         seen.add(id)
-        meta.push({ id, modified: timestamp(mtime) })
+        meta.push({ id, modified: timestamp(mtime, 'stremio:meta:invalid_mtime') })
       }
       return meta
     },
     async get(ids: string[]): Promise<StremioEvent[]> {
       const expected = new Set(ids)
-      if (
-        !ids.length ||
-        ids.length > STREMIO_PAGE_SIZE ||
-        expected.size !== ids.length ||
-        !ids.every(supported)
-      )
-        throw new StremioError('incomplete')
+      if (!ids.length) throw new StremioError('incomplete', 0, 'stremio:get:empty_request')
+      if (ids.length > STREMIO_PAGE_SIZE)
+        throw new StremioError('incomplete', 0, 'stremio:get:request_too_large')
+      if (expected.size !== ids.length)
+        throw new StremioError('incomplete', 0, 'stremio:get:duplicate_request_id')
+      if (!ids.every(supported)) throw new StremioError('incomplete', 0, 'stremio:get:unsupported_request_id')
       const data = await stremioRequest('get', { ...collection, ids, all: false })
-      if (!Array.isArray(data) || data.length !== ids.length) throw new StremioError('incomplete')
-      return data.map((row) => parseItem(row, expected))
+      if (!Array.isArray(data)) throw new StremioError('incomplete', 0, 'stremio:get:invalid_list')
+      if (data.length !== ids.length) throw new StremioError('incomplete', 0, 'stremio:get:count_mismatch')
+      return data.map((row) => parseItem(row, expected, ids))
     },
   }
 }

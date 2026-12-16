@@ -13,6 +13,7 @@ import {
   stremioEnabled,
   StremioError,
 } from '../providers/stremio'
+import stremioDiagnostics from '../shared/stremio-diagnostics.json'
 import type { Status } from '../shared/types'
 import { ApiError, check, day, digest, sql, tt, type Job } from './common'
 import { recordError } from './errors'
@@ -29,6 +30,20 @@ type HistoryAccount = {
   page: number
   previous_page: string | null
   attempts: number
+}
+
+// Use fixed strings only. Provider responses can include credentials and watch data.
+async function logStremio(env: Env, phase: 'stremio' | 'stremio:link', error: StremioError) {
+  const code = Object.hasOwn(stremioDiagnostics, error.diagnostic) ? error.diagnostic : null
+  await recordError(
+    env,
+    'history',
+    phase,
+    error,
+    code ?? 'stremio:unknown',
+    code ? stremioDiagnostics[code] : 'Stremio failed an unknown check.',
+  )
+  return code
 }
 
 // Browser credentials go directly to the selected service. This protected endpoint receives
@@ -54,6 +69,7 @@ export async function linkHistory(
       connection = await connectStremio(env, profile, authKey, profileId)
     }
   } catch (error) {
+    if (error instanceof StremioError) await logStremio(env, 'stremio:link', error)
     if (error instanceof NuvioError || error instanceof StremioError)
       throw new ApiError(error.message, error.reason === 'temporary' ? 503 : 422)
     throw error
@@ -114,7 +130,7 @@ export function historyStatus(
     pending: Number(data?.pending ?? 0),
     lastSync: data?.last_sync ? Number(data.last_sync) : null,
     retryAt: data?.retry_at ? Number(data.retry_at) : null,
-    error: typeof data?.error === 'string' ? data.error : null,
+    error: typeof data?.error === 'string' ? data.error.replace(/ \[stremio:[a-z0-9:_-]+\]$/, '') : null,
     syncing: !!data && active,
   }
 }
@@ -236,7 +252,13 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
   let ids: string[], finished: boolean
   if (queue.results.length) {
     const page = queue.results[0]
-    ids = JSON.parse(page.ids)
+    try {
+      ids = JSON.parse(page.ids)
+    } catch {
+      throw new StremioError('incomplete', 0, 'stremio:queue:invalid_json')
+    }
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string'))
+      throw new StremioError('incomplete', 0, 'stremio:queue:invalid_shape')
     finished = queue.results.length === 1
     staged.push(sql(env, 'DELETE FROM stremio_pages WHERE profile=? AND idx=?', profile, page.idx))
   } else {
@@ -248,7 +270,14 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
       "SELECT meta_index FROM history_accounts WHERE profile=? AND source='stremio'",
       profile,
     ).first<string>('meta_index')
-    const old: Record<string, number> = JSON.parse(previous ?? '{}')
+    let old: Record<string, number>
+    try {
+      old = JSON.parse(previous ?? '{}')
+    } catch {
+      throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_json')
+    }
+    if (!old || typeof old !== 'object' || Array.isArray(old) || !Object.values(old).every(Number.isFinite))
+      throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_shape')
     const index: Record<string, number> = {}
     const changed: string[] = []
     for (const item of meta) {
@@ -351,7 +380,9 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     return { phase: finished ? following : source, writes, writeCost: writeCost + cost }
   } catch (error) {
     if (!(error instanceof NuvioError || error instanceof StremioError)) throw error
-    await recordError(env, 'history', source, error, `${source}:${error.reason}`, error.message)
+    const code = error instanceof StremioError ? await logStremio(env, 'stremio', error) : null
+    if (error instanceof NuvioError)
+      await recordError(env, 'history', source, error, `${source}:${error.reason}`, error.message)
     // An offline or expired source must not block IMDb imports and normal recommendations.
     const relink = error.reason === 'locked' || error.reason === 'credentials'
     const wait = Math.max(relink ? interval : hour * 2 ** Math.min(3, account.attempts), error.retryAfter)
@@ -367,7 +398,7 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
       retry_at=?,next_sync=?,error=?,attempts=attempts+1 WHERE profile=? AND source=? AND claim=?`,
         retry,
         retry,
-        message,
+        code ? `${message} [${code}]` : message,
         profile,
         source,
         claim,
@@ -376,12 +407,14 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     // An item can disappear between the index and a queued read. Rebuild the
     // queue from a fresh index next time, retaining all confirmed watches.
     if (error instanceof StremioError && error.reason === 'incomplete') {
+      const badIndex = code === 'stremio:queue:invalid_index_json' || code === 'stremio:queue:invalid_index_shape'
       writes.push(
         sql(
           env,
           `UPDATE history_accounts SET meta_index=NULL WHERE profile=? AND source='stremio'
-          AND EXISTS (SELECT 1 FROM stremio_pages WHERE profile=?)`,
+          AND (? OR EXISTS (SELECT 1 FROM stremio_pages WHERE profile=?))`,
           profile,
+          badIndex ? 1 : 0,
           profile,
         ),
         sql(env, 'DELETE FROM stremio_pages WHERE profile=?', profile),

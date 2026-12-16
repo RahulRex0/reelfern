@@ -34,6 +34,8 @@ Connecting queues a first sync. Cloudflare checks for due work hourly. A success
 
 Each page commits together with its progress. A temporary failure keeps saved watches and schedules a retry. If the service asks you to reconnect, use **Disconnect** and sign in again. This also lets you switch to a different profile. Disconnecting removes that service’s session, pending pages and imported watches from ReelFern. The other service, manual flags and ratings remain intact. Disconnecting leaves the provider account and TV sign-in alone. A movie remains excluded while any source still marks it watched, rated or hidden.
 
+For failed Stremio connections and syncs, the Worker records the step and check that failed, such as a missing watch count or an HTTP 429 response. Diagnostic events use [fixed codes and descriptions](../src/shared/stremio-diagnostics.json) and daily counts. They exclude account details, session keys, library IDs and raw responses. The current sync error clears when a page succeeds. Earlier events still count in the daily totals.
+
 ### Permissions and stored data
 
 The browser holds the provider session in memory during profile selection. **Connect & sync** sends the session and selected profile reference to the ReelFern Worker over HTTPS. A Nuvio session can access the whole account. A Stremio session can grant permissions beyond history, too. Connect only if you trust the operator. ReelFern verifies the selected profile, reads history and refreshes the Nuvio session when needed. It never posts views, ratings or library edits to either service.

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resumeNuvio } from '../src/providers/nuvio'
 import { connectStremio, resumeStremio, STREMIO_PAGE_SIZE, stremioEnabled } from '../src/providers/stremio'
 import { loginStremio, selectStremio, startStremioLink } from '../src/shared/stremio'
+import diagnostics from '../src/shared/stremio-diagnostics.json'
 
 const enabled: Env = { ...env, FIXTURES: undefined, HISTORY_ENCRYPTION_KEY: 'cd'.repeat(32) }
 const authKey = 'fake-access'
@@ -89,10 +90,15 @@ describe('Stremio account and profile selection', () => {
     expect(stremioEnabled(enabled)).toBe(true)
     await expect(connectStremio(env, owner, authKey, 'owner')).rejects.toMatchObject({
       reason: 'credentials',
+      diagnostic: 'stremio:session:disabled',
     })
-    await expect(connectStremio(enabled, owner, '', 'owner')).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(connectStremio(enabled, owner, '', 'owner')).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:session:invalid_key',
+    })
     await expect(connectStremio(enabled, owner, authKey, 'https://example.invalid')).rejects.toMatchObject({
       reason: 'credentials',
+      diagnostic: 'stremio:session:invalid_profile_id',
     })
     expect(requests).toHaveLength(0)
   })
@@ -112,14 +118,26 @@ describe('Stremio account and profile selection', () => {
     expect(name).toBe('Main profile')
     expect(sealed).not.toContain(authKey)
     expect((await link()).sealed).not.toBe(sealed)
-    await expect(resumeStremio(enabled, 'other', sealed)).rejects.toMatchObject({ reason: 'credentials' })
+    await expect(resumeStremio(enabled, 'other', sealed)).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:session:decrypt_failed',
+    })
     await expect(resumeNuvio(enabled, owner, sealed, async () => {})).rejects.toMatchObject({
       reason: 'credentials',
     })
     expect(requests).toHaveLength(3)
-    await expect(resumeStremio(enabled, owner, sealed)).rejects.toMatchObject({ reason: 'credentials' })
-    await expect(resumeStremio(enabled, owner, sealed)).rejects.toMatchObject({ reason: 'credentials' })
-    await expect(resumeStremio(enabled, owner, sealed)).rejects.toMatchObject({ reason: 'locked' })
+    await expect(resumeStremio(enabled, owner, sealed)).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:user:profile_mismatch',
+    })
+    await expect(resumeStremio(enabled, owner, sealed)).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:user:parent_mismatch',
+    })
+    await expect(resumeStremio(enabled, owner, sealed)).rejects.toMatchObject({
+      reason: 'locked',
+      diagnostic: 'stremio:user:locked',
+    })
     expect(requests.every((r) => r.url === `${origin}getUser`)).toBe(true)
     expect(requests[0].body).toEqual({ authKey })
   })
@@ -136,10 +154,86 @@ describe('Stremio account and profile selection', () => {
     })
     await expect(link()).rejects.toMatchObject({
       reason: 'temporary',
+      diagnostic: 'stremio:user:transport',
       message: expect.not.stringContaining('private detail'),
     })
-    await expect(link()).rejects.toMatchObject({ reason: 'temporary', retryAfter: 150000 })
+    await expect(link()).rejects.toMatchObject({
+      reason: 'temporary',
+      retryAfter: 150000,
+      diagnostic: 'stremio:user:http_429',
+    })
     await expect(link()).rejects.toMatchObject({ reason: 'incomplete' })
+  })
+})
+describe('Stremio diagnostics', () => {
+  it('keeps the allowlist within the stored code and description limits', () => {
+    for (const [key, description] of Object.entries(diagnostics)) {
+      expect(key).toMatch(/^stremio:(session|user|meta|get|queue|link):[a-z0-9_]+$/)
+      expect(key.length).toBeLessThanOrEqual(48)
+      expect(description.length).toBeLessThanOrEqual(140)
+      expect(description).toMatch(/^[^\n]+\.$/)
+    }
+  })
+  it('distinguishes transport, timeout, response format, profile and API failures without retaining payloads', async () => {
+    const detail = 'private@example.invalid'
+    const cases = [
+      [Object.assign(new Error(detail), { name: 'TimeoutError' }), 'timeout', 'temporary'],
+      [new Response(null), 'missing_body', 'incomplete'],
+      [new Response(detail), 'invalid_json', 'incomplete'],
+      [Response.json([detail]), 'invalid_envelope', 'incomplete'],
+      [Response.json({ error: detail }), 'invalid_error', 'incomplete'],
+      [Response.json({ error: { code: 503, message: detail } }), 'api_503', 'temporary'],
+      [Response.json({ error: { code: detail, message: detail } }), 'api_error', 'credentials'],
+      [Response.json({ other: detail }), 'missing_result', 'incomplete'],
+      [[], 'invalid_user', 'incomplete'],
+      [{}, 'missing_id', 'credentials'],
+      [{ _id: detail }, 'invalid_id', 'credentials'],
+      [{ ...user, parent_id: detail }, 'invalid_parent_id', 'credentials'],
+      [{ ...user, premiumPrefs: detail }, 'invalid_preferences', 'incomplete'],
+      [{ ...user, premiumPrefs: { userProfiles: [] } }, 'invalid_profiles', 'incomplete'],
+      [{ ...user, premiumPrefs: { userProfiles: { [detail]: {} } } }, 'invalid_profile_id', 'incomplete'],
+      [{ ...user, premiumPrefs: { userProfiles: { owner: detail } } }, 'invalid_profile', 'incomplete'],
+    ] as const
+    mock(...cases.map(([response]) => response))
+    for (const [, check, reason] of cases) {
+      await expect(link()).rejects.toMatchObject({
+        reason,
+        diagnostic: `stremio:user:${check}`,
+        message: expect.not.stringContaining(detail),
+      })
+    }
+  })
+  it('labels failures by request stage and keeps HTTP and API codes separate', async () => {
+    mock(
+      user,
+      user,
+      new Response(null, { status: 403 }),
+      new Response(null, { status: 504 }),
+      new Response(null, { status: 418 }),
+      Response.json({ error: { code: 429 } }),
+      Response.json({ error: { code: 1234567 } }),
+    )
+    const session = await connected()
+    await expect(session.meta()).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:meta:http_403',
+    })
+    await expect(session.get([item._id])).rejects.toMatchObject({
+      reason: 'temporary',
+      diagnostic: 'stremio:get:http_504',
+    })
+    await expect(session.get([item._id])).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:get:http_4xx',
+    })
+    await expect(session.meta()).rejects.toMatchObject({
+      reason: 'temporary',
+      diagnostic: 'stremio:meta:api_429',
+    })
+    await expect(session.get([item._id])).rejects.toMatchObject({
+      reason: 'incomplete',
+      diagnostic: 'stremio:get:api_error',
+    })
   })
 })
 describe('Stremio read-only library sync', () => {
@@ -175,38 +269,75 @@ describe('Stremio read-only library sync', () => {
     expect(requests[2].body).toEqual({ authKey, collection: 'libraryItem' })
     expect(requests[3].body).toEqual({ authKey, collection: 'libraryItem', ids, all: false })
   })
-  it('rejects bad timestamps, duplicate IDs, incomplete batches and unrecognised watched state', async () => {
-    mock(
-      user,
-      user,
-      [[item._id, -1]],
+  it('identifies each failing library index check', async () => {
+    const cases = [
+      [{}, 'invalid_list'],
+      [Array(10001).fill([]), 'too_many_rows'],
+      [[{}], 'invalid_pair'],
+      [[[item._id]], 'invalid_pair_length'],
+      [[[null, 1]], 'missing_id'],
+      [[[0, 1]], 'invalid_id'],
+      [[[item._id, null]], 'missing_mtime'],
+      [[[item._id, -1]], 'invalid_mtime'],
       [
-        [item._id, 1],
-        [item._id, 2],
+        [
+          [item._id, 1],
+          [item._id, 2],
+        ],
+        'duplicate_id',
       ],
-      [],
-      [item, item],
-      [{ ...item, _id: 'tt0000002' }],
-      [{ ...item, state: { timeOffset: 123 } }],
-    )
+    ] as const
+    mock(user, user, ...cases.map(([response]) => response))
     const session = await connected()
-    await expect(session.meta()).rejects.toMatchObject({ reason: 'incomplete' })
-    await expect(session.meta()).rejects.toMatchObject({ reason: 'incomplete' })
-    await expect(session.get([item._id])).rejects.toMatchObject({ reason: 'incomplete' })
-    await expect(session.get([item._id, 'tt0000002'])).rejects.toMatchObject({ reason: 'incomplete' })
-    await expect(session.get([item._id])).rejects.toMatchObject({ reason: 'incomplete' })
-    await expect(session.get([item._id])).rejects.toMatchObject({ reason: 'incomplete' })
+    for (const [, check] of cases)
+      await expect(session.meta()).rejects.toMatchObject({
+        reason: 'incomplete',
+        diagnostic: `stremio:meta:${check}`,
+      })
+  })
+  it('distinguishes incomplete pages, duplicate or unexpected IDs, missing fields and invalid watched data', async () => {
+    const cases = [
+      [{}, 'invalid_list'],
+      [[], 'count_mismatch'],
+      [[null], 'invalid_item'],
+      [[{}], 'missing_id'],
+      [[{ _id: 0 }], 'invalid_id'],
+      [[{ ...item, _id: 'tt0000002' }], 'unexpected_id'],
+      [[{ ...item, type: null }], 'missing_type'],
+      [[{ ...item, type: '' }], 'invalid_type'],
+      [[{ ...item, _mtime: undefined }], 'missing_mtime'],
+      [[{ ...item, _mtime: -1 }], 'invalid_mtime'],
+      [[{ ...item, state: null }], 'missing_state'],
+      [[{ ...item, state: [] }], 'invalid_state'],
+      [[{ ...item, state: { timeOffset: 123 } }], 'missing_watched_count'],
+      [[{ ...item, state: { timesWatched: -1 } }], 'invalid_watched_count'],
+      [[{ ...item, state: { timesWatched: 1, lastWatched: 'wrong' } }], 'invalid_last_watched'],
+    ] as const
+    mock(user, user, ...cases.map(([response]) => response), [item, item])
+    const session = await connected()
+    for (const [, check] of cases)
+      await expect(session.get([item._id])).rejects.toMatchObject({
+        reason: 'incomplete',
+        diagnostic: `stremio:get:${check}`,
+      })
+    await expect(session.get([item._id, 'tt0000002'])).rejects.toMatchObject({
+      reason: 'incomplete',
+      diagnostic: 'stremio:get:duplicate_id',
+    })
   })
   it('prevents unbounded fetches and unsupported identifiers before contacting the provider', async () => {
     const requests = mock(user, user)
     const session = await connected()
-    for (const ids of [
-      [],
-      ['arbitrary'],
-      [item._id, item._id],
-      Array.from({ length: STREMIO_PAGE_SIZE + 1 }, (_, i) => `tmdb:${i + 1}`),
-    ])
-      await expect(session.get(ids)).rejects.toMatchObject({ reason: 'incomplete' })
+    for (const [ids, check] of [
+      [[], 'empty_request'],
+      [['arbitrary'], 'unsupported_request_id'],
+      [[item._id, item._id], 'duplicate_request_id'],
+      [Array.from({ length: STREMIO_PAGE_SIZE + 1 }, (_, i) => `tmdb:${i + 1}`), 'request_too_large'],
+    ] as const)
+      await expect(session.get([...ids])).rejects.toMatchObject({
+        reason: 'incomplete',
+        diagnostic: `stremio:get:${check}`,
+      })
     expect(requests).toHaveLength(2)
   })
 })
