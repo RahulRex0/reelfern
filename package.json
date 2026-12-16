@@ -20,6 +20,7 @@
     "migrate:remote": "tsx scripts/deploy.ts --migrate",
     "deploy:dry": "npm run build && wrangler deploy --dry-run",
     "deploy": "npm run build && tsx scripts/deploy.ts",
+    "deploy:ci": "tsx scripts/deploy.ts --ci",
     "smoke": "tsx scripts/smoke.ts",
     "dev:fixture": "vite build && wrangler d1 migrations apply reelfern --local --persist-to .wrangler/fixture && wrangler dev --test-scheduled --port 8790 --persist-to .wrangler/fixture --var FIXTURES:local --log-level warn",
     "init:remote": "tsx scripts/deploy.ts --init",
