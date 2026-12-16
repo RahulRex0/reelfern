@@ -5,6 +5,7 @@ import { advance, scheduled, type Payload } from '../src/server/jobs'
 import { day, sql } from '../src/server/common'
 import type { LibraryItem, Status } from '../src/shared/types'
 import diagnostics from '../src/shared/stremio-diagnostics.json'
+import { STREMIO_PAGE_SIZE } from '../src/providers/stremio'
 import { fixtureMovie } from '../src/engine/fixtures'
 import { meter } from './meter'
 
@@ -54,6 +55,7 @@ async function setup() {
       { id: 'tt0000003', mtime: 4000, count: 0 },
       { id: 'tt0000008', mtime: 2000, count: 1 },
     ],
+    stremioMeta: undefined as [string, number][] | undefined,
     fetched: [] as string[][],
     partial: false,
     locked: false,
@@ -86,7 +88,7 @@ async function setup() {
       if (u.pathname === '/api/getUser') return Response.json({ result: { _id: 'sample-owner' } })
       if (body.collection !== 'libraryItem') throw Error('Wrong collection')
       if (u.pathname === '/api/datastoreMeta')
-        return Response.json({ result: provider.stremio.map((r) => [r.id, r.mtime]) })
+        return Response.json({ result: provider.stremioMeta ?? provider.stremio.map((r) => [r.id, r.mtime]) })
       if (u.pathname === '/api/datastoreGet') {
         provider.fetched.push(body.ids)
         const items = provider.stremio
@@ -349,6 +351,47 @@ it('automatically checks Stremio for changes including backdated watches and ret
   await h.api('stremio/disconnect', {})
   await h.finish()
   expect(await h.library()).toHaveLength(0)
+})
+
+it('fetches repeated Stremio index IDs once across pages and tracks the newest change in either order', async () => {
+  const h = await setup()
+  const { provider } = h
+  provider.stremio = Array.from({ length: STREMIO_PAGE_SIZE + 1 }, (_, i) => ({
+    id: `tt${String(i + 1).padStart(7, '0')}`,
+    mtime: Date.now() - day - i * 60_000,
+    count: i === 0 ? 1 : 0,
+  }))
+  const movie = provider.stremio[0]
+  // The index can repeat an older revision even when the item API has one current record.
+  provider.stremioMeta = provider.stremio.map(({ id, mtime }) => [id, mtime])
+  provider.stremioMeta.push([movie.id, movie.mtime - day])
+  const cachedTime = () =>
+    sql(
+      env,
+      "SELECT json_extract(meta_index, ?) AS mtime FROM history_accounts WHERE source='stremio'",
+      `$.${movie.id}`,
+    ).first<number>('mtime')
+
+  expect((await h.api('stremio/connect', stremioSession)).status).toBe(200)
+  expect((await h.finish()).stremio).toMatchObject({ watched: 1, error: null })
+  expect(provider.fetched.map((ids) => ids.length)).toEqual([STREMIO_PAGE_SIZE, 1])
+  expect(provider.fetched.flat().sort()).toEqual(provider.stremio.map(({ id }) => id).sort())
+  expect((await h.library()).map(({ id }) => id)).toEqual([movie.id])
+  expect(await cachedTime()).toBe(movie.mtime)
+
+  provider.stremioMeta.reverse()
+  const unchanged = await h.tick(12)
+  expect(unchanged.stremio).toMatchObject({ watched: 1, error: null, lastSync: Date.now() })
+  expect(provider.fetched).toHaveLength(2)
+  expect(await cachedTime()).toBe(movie.mtime)
+
+  movie.count = 0
+  movie.mtime = Date.now()
+  provider.stremioMeta[0] = [movie.id, movie.mtime]
+  expect((await h.tick(12)).stremio).toMatchObject({ watched: 0, error: null })
+  expect(provider.fetched.slice(2)).toEqual([[movie.id]])
+  expect(await h.library()).toEqual([])
+  expect(await cachedTime()).toBe(movie.mtime)
 })
 
 it('pages Stremio watches, preserves the prior state on incomplete responses and retries', async () => {

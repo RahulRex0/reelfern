@@ -269,6 +269,25 @@ describe('Stremio read-only library sync', () => {
     expect(requests[2].body).toEqual({ authKey, collection: 'libraryItem' })
     expect(requests[3].body).toEqual({ authKey, collection: 'libraryItem', ids, all: false })
   })
+  it('keeps one entry per supported ID with the newest modification time in first-seen order', async () => {
+    const newest = Date.parse(item._mtime)
+    const rows = [
+      [item._id, 0],
+      ['tmdb:73', newest],
+      [item._id, item._mtime],
+      ['tt0000002', 0],
+      ['tmdb:73', newest - 1],
+      ['tt0000002', 0],
+      [item._id, newest - 1],
+    ]
+    mock(user, user, rows, rows.slice().reverse())
+    const session = await connected()
+    const first = { id: item._id, modified: newest }
+    const second = { id: 'tmdb:73', modified: newest }
+    const third = { id: 'tt0000002', modified: 0 }
+    expect(await session.meta()).toEqual([first, second, third])
+    expect(await session.meta()).toEqual([first, third, second])
+  })
   it('identifies each failing library index check', async () => {
     const cases = [
       [{}, 'invalid_list'],
@@ -282,9 +301,9 @@ describe('Stremio read-only library sync', () => {
       [
         [
           [item._id, 1],
-          [item._id, 2],
+          [item._id, 'not a time'],
         ],
-        'duplicate_id',
+        'invalid_mtime',
       ],
     ] as const
     mock(user, user, ...cases.map(([response]) => response))

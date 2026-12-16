@@ -139,8 +139,9 @@ export async function resumeStremio(env: Env, owner: string, sealed: string) {
       const rows = await stremioRequest('meta', collection)
       if (!Array.isArray(rows)) throw new StremioError('incomplete', 0, 'stremio:meta:invalid_list')
       if (rows.length > maxEntries) throw new StremioError('incomplete', 0, 'stremio:meta:too_many_rows')
-      const meta: StremioMeta[] = []
-      const seen = new Set<string>()
+      // The index can repeat an ID. Keep its first position for paging, but
+      // compare the newest modification with the saved index on every sync.
+      const latest = new Map<string, number>()
       for (const pair of rows) {
         if (!Array.isArray(pair)) throw new StremioError('incomplete', 0, 'stremio:meta:invalid_pair')
         if (pair.length !== 2) throw new StremioError('incomplete', 0, 'stremio:meta:invalid_pair_length')
@@ -148,12 +149,12 @@ export async function resumeStremio(env: Env, owner: string, sealed: string) {
         if (id == null) throw new StremioError('incomplete', 0, 'stremio:meta:missing_id')
         if (typeof id !== 'string') throw new StremioError('incomplete', 0, 'stremio:meta:invalid_id')
         if (!supported(id)) continue
-        if (seen.has(id)) throw new StremioError('incomplete', 0, 'stremio:meta:duplicate_id')
         if (mtime == null) throw new StremioError('incomplete', 0, 'stremio:meta:missing_mtime')
-        seen.add(id)
-        meta.push({ id, modified: timestamp(mtime, 'stremio:meta:invalid_mtime') })
+        const modified = timestamp(mtime, 'stremio:meta:invalid_mtime')
+        const previous = latest.get(id)
+        if (previous === undefined || modified > previous) latest.set(id, modified)
       }
-      return meta
+      return Array.from(latest, ([id, modified]) => ({ id, modified }))
     },
     async get(ids: string[]): Promise<StremioEvent[]> {
       const expected = new Set(ids)
