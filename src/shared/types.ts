@@ -65,6 +65,7 @@ export interface SearchResult {
 }
 export interface PopularResponse {
   movies: SearchResult[]
+  refreshAt: number
   nextCursor: number
   hasMore: boolean
   excluded: number[]

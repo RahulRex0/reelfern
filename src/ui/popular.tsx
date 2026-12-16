@@ -18,6 +18,8 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const cursor = useRef(0)
+  const refreshAt = useRef(0)
+  const refreshTimer = useRef<number | undefined>(undefined)
   const more = useRef(true)
   const fetching = useRef(false)
   const generation = useRef(0)
@@ -28,7 +30,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
   }, [])
 
   const load = useCallback(
-    async (sync = false) => {
+    async function load(sync = false): Promise<void> {
       if (!status.tmdb || (!sync && (fetching.current || !more.current))) return
       if (sync) setChecking(true)
       const request = ++generation.current
@@ -36,8 +38,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
       setLoading(true)
       setError('')
       try {
-        // Re-check existing picks after imports or watch history changes. Always
-        // merge with the live queue, since the viewer can keep rating meanwhile.
+        // Re-check existing picks after imports or watch history changes.
         const check = sync ? [...current.current.map((m) => m.tmdb), ...skipped.current.keys()] : []
         const removed = new Set<number>()
         let next = sync ? 0 : cursor.current
@@ -46,6 +47,14 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
           const query = `popular?cursor=${next}${ids.length ? `&check=${ids.join(',')}` : ''}`
           const data = await api<PopularResponse>(query)
           if (request !== generation.current) return
+          // Cursors and skips belong to one daily shuffle. Keep the old cards
+          // usable until the first page of the new day has actually arrived.
+          if (refreshAt.current && data.refreshAt !== refreshAt.current) {
+            if (next !== 0) return load(true)
+            check.length = 0
+            skipped.current.clear()
+            current.current = []
+          }
           // Keep skipped films in order, but only offer them again after all
           // batches have been checked against the updated library.
           for (const id of data.excluded) removed.add(id)
@@ -63,6 +72,16 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
           cursor.current = data.nextCursor
           more.current = data.hasMore && data.nextCursor > next
           next = data.nextCursor
+          refreshAt.current = data.refreshAt
+          window.clearTimeout(refreshTimer.current)
+          // Use the server's day boundary, with a backoff for clocks that run ahead.
+          const delay = data.refreshAt - Date.now()
+          refreshTimer.current = window.setTimeout(
+            () => {
+              if (!document.hidden) void load(true)
+            },
+            delay > 0 ? Math.min(delay, 86_400_000) : 5 * 60_000,
+          )
         } while (check.length || (current.current.length <= refillAt && more.current))
       } catch (err) {
         if (request !== generation.current) return
@@ -87,6 +106,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
     document.addEventListener('visibilitychange', sync)
     return () => {
       document.removeEventListener('visibilitychange', sync)
+      window.clearTimeout(refreshTimer.current)
       generation.current++
       fetching.current = false
     }
@@ -190,7 +210,7 @@ export function PopularMovies({
               </span>
             </>
           ) : (
-            <span>Pick a score to move to the next movie.</span>
+            <span>Shuffled daily. Pick a score to continue.</span>
           )}
         </div>
       </div>

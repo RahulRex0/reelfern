@@ -172,22 +172,27 @@ function validRelease(value: string) {
   )
 }
 
-export const POPULAR_PATHS = [
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=1',
-  '/movie/popular?page=1',
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=2',
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=3',
-  '/movie/popular?page=2',
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=4',
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=5',
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=6',
-  '/movie/popular?page=3',
-  '/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=7',
-] as const
+export function popularPaths(dayNumber: number) {
+  const popular = (page: number) => `/movie/popular?page=${page}`
+  const classics = (page: number) =>
+    `/discover/movie?sort_by=vote_count.desc&include_adult=false&include_video=false&vote_count.gte=1000&page=${page}`
+  // Keep the top charts available and rotate deeper pages within the same ten-page budget.
+  const offset = dayNumber % 4
+  return [
+    '/trending/movie/day',
+    '/trending/movie/week',
+    popular(1),
+    classics(1 + offset),
+    popular(2),
+    popular(4 + offset),
+    classics(5 + offset),
+    popular(3),
+    popular(8 + offset),
+    classics(9 + offset),
+  ]
+}
 
-export async function popularPage(env: Env, batch: number, today: string): Promise<SearchResult[]> {
-  const path = POPULAR_PATHS[batch]
-  if (!path) return []
+export async function popularPage(env: Env, path: string, today: string): Promise<SearchResult[]> {
   const data = await get(env, path)
   if (!data) return []
   if (!Array.isArray(data.results)) throw new Error('Missing TMDB popular results.')

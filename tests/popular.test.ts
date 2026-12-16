@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fixtureMovie, popularFixtureMovies } from '../src/engine/fixtures'
-import { POPULAR_PATHS, popularPage, ProviderDelay } from '../src/providers/tmdb'
+import { popularPage, popularPaths, ProviderDelay } from '../src/providers/tmdb'
 import { day, digest, random, sql } from '../src/server/common'
 import type { Payload } from '../src/server/jobs'
 import { compareRatings } from '../src/shared/csv'
@@ -11,12 +11,38 @@ import worker from '../src/worker'
 const origin = 'https://example.test'
 const token = 'synthetic-tmdb-token'
 
+// The feeds overlap and stay identical across days, so any rotation must come from ReelFern.
+function mockPopularFeeds() {
+  const ids = (start: number) => Array.from({ length: 20 }, (_, i) => start + i)
+  const feeds = new Map([
+    ['/3/trending/movie/day', [fixtureMovie(2).tmdb, 600, ...ids(700).slice(0, 18)]],
+    ['/3/trending/movie/week', ids(708)],
+    ['/3/movie/popular?page=1', ids(800)],
+  ])
+  const fetcher = vi.fn(async (url: string) => {
+    const { pathname, search } = new URL(url)
+    const movies = feeds.get(pathname + search)
+    if (!movies) return new Response(null, { status: 429, headers: { 'Retry-After': '120' } })
+    return Response.json({
+      results: movies.map((id) => ({
+        id,
+        title: `${pathname.includes('/trending/') ? 'Trending' : 'Popular'} ${id}`,
+        poster_path: `/hit${id}.jpg`,
+        release_date: '2022-05-01',
+        vote_count: 500,
+      })),
+    })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  return { fetcher, feeds }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
-async function createSession(liveMode: boolean) {
+async function createSession(liveMode: boolean, profile: string = crypto.randomUUID()) {
   const queue: Payload[] = []
   const bindings = {
     ...env,
@@ -25,7 +51,6 @@ async function createSession(liveMode: boolean) {
     TMDB_READ_TOKEN: liveMode ? token : undefined,
     REFRESH_WORKFLOW: { create: async (options: { params: Payload }) => queue.push(options.params) },
   } as unknown as Env
-  const profile = crypto.randomUUID()
   const sid = random()
   const csrf = await digest(`csrf:${sid}`)
   await sql(
@@ -57,6 +82,19 @@ async function createSession(liveMode: boolean) {
 }
 
 describe('TMDB popularPage provider', () => {
+  it('opens with both trending windows and current hits, and rotates the deeper pages', () => {
+    const paths = popularPaths(20000)
+    expect(paths.slice(0, 3)).toEqual([
+      '/trending/movie/day',
+      '/trending/movie/week',
+      '/movie/popular?page=1',
+    ])
+    expect(new Set(paths).size).toBe(10)
+    expect(paths.filter((path) => path.startsWith('/movie/popular?'))).toHaveLength(5)
+    expect(paths.filter((path) => path.includes('sort_by=vote_count.desc'))).toHaveLength(3)
+    expect(popularPaths(20001).some((path) => !paths.includes(path))).toBe(true)
+  })
+
   it('filters unreleased, adult, video, missing-poster, duplicate, and low-vote /movie/popular entries', async () => {
     const fetcher = vi.fn(async (url: string, init: RequestInit) => {
       expect(new Request(url, init).redirect).toBe('manual')
@@ -99,6 +137,13 @@ describe('TMDB popularPage provider', () => {
               poster_path: '/a.jpg',
               release_date: '2020-01-01',
             },
+            {
+              id: 9004,
+              title: 'Video',
+              video: true,
+              poster_path: '/v.jpg',
+              release_date: '2020-01-01',
+            },
           ],
         })
       }
@@ -115,7 +160,7 @@ describe('TMDB popularPage provider', () => {
           },
           {
             id: 9999,
-            title: 'Low Vote Noise',
+            title: 'Newly Trending',
             poster_path: '/noise.jpg',
             release_date: '2026-10-01',
             vote_count: 42,
@@ -125,8 +170,8 @@ describe('TMDB popularPage provider', () => {
     })
     vi.stubGlobal('fetch', fetcher)
 
-    const batch0 = await popularPage({ ...env, TMDB_READ_TOKEN: token }, 0, '2026-12-15')
-    expect(batch0).toEqual([
+    const load = (path: string) => popularPage({ ...env, TMDB_READ_TOKEN: token }, path, '2026-12-15')
+    expect(await load('/discover/movie?sort_by=vote_count.desc&page=1')).toEqual([
       {
         tmdb: 27205,
         name: 'Inception',
@@ -137,15 +182,15 @@ describe('TMDB popularPage provider', () => {
       },
     ])
 
-    const batch1 = await popularPage({ ...env, TMDB_READ_TOKEN: token }, 1, '2026-12-15')
-    expect(batch1.map((m) => m.tmdb)).toEqual([550])
+    expect((await load('/movie/popular?page=1')).map((m) => m.tmdb)).toEqual([550])
+    expect((await load('/trending/movie/day')).map((m) => m.tmdb)).toEqual([550, 9999])
   })
 
   it('throws ProviderDelay on 429', async () => {
     vi.stubGlobal('fetch', async () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } }))
-    await expect(popularPage({ ...env, TMDB_READ_TOKEN: token }, 0, '2026-12-15')).rejects.toBeInstanceOf(
-      ProviderDelay,
-    )
+    await expect(
+      popularPage({ ...env, TMDB_READ_TOKEN: token }, '/trending/movie/day', '2026-12-15'),
+    ).rejects.toBeInstanceOf(ProviderDelay)
   })
 })
 
@@ -323,6 +368,63 @@ describe('/api/popular and upload non-overlap', () => {
     expect(result).toEqual({ added: 0, changed: 0, duplicate: 0, conflict: 0, manual: 1 })
   })
 
+  it('mixes unique trending and popular films, holds the order all day and rotates at UTC midnight', async () => {
+    const midnight = Date.UTC(2026, 11, 16)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(midnight - day)
+    const { request } = await createSession(true, '11111111-1111-4111-8111-111111111111')
+    const { fetcher, feeds } = mockPopularFeeds()
+    const load = async (cursor = 0) =>
+      (await (await request(`/api/popular?cursor=${cursor}`)).json()) as PopularResponse
+    const first = await load()
+    expect(first).toMatchObject({ refreshAt: midnight, nextCursor: 3, hasMore: true })
+    const ids = first.movies.map((m) => m.tmdb)
+    expect(ids).toHaveLength(50)
+    expect(new Set(ids).size).toBe(50)
+    expect(first.movies[0].name).toMatch(/^Trending /)
+    clock.mockReturnValue(midnight - 1)
+    expect(await load()).toEqual(first)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+
+    clock.mockReturnValue(midnight)
+    const second = await load()
+    expect(second.refreshAt).toBe(midnight + day)
+    expect(fetcher).toHaveBeenCalledTimes(6)
+    const tomorrow = second.movies.map((m) => m.tmdb)
+    expect(new Set(tomorrow)).toEqual(new Set(ids))
+    expect(new Set([...ids.slice(0, 6), ...tomorrow.slice(0, 6)]).size).toBe(12)
+
+    // A deeper chart can also include titles from the opening three feeds.
+    const fresh = Array.from({ length: 16 }, (_, i) => 900 + i)
+    feeds.set(`/3${popularPaths(midnight / day)[second.nextCursor]}`, [...tomorrow.slice(0, 4), ...fresh])
+    const next = await load(second.nextCursor)
+    expect(next.movies.map((m) => m.tmdb).sort()).toEqual(fresh)
+
+    // Alternating two static orders would repeat the first day here.
+    clock.mockReturnValue(midnight + day)
+    expect((await load()).movies).not.toEqual(first.movies)
+  })
+
+  it('keeps the daily chart when the weekly chart stalls and resumes without repeats', async () => {
+    const now = Date.UTC(2026, 11, 16)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const { request } = await createSession(true)
+    const { fetcher, feeds } = mockPopularFeeds()
+    const week = '/3/trending/movie/week'
+    const weekly = feeds.get(week) ?? []
+    feeds.delete(week)
+    const first = (await (await request('/api/popular')).json()) as PopularResponse
+    expect(first.nextCursor).toBe(1)
+    expect(first.movies).toHaveLength(20)
+    expect((await request('/api/popular?cursor=1')).status).toBe(429)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(now + 121_000)
+    feeds.set(week, weekly)
+    const next = (await (await request('/api/popular?cursor=1')).json()) as PopularResponse
+    expect(next.nextCursor).toBe(3)
+    expect(next.movies).toHaveLength(30)
+    expect(new Set([...first.movies, ...next.movies].map((m) => m.tmdb)).size).toBe(50)
+  })
+
   it('caches popular pages in D1 pools in live mode, excludes library & history watches, and respects TMDB pause', async () => {
     const userA = await createSession(true)
     const userB = await createSession(true)
@@ -350,72 +452,34 @@ describe('/api/popular and upload non-overlap', () => {
       Date.now(),
     ).run()
 
-    const fetcher = vi.fn(async (url: string) => {
-      const parsed = new URL(url)
-      if (parsed.pathname === '/3/discover/movie' && parsed.searchParams.get('page') === '1') {
-        return Response.json({
-          results: [
-            {
-              id: cachedMovie.tmdb,
-              title: cachedMovie.name,
-              poster_path: '/cached.jpg',
-              release_date: '2020-01-01',
-              original_language: 'en',
-              overview: 'Already rated by user A.',
-              vote_count: 5000,
-            },
-            {
-              id: 600,
-              title: 'Watched On Nuvio',
-              poster_path: '/nuvio.jpg',
-              release_date: '2021-01-01',
-              original_language: 'en',
-              overview: 'Watched on Nuvio.',
-              vote_count: 4000,
-            },
-            ...Array.from({ length: 12 }, (_, i) => ({
-              id: 700 + i,
-              title: `Popular Hit ${i + 1}`,
-              poster_path: `/hit${i + 1}.jpg`,
-              release_date: '2022-05-01',
-              original_language: 'en',
-              overview: `Hit ${i + 1}.`,
-              vote_count: 3000 - i * 10,
-            })),
-          ],
-        })
-      }
-      return new Response(null, { status: 429, headers: { 'Retry-After': '120' } })
-    })
-    vi.stubGlobal('fetch', fetcher)
-
-    // First call by User A fetches batch 0 from TMDB once and excludes cachedMovie + Nuvio watch 600.
+    const { fetcher } = mockPopularFeeds()
     const resA = await userA.request(`/api/popular?cursor=0&check=${cachedMovie.tmdb},600,700`)
     expect(resA.status).toBe(200)
     const bodyA = (await resA.json()) as PopularResponse
-    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher).toHaveBeenCalledTimes(3)
     expect(bodyA.movies.map((m) => m.tmdb)).not.toContain(cachedMovie.tmdb)
     expect(bodyA.movies.map((m) => m.tmdb)).not.toContain(600)
-    expect(bodyA.movies).toHaveLength(12)
+    expect(bodyA.movies).toHaveLength(48)
     expect(bodyA.excluded).toEqual([cachedMovie.tmdb, 600])
 
-    // Second call by User B reuses D1 pools cache with ZERO TMDB calls and gets cachedMovie enriched with IMDb ID!
+    // User B reuses the same three feeds but gets their own exclusions and IMDb ID enrichment.
     const resB = await userB.request('/api/popular?cursor=0')
     expect(resB.status).toBe(200)
     const bodyB = (await resB.json()) as PopularResponse
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(bodyB.movies[0]).toMatchObject({ tmdb: cachedMovie.tmdb, id: cachedMovie.id })
-    expect(bodyB.movies).toHaveLength(14)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(bodyB.movies).toContainEqual(
+      expect.objectContaining({ tmdb: cachedMovie.tmdb, id: cachedMovie.id }),
+    )
+    expect(bodyB.movies).toHaveLength(50)
 
-    // Cold batch 1 hits 429 and pauses TMDB; repeated cold batch 1 honors pause without extra fetch.
-    expect((await userA.request('/api/popular?cursor=1')).status).toBe(429)
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    expect((await userA.request('/api/popular?cursor=1')).status).toBe(429)
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    // A cold page pauses TMDB. Retrying honors that pause without an extra fetch.
+    expect((await userA.request('/api/popular?cursor=3')).status).toBe(429)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+    expect((await userA.request('/api/popular?cursor=3')).status).toBe(429)
+    expect(fetcher).toHaveBeenCalledTimes(4)
 
-    // Cached batch 0 STILL works even while TMDB is paused!
+    // Cached pages still work while TMDB is paused.
     expect((await userB.request('/api/popular?cursor=0')).status).toBe(200)
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    expect(POPULAR_PATHS.length).toBeGreaterThanOrEqual(10)
+    expect(fetcher).toHaveBeenCalledTimes(4)
   })
 })

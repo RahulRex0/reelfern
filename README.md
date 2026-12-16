@@ -40,6 +40,8 @@ ReelFern adds movie recommendations to your TV home screen. Your existing provid
 2. **Add ratings.** In **Ratings → IMDb CSV**, choose your [IMDb ratings export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV), check the preview and confirm. You can also pick a score under **Rate popular movies** to advance immediately, or search for a title under **Manual**.
 3. **Open My rows.** Hide movies, add up to four language or country rows and adjust **Exploration** for more variety. Reorder the rows with the arrows and select **Save preferences**.
 
+**Rate popular movies** starts with TMDB’s daily and weekly trends and mixes in popular films and older favorites. Your queue shuffles at midnight UTC (5:30 AM in India). Reloading keeps the day’s order. Movies you’ve rated, watched or hidden stay out once ReelFern matches them.
+
 **Prefer watch history?** You can skip ratings. Under **Ratings**, choose **Stremio** or **Nuvio**, sign in and select your TV profile. **Connect & sync** shares a session that can grant access beyond watch history. [Review permissions](docs/sources.md#watch-history) and only connect to an operator you trust.
 
 <details>

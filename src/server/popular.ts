@@ -1,5 +1,5 @@
 import { fixtureIdFromTmdb, popularFixtureMovies } from '../engine/fixtures'
-import { POPULAR_PATHS, popularPage, ProviderDelay, validTmdbId } from '../providers/tmdb'
+import { popularPage, popularPaths, ProviderDelay, validTmdbId } from '../providers/tmdb'
 import type { PopularResponse, SearchResult } from '../shared/types'
 import {
   ApiError,
@@ -14,11 +14,41 @@ import {
   visible,
 } from './common'
 
-const cachePrefix = 'popular:v1:'
 const pageTarget = 12
 const fixtureBatchSize = 20
 const maxFreshFetches = 3
 const maxCheckIds = 30
+
+// MurmurHash3's 32-bit finalizer gives neighboring movie IDs unrelated sort keys.
+function mix(value: number) {
+  const a = Math.imul(value ^ (value >>> 16), 0x85ebca6b)
+  const b = Math.imul(a ^ (a >>> 13), 0xc2b2ae35)
+  return (b ^ (b >>> 16)) >>> 0
+}
+
+function dailyShuffle(
+  items: SearchResult[],
+  profileId: string,
+  dayNumber: number,
+  trending = new Set<number>(),
+) {
+  // Alternate which half of the pool leads so yesterday's opening titles
+  // move to the back even when the charts are unchanged. Keep both halves
+  // available for people who rate many movies or have a small pool left.
+  const seed = Number.parseInt(profileId.slice(0, 8), 16)
+  return items
+    .map((movie) => {
+      const stable = mix(movie.tmdb ^ seed)
+      return {
+        movie,
+        half: (stable ^ dayNumber) & 1,
+        trend: Number(trending.has(movie.tmdb)),
+        order: mix(stable ^ dayNumber),
+      }
+    })
+    .sort((a, b) => a.half - b.half || b.trend - a.trend || a.order - b.order)
+    .map(({ movie }) => movie)
+}
 
 function parseCached(raw: string): SearchResult[] | null {
   try {
@@ -132,8 +162,11 @@ export async function popular(env: Env, profileId: string, url: URL): Promise<Re
     }
   }
 
+  const now = Date.now()
+  const dayNumber = Math.floor(now / day)
+  const refreshAt = (dayNumber + 1) * day
   if (fixture(env)) {
-    const all = popularFixtureMovies()
+    const all = dailyShuffle(popularFixtureMovies(), profileId, dayNumber)
     const totalBatches = Math.ceil(all.length / fixtureBatchSize)
     check(cursor <= totalBatches, 'Invalid cursor.')
 
@@ -171,6 +204,7 @@ export async function popular(env: Env, profileId: string, url: URL): Promise<Re
 
     return Response.json({
       movies,
+      refreshAt,
       nextCursor,
       hasMore: nextCursor < totalBatches,
       excluded,
@@ -178,14 +212,16 @@ export async function popular(env: Env, profileId: string, url: URL): Promise<Re
   }
 
   check(env.TMDB_READ_TOKEN, 'Popular movies are unavailable until TMDB is configured.', 503)
-  const totalBatches = POPULAR_PATHS.length
+  const paths = popularPaths(dayNumber)
+  const totalBatches = paths.length
   check(cursor <= totalBatches, 'Invalid cursor.')
 
-  const now = Date.now()
   const today = new Date(now).toISOString().slice(0, 10)
-  const keys = Array.from({ length: totalBatches - cursor }, (_, i) => `${cachePrefix}${cursor + i}`)
+  // Share raw charts across profiles. Keep old releases and late writes
+  // from the previous day out of today's shuffle.
+  const keys = paths.map((path) => `popular:v2:${dayNumber}:${path}`)
   const cachedByKey = new Map<string, SearchResult[]>()
-  if (keys.length) {
+  if (cursor < totalBatches) {
     const rows = await sql(
       env,
       'SELECT key,ids FROM pools WHERE key IN (SELECT value FROM json_each(?)) AND expires > ?',
@@ -199,29 +235,40 @@ export async function popular(env: Env, profileId: string, url: URL): Promise<Re
   }
 
   const movies: SearchResult[] = []
+  // Charts overlap. Exclude IDs from earlier pages even on a new request.
   const seen = new Set<number>()
-  let excluded: number[] = []
-  let checked = false
+  for (const key of keys.slice(0, cursor)) {
+    for (const movie of cachedByKey.get(key) ?? []) seen.add(movie.tmdb)
+  }
+  const trending = new Set<number>()
+  const candidates: SearchResult[] = []
+  let excluded: number[] | undefined
   let nextCursor = cursor
   let freshFetches = 0
 
+  async function addCandidates() {
+    const filtered = await filterAndEnrich(env, profileId, candidates, excluded ? [] : checkIds, false)
+    excluded ??= filtered.excluded
+    movies.push(...dailyShuffle(filtered.items, profileId, dayNumber, trending))
+    candidates.length = 0
+  }
+
   for (let batch = cursor; batch < totalBatches; batch++) {
-    const key = `${cachePrefix}${batch}`
+    const key = keys[batch]
     let batchItems = cachedByKey.get(key)
     if (!batchItems) {
       if (freshFetches >= maxFreshFetches) break
       if (await tmdbPausedUntil(env)) {
-        if (movies.length > 0) break
+        if (movies.length || candidates.length) break
         throw new ApiError('TMDB is busy. Try again shortly.', 429)
       }
       try {
-        batchItems = await popularPage(env, batch, today)
+        batchItems = await popularPage(env, paths[batch], today)
       } catch (error) {
-        if (error instanceof ProviderDelay) {
-          await pauseTmdb(env, error.retryAfter)
-          if (movies.length > 0) break
-          throw new ApiError('TMDB is busy. Try again shortly.', 429)
-        }
+        if (error instanceof ProviderDelay) await pauseTmdb(env, error.retryAfter)
+        // Keep partial results and retry this same page when the queue refills.
+        if (movies.length || candidates.length) break
+        if (error instanceof ProviderDelay) throw new ApiError('TMDB is busy. Try again shortly.', 429)
         throw error
       }
       freshFetches++
@@ -231,38 +278,31 @@ export async function popular(env: Env, profileId: string, url: URL): Promise<Re
          DO UPDATE SET ids=excluded.ids,expires=excluded.expires`,
         key,
         JSON.stringify(batchItems),
-        (Math.floor(now / day) + 1) * day,
+        refreshAt,
       ).run()
     }
 
-    const filtered = await filterAndEnrich(
-      env,
-      profileId,
-      batchItems,
-      checked ? [] : checkIds,
-      false,
-    )
-    if (!checked) {
-      excluded = filtered.excluded
-      checked = true
-    }
-    for (const item of filtered.items) {
-      if (seen.has(item.tmdb)) continue
-      seen.add(item.tmdb)
-      movies.push(item)
+    for (const movie of batchItems) {
+      if (seen.has(movie.tmdb)) continue
+      seen.add(movie.tmdb)
+      if (paths[batch].startsWith('/trending/')) trending.add(movie.tmdb)
+      candidates.push(movie)
     }
     nextCursor = batch + 1
+    // Combine both trend charts and the popular chart before ordering.
+    if (nextCursor < 3) continue
+    await addCandidates()
     if (movies.length >= pageTarget) break
   }
 
-  if (!checked && checkIds.length) {
-    excluded = (await filterAndEnrich(env, profileId, [], checkIds, false)).excluded
-  }
+  // A provider pause may have interrupted the opening group.
+  if (candidates.length || (!excluded && checkIds.length)) await addCandidates()
 
   return Response.json({
     movies,
+    refreshAt,
     nextCursor,
     hasMore: nextCursor < totalBatches,
-    excluded,
+    excluded: excluded ?? [],
   } satisfies PopularResponse)
 }
