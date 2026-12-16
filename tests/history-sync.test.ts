@@ -423,6 +423,42 @@ it('uses the newest watch state when the second Stremio page returns extra revis
   expect((await h.library()).map(({ id }) => id)).toEqual([first])
 })
 
+it.each([0, STREMIO_PAGE_SIZE])(
+  'retries a Stremio record older than the index without losing a watch (offset %i)',
+  async (offset) => {
+    const h = await setup()
+    const { provider } = h
+    const movie = { id: 'tt0000001', mtime: 100, count: 1 }
+    provider.stremio = [movie]
+    await h.api('stremio/connect', stremioSession)
+    const first = await h.finish()
+    expect(first.stremio.watched).toBe(1)
+
+    // The item endpoint still serves an old unwatch for the last ID on this sync.
+    const others = Array.from({ length: offset }, (_, i) => ({
+      id: `tt${String(i + 2).padStart(7, '0')}`,
+      mtime: 100,
+      count: 0,
+    }))
+    provider.stremio = [...others, { ...movie, mtime: 200, count: 0 }]
+    provider.stremioMeta = others.map(({ id, mtime }) => [id, mtime])
+    provider.stremioMeta.push([movie.id, 300])
+    const paused = await h.tick(12)
+    expect(paused.stremio.watched).toBe(1)
+    expect(paused.stremio.lastSync).toBe(first.stremio.lastSync)
+    expect(paused.stremio.error).toContain('paused')
+    expect(provider.fetched.at(-1)).toEqual([movie.id])
+
+    // Even with an unchanged index, retry the item and accept a newer revision.
+    provider.stremio[offset] = { ...movie, mtime: 301 }
+    const requests = provider.fetched.length
+    const recovered = await h.tick(1)
+    expect(recovered.stremio).toMatchObject({ watched: 1, error: null, lastSync: Date.now() })
+    expect(provider.fetched.slice(requests).flat()).toContain(movie.id)
+    expect(await sql(env, 'SELECT watched_at FROM history_watches').first('watched_at')).toBe(301)
+  },
+)
+
 it('pages Stremio watches, preserves the prior state on incomplete responses and retries', async () => {
   const h = await setup()
   h.provider.stremio = Array.from({ length: 175 }, (_, i) => ({

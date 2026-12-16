@@ -29,6 +29,7 @@ type HistoryAccount = {
   cursor: number | null
   page: number
   previous_page: string | null
+  meta_index: string | null
   attempts: number
 }
 
@@ -244,6 +245,14 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
   const nextCursor = account.cursor ?? 0
   const staged: D1PreparedStatement[] = []
   let cost = 0
+  let index: Record<string, number>
+  try {
+    index = JSON.parse(account.meta_index ?? '{}')
+  } catch {
+    throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_json')
+  }
+  if (!index || typeof index !== 'object' || Array.isArray(index) || !Object.values(index).every(Number.isFinite))
+    throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_shape')
   const queue = await sql(
     env,
     'SELECT idx,ids FROM stremio_pages WHERE profile=? ORDER BY idx LIMIT 2',
@@ -265,20 +274,8 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
     // Stremio records modifications per library item. A new watch can be
     // backdated, so a global latest-time watermark would silently skip it.
     const meta = await client.meta()
-    const previous = await sql(
-      env,
-      "SELECT meta_index FROM history_accounts WHERE profile=? AND source='stremio'",
-      profile,
-    ).first<string>('meta_index')
-    let old: Record<string, number>
-    try {
-      old = JSON.parse(previous ?? '{}')
-    } catch {
-      throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_json')
-    }
-    if (!old || typeof old !== 'object' || Array.isArray(old) || !Object.values(old).every(Number.isFinite))
-      throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_shape')
-    const index: Record<string, number> = {}
+    const old = index
+    index = {}
     const changed: string[] = []
     for (const item of meta) {
       if (old[item.id] !== item.modified) changed.push(item.id)
@@ -313,6 +310,12 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
     }
   }
   const records = ids.length ? await client.get(ids) : []
+  // A stale item cannot confirm the revision in the index. Committing it
+  // would skip the corrected watch state on every subsequent unchanged sync.
+  for (const { id, modified } of records) {
+    if (index[id] === undefined) throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_shape')
+    if (modified < index[id]) throw new StremioError('incomplete', 0, 'stremio:get:stale_mtime')
+  }
   const events: NuvioEvent[] = records.map((r) => ({
     contentId: r.id,
     movie: r.movie,
@@ -338,7 +341,7 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
         WHERE active.profile=history_accounts.profile AND active.revision=ap.revision
           AND history_accounts.claim LIKE active.id || ':' || active.revision || ':%'
       ))
-    RETURNING sealed,cursor,page,previous_page,attempts`,
+    RETURNING sealed,cursor,page,previous_page,meta_index,attempts`,
     claim,
     now + 90000,
     profile,

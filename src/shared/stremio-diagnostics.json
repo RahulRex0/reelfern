@@ -164,6 +164,7 @@
   "stremio:get:invalid_type": "A Stremio library item had an empty or non-text type.",
   "stremio:get:missing_mtime": "A Stremio library item was missing its modification time (_mtime).",
   "stremio:get:invalid_mtime": "A Stremio library item had an invalid modification time (_mtime).",
+  "stremio:get:stale_mtime": "A Stremio library item was older than the revision in the library index.",
   "stremio:get:missing_state": "A Stremio movie was missing its watch state.",
   "stremio:get:invalid_state": "A Stremio movie's watch state was not an object.",
   "stremio:get:missing_watched_count": "A Stremio movie was missing the watch count (state.timesWatched).",

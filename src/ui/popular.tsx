@@ -13,8 +13,8 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
   const { status, signOut } = useProfile()
   const [movies, setMovies] = useState<SearchResult[]>([])
   const current = useRef<SearchResult[]>([])
-  const skipped = useRef(new Set<number>())
-  const replay = useRef<SearchResult[]>([])
+  const skipped = useRef(new Map<number, SearchResult>())
+  const [checking, setChecking] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const cursor = useRef(0)
@@ -30,8 +30,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
   const load = useCallback(
     async (sync = false) => {
       if (!status.tmdb || (!sync && (fetching.current || !more.current))) return
-      // Once the library changes, old skips need a fresh eligibility check.
-      if (sync) replay.current = []
+      if (sync) setChecking(true)
       const request = ++generation.current
       fetching.current = true
       setLoading(true)
@@ -39,26 +38,32 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
       try {
         // Re-check existing picks after imports or watch history changes. Always
         // merge with the live queue, since the viewer can keep rating meanwhile.
-        const check = sync ? current.current.slice(0, maxCheckIds).map((m) => m.tmdb) : []
+        const check = sync ? [...current.current.map((m) => m.tmdb), ...skipped.current.keys()] : []
+        const removed = new Set<number>()
         let next = sync ? 0 : cursor.current
         do {
-          const query = `popular?cursor=${next}${check.length ? `&check=${check.join(',')}` : ''}`
+          const ids = check.splice(0, maxCheckIds)
+          const query = `popular?cursor=${next}${ids.length ? `&check=${ids.join(',')}` : ''}`
           const data = await api<PopularResponse>(query)
           if (request !== generation.current) return
-          const blocked = new Set([...data.excluded, ...excluded.current, ...skipped.current])
-          const items = check.length ? current.current.filter((m) => check.includes(m.tmdb)) : current.current
+          // Keep skipped films in order, but only offer them again after all
+          // batches have been checked against the updated library.
+          for (const id of data.excluded) removed.add(id)
+          if (check.length) continue
+          for (const id of removed) skipped.current.delete(id)
+          setChecking(false)
+          const blocked = new Set([...removed, ...excluded.current, ...skipped.current.keys()])
           display(
-            [...items, ...data.movies].filter(({ tmdb }) => {
+            [...current.current, ...data.movies].filter(({ tmdb }) => {
               if (blocked.has(tmdb)) return false
               blocked.add(tmdb)
               return true
             }),
           )
-          check.length = 0
           cursor.current = data.nextCursor
           more.current = data.hasMore && data.nextCursor > next
           next = data.nextCursor
-        } while (current.current.length <= refillAt && more.current)
+        } while (check.length || (current.current.length <= refillAt && more.current))
       } catch (err) {
         if (request !== generation.current) return
         if (err instanceof RequestError && err.code === 401) signOut()
@@ -90,8 +95,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
   function advance(movie: SearchResult, skip = false) {
     if (current.current[0] !== movie) return
     if (skip) {
-      skipped.current.add(movie.tmdb)
-      replay.current.push(movie)
+      skipped.current.set(movie.tmdb, movie)
     }
     display(current.current.slice(1))
     if (!error && current.current.length <= refillAt) void load()
@@ -102,15 +106,13 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
   }
 
   function revisit() {
-    const needsCheck = skipped.current.size !== replay.current.length
+    display([...skipped.current.values(), ...current.current])
     skipped.current.clear()
-    display([...replay.current, ...current.current])
-    replay.current = []
-    if (needsCheck) void load(true)
   }
 
   return {
     movies,
+    checking,
     loading,
     error,
     advance,
@@ -146,7 +148,7 @@ export function PopularMovies({
 }) {
   const { status, busy } = useProfile()
   const { pending, saved, failures } = quick
-  const { movies, loading, error, advance, show, skipped, revisit, retry } = useMovieQueue(
+  const { movies, loading, checking, error, advance, show, skipped, revisit, retry } = useMovieQueue(
     externalRevision,
     quick.excluded,
   )
@@ -287,7 +289,7 @@ export function PopularMovies({
           <div className="between">
             <span>{rest.length > 0 && 'Up next'}</span>
             {skipped > 0 && (
-              <button type="button" className="plain" onClick={revisit} disabled={busy}>
+              <button type="button" className="plain" onClick={revisit} disabled={busy || checking}>
                 <RotateCcw /> Show skipped ({skipped})
               </button>
             )}
