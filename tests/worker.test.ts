@@ -358,6 +358,53 @@ it('retains private regional choices and never shows a prior language under a di
   expect((await a.post('preferences', { ...defaults, rows: ['country-JP'] })).status).toBe(400)
 })
 
+it('filters saved country rows before paging the preview and TV catalogs', async () => {
+  const h = harness()
+  const a = await h.user()
+  const config = {
+    ...defaults,
+    regions: ['country-IN', 'country-FR', 'lang-en'],
+    rows: ['language', 'country-FR', 'lang-en', 'for-you'],
+  }
+  expect((await a.post('preferences', config)).status).toBe(200)
+  await h.finish()
+  const { preview: before } = await a.status()
+  const film = before['lang-en']?.[0]
+  if (!film) throw new Error('Missing English fixture')
+  const ids = async (row: string, skip = 0) =>
+    (await h.page(a.manifest, row, `/skip=${skip}`)).map((m) => m.id)
+  const countries = ['language', 'country-FR'] as const
+  const reserves = await Promise.all(countries.map((row) => ids(row, 20)))
+
+  // Simulate a pre-fix snapshot with one English film leading both country rows.
+  await env.DB.batch([
+    sql(
+      env,
+      'UPDATE movies SET data=json_patch(data,?) WHERE id=?',
+      JSON.stringify({ origins: ['US', 'IN', 'FR'], countries: ['US', 'IN', 'FR'] }),
+      film.id,
+    ),
+    sql(
+      env,
+      `UPDATE shelves SET picks=json_set(picks,'$[0]',json(?))
+       WHERE row IN ('language.country-IN','country-FR')`,
+      JSON.stringify(film),
+    ),
+  ])
+  const { preview } = await a.status()
+  for (const [i, row] of countries.entries()) {
+    const expected = [...(before[row] ?? []).slice(1).map((m) => m.id), ...reserves[i]]
+    expect(expected.length).toBeGreaterThan(20)
+    expect(preview[row]?.map((m) => m.id)).toEqual(expected.slice(0, 20))
+    expect(await ids(row)).toEqual(expected.slice(0, 20))
+    expect(await ids(row, 20)).toEqual(expected.slice(20))
+  }
+  for (const row of ['lang-en', 'for-you'] as const) {
+    expect(preview[row]).toEqual(before[row])
+    expect(await ids(row)).toEqual(before[row]?.map((m) => m.id))
+  }
+})
+
 it('loads ten preview rows in three D1 calls and matches TV exclusions before a refresh', async () => {
   const h = harness()
   const a = await h.user()

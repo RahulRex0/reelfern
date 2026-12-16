@@ -1,3 +1,4 @@
+import { matchesCountry } from './country'
 import { interestScorer } from './interests'
 import {
   buildRowRotationContext,
@@ -72,7 +73,7 @@ type Scored = {
   linked: boolean
 }
 export type ScoredBatch = { mode: Mode; favorite?: string; items: Scored[] }
-const ROW_SIZE = 24
+export const ROW_SIZE = 24
 const FILL_TARGET = 20
 const FAVORITE_MATCH = 0.1
 const EXPLORATION_DISTANCE = 0.15
@@ -645,7 +646,7 @@ export function selectSpecificRows(
         primary = (mode === 'personalized' ? matches : pool).filter(({ movie }) =>
           area.startsWith('lang-')
             ? movie.language === code
-            : (movie.origins ?? movie.countries).includes(code),
+            : matchesCountry(movie, code),
         )
       }
     }

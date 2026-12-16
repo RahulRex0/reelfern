@@ -1,4 +1,6 @@
-import { rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
+import { matchesCountry } from '../engine/country'
+import { ROW_SIZE } from '../engine'
+import { regionOf, rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from '../shared/types'
 import { check, day, digest, excluded, fixture, sql, type Profile } from './common'
 
 const pageSize = 20
@@ -13,24 +15,38 @@ function label(row: RowId, p: Profile, prefs: Preferences) {
   if (row === 'because' && prefs.exposeFavorite && p.favorite) return `Because You Watched ${p.favorite}`
   return rowLabel(row, prefs)
 }
-// Each shelf is a bounded snapshot of up to 24 picks. Look up exclusions by
-// primary key at read time, even before a replacement snapshot is ready.
-export function pickQuery(env: Env, p: Profile, prefs: Preferences, row: RowId, skip = 0, limit = pageSize) {
-  return sql(
+// Older snapshots store only display fields. Recheck country rows against the
+// cached metadata in the same query, before counting picks for either page.
+export function pickPage(env: Env, p: Profile, prefs: Preferences, row: RowId, skip = 0) {
+  const region = regionOf(row, prefs)
+  const country = region?.startsWith('country-') ? region.slice(8) : undefined
+  const id = "json_extract(j.value,'$.id')"
+  const query = sql(
     env,
-    `SELECT j.value pick FROM shelves s,json_each(s.picks) j
-  WHERE s.profile=? AND s.version=? AND s.row=? AND ${excluded("json_extract(j.value,'$.id')")}
-  ORDER BY j.key LIMIT ? OFFSET ?`,
+    `SELECT j.value pick${country ? ", json_extract(m.data,'$.origins','$.countries','$.language') metadata" : ''}
+     FROM shelves s, json_each(s.picks) j
+     ${country ? `JOIN movies m ON m.id=${id} AND m.data IS NOT NULL` : ''}
+     WHERE s.profile=? AND s.version=? AND s.row=? AND ${excluded(id)}
+     ORDER BY j.key LIMIT ? OFFSET ?`,
     p.id,
     p.active,
     shelfKey(row, prefs),
     p.id,
-    limit,
-    skip,
+    country ? ROW_SIZE : pageSize,
+    country ? 0 : skip,
   )
-}
-export function readPicks(result: D1Result<Record<string, unknown>>) {
-  return result.results.map((x) => JSON.parse(x.pick as string) as SavedPick)
+  function read(result: D1Result<Record<string, unknown>>) {
+    const picks = country
+      ? result.results
+          .filter((item) => {
+            const [origins, countries, language] = JSON.parse(item.metadata as string)
+            return matchesCountry({ origins, countries, language }, country)
+          })
+          .slice(skip, skip + pageSize)
+      : result.results
+    return picks.map((item) => JSON.parse(item.pick as string) as SavedPick)
+  }
+  return { query, read }
 }
 // Record at most one write per active profile per UTC day. Concurrent rows
 // can arrive together. Recompute against the current row inside the UPDATE.
@@ -124,8 +140,9 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   check(prefs.rows.includes(row), 'Unknown shelf.', 404)
   check(/^skip=\d{1,10}$/.test(extra), 'Invalid offset.')
   const skip = Number(extra.slice(5))
-  if (!profile.active || skip >= 24) return Response.json({ metas: [] })
-  const page = readPicks(await pickQuery(env, profile, prefs, row, skip).all())
+  if (!profile.active || skip >= ROW_SIZE) return Response.json({ metas: [] })
+  const picks = pickPage(env, profile, prefs, row, skip)
+  const page = picks.read(await picks.query.all())
   const response = Response.json({
     metas: page.map((m) => ({
       id: m.id,

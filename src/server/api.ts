@@ -22,7 +22,7 @@ import {
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
 import { historyStatus, historyStatusQuery, linkHistory, recheckNuvioPin, unlinkHistory } from './history'
-import { pickQuery, readPicks } from './catalog'
+import { pickPage } from './catalog'
 import { popular } from './popular'
 
 const cookie = (sid = '') =>
@@ -50,7 +50,7 @@ async function status(env: Env, p: Profile, csrf: string, origin: string) {
   const prefs: Preferences = JSON.parse(p.preferences)
   // One D1 round trip for counts, progress and all enabled previews, even
   // with four regional rows. Each page uses the same exclusions as the TV.
-  const previewRows = p.active ? prefs.rows : []
+  const previewRows = (p.active ? prefs.rows : []).map((row) => ({ row, ...pickPage(env, p, prefs, row) }))
   const data = await env.DB.batch<Record<string, unknown>>([
     sql(
       env,
@@ -61,7 +61,7 @@ async function status(env: Env, p: Profile, csrf: string, origin: string) {
     ),
     sql(env, 'SELECT phase,steps FROM jobs WHERE profile=? AND revision=?', p.id, p.revision),
     historyStatusQuery(env, p.id),
-    ...previewRows.map((row) => pickQuery(env, p, prefs, row)),
+    ...previewRows.map(({ query }) => query),
   ])
   const counts = { movies: 0, scored: 0, unresolved: 0, series: 0, episode: 0, other: 0 }
   for (const r of data[0].results) {
@@ -73,8 +73,8 @@ async function status(env: Env, p: Profile, csrf: string, origin: string) {
   }
   const job = data[1].results[0]
   const preview: Status['preview'] = {}
-  previewRows.forEach((row, index) => {
-    preview[row] = readPicks(data[index + 3])
+  previewRows.forEach(({ row, read }, index) => {
+    preview[row] = read(data[index + 3])
   })
   return Response.json({
     csrf,

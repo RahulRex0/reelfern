@@ -85,6 +85,10 @@ To reduce day-to-day repetition without churning recommendations abruptly, ReelF
 - **Hidden Gems** uses below-median vote counts and rewards quality. **New Releases** favours recency within 365 days. **Directors** requires at least two ratings of 7 or higher for that director.
 - Regional rows filter by original language or country of origin. Each of up to four choices has its own catalog. Regional overlap is allowed when eligible choices are scarce.
 
+[Country matching](../src/engine/country.ts) uses TMDB's country of origin list. Only legacy records without that field fall back to production countries. A sole origin qualifies in any language. For multiple origins, the original language must match the country through `Intl.Locale` likely subtags or the extra regional languages listed in the matcher. Where several origins share the language, only those with production credits qualify if at least one of them has that credit. For example, an English-language film with Canadian, Indian and US origins and Indian and US production credits qualifies for the US row.
+
+This rule can omit international films in less common or unrecorded languages. Language rows still use the exact original language across borders. Both the preview and the TV catalog recheck saved country picks against cached metadata before pagination, so eligible alternates can fill gaps immediately.
+
 A complete snapshot publishes with captions based directly on each selection. For the first five cards per row, [Granite](../src/server/explanations.ts) may choose one of two equivalent phrasings. The cache key includes the profile, movie, role, proof and model version. Unrecognized wording or missing AI leaves the original reason intact. TV requests never run a model or receive the private explanations.
 
 ## Testing quality

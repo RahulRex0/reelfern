@@ -48,7 +48,7 @@ ReelFern adds movie recommendations to your TV home screen. Your existing provid
 In **My rows → Regional catalogs**, you can mix languages and countries. Each of your four possible selections gets its own row.
 
 - **Original language** follows the language across borders. Choose Malayalam for films originally made in Malayalam.
-- **Country of origin** includes films in any language from that country. Choose India for a multilingual row, or South Korea for Korean productions.
+- **Country of origin** keeps films in any language when TMDB lists just one origin. For international co-productions, ReelFern checks whether the original language is local to the country. For example, the India row can include Malayalam, Hindi, Telugu and Tamil films together.
 
 Malayalam is selected by default. To replace it, add another choice first. Uncheck a row under **TV row order** to hide it without removing the selection. Keep at least one row enabled.
 
