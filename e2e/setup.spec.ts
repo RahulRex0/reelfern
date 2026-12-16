@@ -652,14 +652,17 @@ test('popular movies quick rating, upload non-overlap, poster search, and recomm
   await expect(previews).toHaveCount(5)
   await expect(page.locator('.record')).toHaveCount(1)
 
-  // Upload a conflicting rating and a new score for the currently featured film.
+  // Upload a conflicting rating and scores for the skipped and featured films.
   const ratedRecordText = await page.locator('.record').first().innerText()
   const ratedImdbId = ratedRecordText.match(/tt\d{7,10}/)?.[0]
   expect(ratedImdbId).toBeTruthy()
   const visibleTitle = await title.innerText()
-  const visibleNum = Number(visibleTitle.match(/·\s*(\d+)$/)?.[1] ?? '0')
-  expect(visibleNum).toBeGreaterThan(0)
-  const visibleImdbId = `tt${String(visibleNum).padStart(7, '0')}`
+  const fixtureId = (name: string) => {
+    const number = Number(name.match(/·\s*(\d+)$/)?.[1] ?? '0')
+    expect(number).toBeGreaterThan(0)
+    return `tt${String(number).padStart(7, '0')}`
+  }
+  const visibleImdbId = fixtureId(visibleTitle)
 
   await page.locator('input[type=file]').setInputFiles({
     name: 'overlap-check.csv',
@@ -668,13 +671,14 @@ test('popular movies quick rating, upload non-overlap, poster search, and recomm
       [
         header,
         `5.0,"${firstTitle}",2,2025-06-01,Movie,${ratedImdbId}`,
+        `5.5,"${secondTitle}",6,2025-06-01,Movie,${fixtureId(secondTitle)}`,
         `6.0,"${visibleTitle}",7,2025-06-01,Movie,${visibleImdbId}`,
       ].join('\n'),
     ),
   })
   await expect(page.getByText('1 kept', { exact: true })).toBeVisible()
   await expect(page.getByText(/1 existing ReelFern rating kept unchanged/)).toBeVisible()
-  await button(page, 'Import 2 ratings').click()
+  await button(page, 'Import 3 ratings').click()
   await expect(page.getByRole('heading', { name: 'Import complete' })).toBeVisible()
   await expect(page.getByText('1 kept', { exact: true })).toBeVisible()
 
@@ -683,6 +687,7 @@ test('popular movies quick rating, upload non-overlap, poster search, and recomm
   await expect(page.getByLabel(`Score for ${visibleImdbId}`)).toHaveValue('7')
   await expect(title).not.toHaveText(visibleTitle)
   await expect(button(page, `Show ${visibleTitle}`)).toHaveCount(0)
+  await expect(popularBox.getByRole('button', { name: /Show skipped/ })).toHaveCount(0)
   await expect(previews).toHaveCount(5)
 
   // Switch to phone viewport and verify layout, poster-based Manual search, and My rows quick actions.
@@ -802,6 +807,10 @@ async function rapidRatings(page: Page) {
   release()
   await expect(popular.getByText('2 rated', { exact: true })).toBeVisible()
   await expect(records).toHaveCount(4)
+  // Returning to the tab rechecks the library without losing the skipped order.
+  const refreshed = page.waitForResponse('**/api/popular?*')
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
   await button(page, 'Show skipped (1)').click()
   await expect(title).toHaveText(skipped)
   await button(page, `Skip ${skipped}`).click()

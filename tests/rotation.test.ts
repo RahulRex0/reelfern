@@ -158,6 +158,45 @@ describe('Conservative day-to-day recommendation rotation', () => {
     expect(p41).toBe(0)
   })
 
+  // With 60 candidates the diversity rerank can displace two films on day 10.
+  // With 25, a recovering film can undo the day 16 swap on day 18.
+  it.each([
+    { favorites: [6, 7, 8], size: 60 },
+    { favorites: [1, 2], size: 25 },
+  ])('limits swaps and returns to one film every three days with $size candidates', ({ favorites, size }) => {
+    const agg = emptyAggregate()
+    const rated = favorites.map((n) => ({ movie: fixtureMovie(n), score: 10 }))
+    for (const r of rated) update(agg, r.movie, r.score)
+    const candidates = Array.from({ length: size }, (_, i) => fixtureMovie(2001 + i))
+    const batch = scoreBatch(agg, candidates, rated)
+    const prefs: Preferences = { ...defaults, rows: ['for-you'] }
+    const history = new Map<string, RowRotationHistory>()
+    const start = Math.floor(baseNow / day)
+    const rank = (today: number) => selectRows(batch, prefs, baseNow, history, today).rows['for-you']
+    let previous: string[] = []
+    const seen = new Set<string>()
+    const changes: number[] = []
+    let returns = 0
+    for (let today = start; today < start + 40; today++) {
+      const picks = rank(today)
+      const page = picks.slice(0, 20).map((m) => m.id)
+      expect(new Set(picks.map((m) => m.id)).size).toBe(24)
+      const added = page.filter((id) => !previous.includes(id))
+      if (previous.length && added.length) {
+        expect(added).toHaveLength(1)
+        expect(today - (changes.at(-1) ?? start)).toBeGreaterThanOrEqual(3)
+        if (seen.has(added[0])) returns++
+        changes.push(today)
+      }
+      for (const id of page) seen.add(id)
+      previous = page
+      applyUpdates(history, 'for-you', picks, today)
+      if (changes.at(-1) === today) expect(rank(today)).toEqual(picks)
+    }
+    expect(changes[0]).toBe(start + 9)
+    expect(returns).toBeGreaterThan(0)
+  })
+
   it('never forces poor-quality replacements and keeps limited regional catalogs intact', () => {
     const agg = emptyAggregate()
     const fav = fixtureMovie(1)

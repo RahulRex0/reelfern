@@ -1,6 +1,7 @@
 import { interestScorer } from './interests'
 import {
   buildRowRotationContext,
+  MAX_ROTATION_PENALTY,
   type ProfileRotationHistory,
   type RowRotationContext,
 } from './rotation'
@@ -497,6 +498,23 @@ function diversify(
     now,
     rotation.restingPenalties,
   )
+  const basePage = baseSelected.slice(0, FILL_TARGET)
+  const additions = basePage.filter((m) => !rotation.previousPage.has(m.id))
+  if (additions.some((m) => rotation.restingPenalties.has(m.id))) {
+    // A fading penalty can already bring a film back. Count it toward the
+    // same rotation slot, giving fresh picks priority. Keep the adjustment
+    // bounded so a change in taste or eligibility can still change the row.
+    if (rotation.canRotate && additions.length === 1) return baseSelected
+    const allowed = rotation.canRotate
+      ? (additions.find((m) => !rotation.restingPenalties.has(m.id)) ?? additions[0])
+      : undefined
+    const penalties = new Map(rotation.restingPenalties)
+    for (const { movie } of pool) {
+      if (!rotation.previousPage.has(movie.id) && movie.id !== allowed?.id)
+        penalties.set(movie.id, MAX_ROTATION_PENALTY)
+    }
+    return selectGreedy(pool, row, exploration, mode, fill, exposures, now, penalties)
+  }
   if (!rotation.canRotate || !rotation.activePenalties.size || pool.length <= FILL_TARGET) {
     return baseSelected
   }
@@ -504,21 +522,23 @@ function diversify(
   for (const [id, value] of rotation.activePenalties) combined.set(id, value)
   const probe = selectGreedy(pool, row, exploration, mode, fill, exposures, now, combined)
   const probePageIds = new Set(probe.slice(0, FILL_TARGET).map((m) => m.id))
-  const basePage = baseSelected.slice(0, FILL_TARGET)
   const displaced = basePage
     .map((movie, rank) => ({ id: movie.id, rank, days: rotation.daysShown.get(movie.id) ?? 0 }))
     .filter(({ id }) => rotation.previousPage.has(id) && rotation.activePenalties.has(id) && !probePageIds.has(id))
     .sort((a, b) => b.days - a.days || b.rank - a.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   if (!displaced.length) return baseSelected
-  // Penalize at most one previous-page movie so rotation never exceeds 1 movie per row every 3 days.
-  for (const victim of displaced.slice(0, 3)) {
+  // A single penalty can change later diversity choices. Accept a swap only
+  // when every other first-page pick survives the rerank. Try up to four
+  // candidates to keep the work per row bounded.
+  for (const victim of displaced.slice(0, 4)) {
     const single = new Map(rotation.restingPenalties)
     const active = rotation.activePenalties.get(victim.id)
     if (!active) continue
     single.set(victim.id, active)
     const next = selectGreedy(pool, row, exploration, mode, fill, exposures, now, single)
     const nextPageIds = new Set(next.slice(0, FILL_TARGET).map((m) => m.id))
-    if (!nextPageIds.has(victim.id)) return next
+    if (!nextPageIds.has(victim.id) && basePage.every((m) => m.id === victim.id || nextPageIds.has(m.id)))
+      return next
   }
   return baseSelected
 }
