@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+const title = 'ReelFern • Movie Recommendation Rows'
+
 test.beforeEach(async ({ page }) => {
   await page.route('https://image.tmdb.org/**', (route) => route.fulfill({ path: 'public/poster.svg' }))
 })
@@ -14,7 +16,8 @@ test.describe('Public landing page without JavaScript', () => {
     await expect(page.locator('a[href="/configure"]:visible').first()).toHaveAccessibleName(/\S/)
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://reelfern.me/')
     await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://reelfern.me/')
-    await expect(page.locator('meta[property="og:title"]')).toHaveAttribute('content', /ReelFern/i)
+    await expect(page).toHaveTitle(title)
+    await expect(page.locator('meta[property="og:title"]')).toHaveAttribute('content', title)
     await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
       'content',
       'https://reelfern.me/reelfern-og.jpg',
@@ -90,6 +93,7 @@ test('mobile visitors reach private setup without a profile check on the public 
 
   await setup.click()
   await expect(page).toHaveURL('/configure')
+  await expect(page).toHaveTitle(title)
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/i)
   await expect(page.getByRole('button', { name: 'Create profile' })).toBeVisible()
 })

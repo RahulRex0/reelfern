@@ -3,8 +3,8 @@
 </h1>
 
 <p align="center">
-  <strong>Personal movie rows for Stremio and Nuvio.</strong><br>
-  Start with IMDb ratings or watch history. When you have both, your ratings take priority.
+  <strong>ReelFern • Movie Recommendation Rows</strong><br>
+  Get picks for Stremio and Nuvio from your IMDb ratings or watch history. When you have both, your ratings take priority.
 </p>
 
 <p align="center">
@@ -207,6 +207,8 @@ A [Cloudflare workflow](src/server/jobs.ts) builds the rows in advance. Your TV 
 The [React setup page](src/ui) and [Cloudflare Worker](src/worker.ts) share [types and input validation](src/shared). [Providers](src/providers) supply movie details and authorized history to the [ranking engine](src/engine). [Migrations](migrations) define the D1 schema.
 
 ReelFern uses the [Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) and [Nuvio](https://nuvio.tv/docs/addon-protocol) catalog protocols. The add-on ID is `io.github.rahulrex0.reelfern`. The first regional row keeps the ID `language`. Additional rows use IDs such as `lang-ta` and `country-KR`.
+
+The [Stremio Addons listing](https://stremio-addons.net/addons/reelfern) reads the [public manifest](https://reelfern.me/manifest.json) daily. The [workers.dev manifest](https://reelfern.rahulrex551.workers.dev/manifest.json) and private Stremio and Nuvio installs share the same [add-on name and version](src/server/catalog.ts). When renaming the add-on, also update the [homepage and social preview](index.html), [setup page](configure.html), README and GitHub About description.
 
 A refresh can consider up to 340 TMDB candidates plus 40 films from cached embeddings. Each row saves up to 24 picks and returns at most 20 per page. The [hourly trigger](wrangler.jsonc) checks up to ten due profiles per run. Workflows save checkpoints to D1, resume interrupted jobs and discard stale work when a profile changes.
 

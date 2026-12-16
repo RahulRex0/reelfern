@@ -83,7 +83,7 @@ it('serves a public configurable root manifest with CORS for Stremio directories
     behaviorHints: { configurable: boolean; configurationRequired: boolean }
   }
   expect(manifest.id).toBe('io.github.rahulrex0.reelfern')
-  expect(manifest.name).toBe('ReelFern · Personal Movie Rows')
+  expect(manifest.name).toBe('ReelFern • Movie Recommendation Rows')
   expect(manifest.description).toMatch(/movies only/i)
   expect(manifest.catalogs).toEqual([])
   expect(manifest.behaviorHints).toEqual({ configurable: true, configurationRequired: true })
@@ -182,7 +182,7 @@ it('supports opposing tastes and stable private catalog pages with indexed exclu
     description: string
     catalogs: { name: string; id: string; extra: unknown[] }[]
   }
-  expect(manifest.name).toBe('ReelFern · Personal Movie Rows')
+  expect(manifest.name).toBe('ReelFern • Movie Recommendation Rows')
   expect(manifest.description).toMatch(/movies only/i)
   expect(manifest.catalogs.map((r) => r.id)).toEqual(Object.keys(ROWS))
   expect(manifest.catalogs[1].name).toBe(`Because You Watched ${(await a.status()).favorite}`)

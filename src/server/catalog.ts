@@ -2,7 +2,11 @@ import { rowLabel, shelfKey, type Preferences, type RowId, type SavedPick } from
 import { check, day, digest, excluded, fixture, sql, type Profile } from './common'
 
 const pageSize = 20
-const id = 'io.github.rahulrex0.reelfern'
+const addon = {
+  id: 'io.github.rahulrex0.reelfern',
+  version: '1.1.1',
+  name: 'ReelFern • Movie Recommendation Rows',
+}
 function label(row: RowId, p: Profile, prefs: Preferences) {
   if (row === 'for-you' && p.mode !== 'personalized')
     return p.mode === 'exploration' ? 'Exploratory Picks' : 'Discover Movies'
@@ -63,9 +67,7 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   check(request.method === 'GET', 'Read only.', 405)
   if (url.pathname === '/manifest.json') {
     return Response.json({
-      id,
-      version: '1.1.0',
-      name: 'ReelFern · Personal Movie Rows',
+      ...addon,
       description: `Personal movie recommendations from your IMDb ratings, Stremio and Nuvio watch history (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
       logo: `${url.origin}/icon.svg`,
       types: ['movie'],
@@ -89,9 +91,7 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   const prefs: Preferences = JSON.parse(profile.preferences)
   if (match[2] === 'manifest.json') {
     const response = Response.json({
-      id,
-      version: '1.1.0',
-      name: 'ReelFern · Personal Movie Rows',
+      ...addon,
       description: `Your personal movie recommendation rows (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
       logo: `${url.origin}/icon.svg`,
       types: ['movie'],
