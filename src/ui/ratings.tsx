@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Search, Star, Upload, X } from 'lucide-react'
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
 import type { LibraryItem, SearchResult } from '../shared/types'
-import { api, RequestError, useProfile } from './shared'
+import { api, ratingSources, RequestError, useProfile, type GoOptions, type RatingSource } from './shared'
 import { HistoryConnection } from './history'
 import { PopularMovies } from './popular'
 import type { QuickRatings } from './quick-ratings'
@@ -20,11 +20,27 @@ type Batch = CsvResults & {
   result: Counts
   complete: boolean
 }
-const sources = ['IMDb CSV', 'Nuvio', 'Stremio', 'Manual', 'IMDb profile', 'Trakt'] as const
-export function Ratings({ quick }: { quick: QuickRatings }) {
+export function Ratings({
+  quick,
+  target,
+}: {
+  quick: QuickRatings
+  target?: (GoOptions & { nonce: number }) | null
+}) {
   const { status, busy, go } = useProfile()
-  const [source, setSource] = useState<(typeof sources)[number]>('IMDb CSV')
+  const [source, setSource] = useState<RatingSource>(target?.source ?? 'IMDb CSV')
   const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    if (!target) return
+    if (target.source) setSource(target.source)
+    if (target.focus === 'popular') {
+      requestAnimationFrame(() => {
+        const heading = document.getElementById('popular-movies-heading')
+        heading?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        heading?.focus({ preventScroll: true })
+      })
+    }
+  }, [target])
   const history = source === 'Nuvio' || source === 'Stremio'
   const rows = () => go('My rows')
   const update = () => setRevision((n) => n + 1)
@@ -33,7 +49,7 @@ export function Ratings({ quick }: { quick: QuickRatings }) {
       <div className="split ratings-split">
         <div className="panel stack">
           <div className="switch rating-sources">
-            {sources.map((item) => (
+            {ratingSources.map((item) => (
               <button
                 aria-pressed={source === item}
                 key={item}

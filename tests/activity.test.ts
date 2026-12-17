@@ -131,7 +131,7 @@ it('records private manifest install once without counting rows, and ignores pub
   expect((await h.catalog('for-you/skip=-1')).status).toBe(400)
   expect((await h.catalog('unknown')).status).toBe(404)
   await h.flush()
-  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'preparing', catalog_flags: 7 })
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'preparing', catalog_flags: 39 })
   expect((await h.post('revoke')).status).toBe(200)
   expect((await h.catalog()).status).toBe(404)
   expect(h.pending).toHaveLength(0)
@@ -330,7 +330,7 @@ it('checks a link without creating a signal and requires fresh delivery for anot
   await h.catalog('unknown')
   await h.flush()
   expect(await h.install()).toMatchObject({ outcome: 'served', rowAt: start + 2000 })
-  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'preparing', catalog_flags: 15 })
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'preparing', catalog_flags: 47 })
   h.clock.mockReturnValue(start + 3000)
   expect((await h.post('install', { linkFingerprint })).status).toBe(200)
   expect(await h.install()).toMatchObject({
@@ -352,6 +352,7 @@ it('checks a link without creating a signal and requires fresh delivery for anot
   expect(report.catalogActivity).toMatchObject({
     firstRecordedOutcome: 'preparing',
     recordedOutcomes: ['preparing', 'empty', 'failed', 'served'],
+    emptyRowTypes: ['optional'],
     currentLinkCheck: { rowAt: start + 4000 },
   })
   expect(JSON.stringify(report)).not.toContain(linkFingerprint)
@@ -370,7 +371,7 @@ it('checks a link without creating a signal and requires fresh delivery for anot
   expect(await h.install()).toMatchObject({ manifestAt: start + 4000, rowAt: null })
   await h.post('revoke')
   expect(await h.install()).toMatchObject({ manifestAt: null, rowAt: null, linkFingerprint: null })
-  expect(await h.outcomes()).toMatchObject({ catalog_flags: 15 })
+  expect(await h.outcomes()).toMatchObject({ catalog_flags: 47 })
 })
 
 it('separates pagination, first-page failures, empty replies and retries without inflating signups', async () => {
@@ -389,12 +390,12 @@ it('separates pagination, first-page failures, empty replies and retries without
   expect(h.pending).toHaveLength(0)
   await h.catalog('because')
   await h.flush()
-  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 6 })
+  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 38 })
   expect(await h.activity()).toEqual({ registered_day: first, ...empty })
   await Promise.all([h.catalog(), h.catalog(), h.catalog('because')])
   await h.flush()
   expect(await h.install()).toMatchObject({ outcome: 'served', rowAt: start })
-  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 14 })
+  expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 46 })
   expect(await h.activity()).toMatchObject({ first_row_day: first, row_days: 1 })
 })
 
@@ -407,7 +408,7 @@ it('keeps legacy gaps unknown and detects an empty-only first page even for a pr
   await h.publish()
   await h.catalog('because')
   await h.flush()
-  expect(await h.outcomes()).toEqual({ catalog_tracked: 0, catalog_first: 'empty', catalog_flags: 2 })
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 0, catalog_first: 'empty', catalog_flags: 34 })
   expect(await h.install()).toMatchObject({ outcome: 'empty', rowAt: null })
 })
 
@@ -442,4 +443,30 @@ it('records an internal catalog failure without exposing details or counting a d
   expect(await h.install()).toMatchObject({ outcome: 'failed', rowAt: null })
   expect(await h.outcomes()).toMatchObject({ catalog_first: 'failed', catalog_flags: 4 })
   expect(await h.activity()).toEqual({ registered_day: first, ...empty })
+})
+
+it('separates core and optional empty rows without extra writes on repeated empty hits', async () => {
+  const h = await setup()
+  await h.publish()
+  // Optional row (because) sets empty (2) + emptyOptional (32) = 34.
+  await h.catalog('because')
+  await h.flush()
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'empty', catalog_flags: 34 })
+  // A second optional empty row (hidden-gems) needs no extra write once optional empty is recorded.
+  const writes = h.counts.writes
+  await h.catalog('hidden-gems')
+  await h.flush()
+  expect(h.counts.writes).toBe(writes)
+  // Serving for-you sets served (8) -> 42.
+  await h.catalog('for-you')
+  await h.flush()
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'empty', catalog_flags: 42 })
+  // Core regional row (language) returning empty adds emptyCore (16) -> 58.
+  await h.catalog('language')
+  await h.flush()
+  expect(await h.outcomes()).toEqual({ catalog_tracked: 1, catalog_first: 'empty', catalog_flags: 58 })
+  const exported = (await (await h.request('/api/export', h.cookie)).json()) as {
+    catalogActivity: { emptyRowTypes: string[] }
+  }
+  expect(exported.catalogActivity.emptyRowTypes).toEqual(['core', 'optional'])
 })

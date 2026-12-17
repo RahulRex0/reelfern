@@ -71,7 +71,8 @@ summary:where(:hover) {
   outline: 3px solid #84d5ff;
   outline-offset: 4px;
 }
-#heading:focus {
+#heading:focus,
+#popular-movies-heading:focus {
   outline: none;
 }
 button,
@@ -516,6 +517,18 @@ button.cta {
 }
 .link-help {
   margin-top: 12px;
+}
+.setup-nudge {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+.setup-nudge-actions {
+  margin-top: 6px;
+}
+.setup-nudge-actions button {
+  min-height: 38px;
+  padding: 6px 14px;
+  font-size: 0.875rem;
 }
 .qr-wrap {
   display: flex;

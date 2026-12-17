@@ -41,13 +41,16 @@ export async function api<T>(path: string, payload?: unknown, csrf?: string): Pr
 
 export const views = ['Ratings', 'My rows', 'Install', 'Account'] as const
 export type View = (typeof views)[number]
+export const ratingSources = ['IMDb CSV', 'Nuvio', 'Stremio', 'Manual', 'IMDb profile', 'Trakt'] as const
+export type RatingSource = (typeof ratingSources)[number]
+export type GoOptions = { source?: RatingSource; focus?: 'popular' }
 interface Context {
   status: Status
   busy: boolean
   ratingWrites: RefObject<Promise<void>>
   manifest: string
   remember: (value: string) => void
-  go: (view: View) => void
+  go: (view: View, options?: GoOptions) => void
   run: (operation: () => Promise<void>, message?: string) => Promise<void>
   signOut: () => void
   reload: () => void

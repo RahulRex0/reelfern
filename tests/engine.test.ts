@@ -14,7 +14,7 @@ import {
   type Vector,
 } from '../src/engine'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { defaults, type Movie } from '../src/shared/types'
+import { defaults, ROWS, type Movie } from '../src/shared/types'
 
 const now = Date.UTC(2026, 11, 14)
 const movies = (n: number, start = 1) => Array.from({ length: n }, (_, i) => fixtureMovie(start + i))
@@ -159,7 +159,7 @@ describe('Saved catalog selection', () => {
   const result = rank(a, candidates, examples, defaults, now)
   it('builds seven eligible rows with real, specific explanations', () => {
     expect(result.mode).toBe('personalized')
-    expect(Object.keys(result.rows)).toEqual(defaults.rows)
+    expect(Object.keys(result.rows)).toEqual(Object.keys(ROWS))
     expect(Object.values(result.rows).every((row) => row.length === 24)).toBe(true)
     expect(result.rows.language.every((movie) => movie.language === 'ml')).toBe(true)
     expect(result.rows['new-releases'].every((movie) => movie.release >= '2025-12-14')).toBe(true)
