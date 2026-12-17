@@ -56,7 +56,7 @@ async function installPage(page: Page, loading = false) {
     manifest,
     install,
   }
-  const calls = { reads: 0, starts: 0, addon: 0 }
+  const calls = { reads: 0, starts: 0, addon: 0, events: [] as string[], actions: [] as string[] }
   await page.route('**/a/**', (route) => {
     calls.addon++
     return route.abort()
@@ -66,11 +66,24 @@ async function installPage(page: Page, loading = false) {
     route.fulfill({ json: { movies: [], excluded: [], nextCursor: 0, hasMore: false } }),
   )
   await page.route('**/api/status', (route) => route.fulfill({ json: status }))
+  await page.route('**/api/journey', (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-csrf']).toBe(status.csrf)
+    const payload = request.postDataJSON()
+    expect(Object.keys(payload)).toEqual(['event'])
+    calls.events.push(payload.event)
+    // A dropped observation cannot prevent the user navigating setup.
+    return payload.event === 'open'
+      ? route.fulfill({ json: { ok: true } })
+      : route.fulfill({ status: 503, json: { error: 'Try later' } })
+  })
   await page.route('**/api/install', (route) => {
     const request = route.request()
     if (request.method() === 'POST') {
       expect(request.headers()['x-csrf']).toBe(status.csrf)
       expect(request.postDataJSON()).toMatchObject({ linkFingerprint })
+      calls.actions.push(request.postDataJSON().action)
       calls.starts++
       install.now += 1000
       install.startedAt = install.now
@@ -88,6 +101,30 @@ async function installPage(page: Page, loading = false) {
   await button(page, 'Install').click()
   return { status, calls, install }
 }
+
+test('Install records each exit while preparing rows just once', async ({ page }) => {
+  const { calls, status } = await installPage(page, true)
+  await expect.poll(() => calls.events).toEqual(['open'])
+  await button(page, 'My rows').click()
+  await expect.poll(() => calls.events).toEqual(['open', 'leftPreparing'])
+  await button(page, 'Install').click()
+  await expect(page.getByText('Preparing your TV link…')).toBeVisible()
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('pagehide'))
+    Reflect.deleteProperty(document, 'hidden')
+  })
+  await expect.poll(() => calls.events).toEqual(['open', 'leftPreparing', 'leftPreparing'])
+  status.preview = { 'for-you': [movie] }
+  await returning(page)
+  await expect(button(page, 'Copy link')).toBeVisible()
+  await button(page, 'Ratings').click()
+  await expect(page.getByRole('heading', { name: 'Your ratings' })).toBeVisible()
+  expect(calls.events).toEqual(['open', 'leftPreparing', 'leftPreparing'])
+  expect(calls.starts).toBe(0)
+  expect(calls.addon).toBe(0)
+})
 
 test('phone-sized Install waits for a usable movie, then keeps the link during refresh', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 })
@@ -164,6 +201,7 @@ test('phone-sized Install distinguishes preview, troubleshooting, actual deliver
   await expect(success).toBeVisible()
   await button(page, 'Check again').click()
   await expect.poll(() => calls.starts).toBe(2)
+  expect(calls.actions).toEqual(['copy', 'recheck'])
   await expect(waiting).toBeVisible()
   await expect(success).toHaveCount(0)
   expect(calls.addon).toBe(0)
@@ -248,6 +286,7 @@ test('both Open in app links start a check without the page requesting a catalog
     await expect(page.getByText('Waiting for your app', { exact: true })).toBeVisible()
   }
   expect(calls.starts).toBe(2)
+  expect(calls.actions).toEqual(['stremio', 'nuvio'])
   expect(calls.addon).toBe(0)
 })
 
@@ -338,4 +377,40 @@ test('Install hides the setup banner once ratings, history sync, Trakt, or perso
   await returning(page)
   await expect(banner).toHaveCount(0)
   await expect(page.locator('.stats')).toContainText('6 movie rows ready')
+})
+
+test('phone-sized saved add-on check reads only a separately approved service and never starts a TV request', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  const { status, calls } = await installPage(page)
+  const checks: unknown[] = []
+  await page.route('**/api/verify-addon', (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-csrf']).toBe(status.csrf)
+    const body = request.postDataJSON()
+    checks.push(body)
+    return route.fulfill({ json: { saved: body.source === 'stremio', checkedAt: Date.now() } })
+  })
+  const summary = page.getByText('Check saved add-ons (optional)', { exact: true })
+  await expect(summary).toHaveCount(0)
+  status.verifyRevision = 4
+  status.nuvio = { ...status.nuvio, enabled: true, name: 'Cinema' }
+  status.stremio = { ...status.stremio, enabled: true, name: 'Main' }
+  await returning(page)
+  await summary.click()
+  await expect(page.getByText(/ReelFern discards it/)).toBeVisible()
+  await fits(page)
+  expect(checks).toHaveLength(0)
+  await button(page, 'Allow one Stremio check').click()
+  await expect(page.getByText('TV link saved in Stremio')).toBeVisible()
+  expect(checks).toEqual([{ source: 'stremio', consent: true, linkFingerprint, revision: 4 }])
+  await button(page, 'Allow one Nuvio check').click()
+  await expect(page.getByText('Link missing from the synced Nuvio list')).toBeVisible()
+  await fits(page)
+  expect(checks[1]).toEqual({ source: 'nuvio', consent: true, linkFingerprint, revision: 4 })
+  expect(checks).toHaveLength(2)
+  expect(calls.addon).toBe(0)
+  expect(calls.starts).toBe(0)
 })

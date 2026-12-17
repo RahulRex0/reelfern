@@ -4,6 +4,51 @@ import type { InstallStatus } from '../shared/types'
 import { api, dateLabel, RequestError, useProfile } from './shared'
 
 type CheckState = InstallStatus | 'starting' | 'offline' | 'retry' | null
+type InstallAction = 'copy' | 'stremio' | 'nuvio' | 'recheck'
+
+// Observe the panel, independently of the TV link and its verification
+// component. A refresh or link change while the panel is visible isn't an exit.
+export function useInstallJourney(active: boolean, preparing: boolean) {
+  const {
+    status: { csrf, fixture },
+  } = useProfile()
+  const waiting = useRef(false)
+  const opened = useRef('')
+  useEffect(() => {
+    if (active) waiting.current = preparing
+  }, [active, preparing])
+  useEffect(() => {
+    if (!active || fixture) return
+    const report = (event: 'open' | 'leftPreparing') => {
+      void api('journey', { event }, csrf).catch(() => {
+        // Setup must still work offline. Allow an open retry on the next visit.
+        if (event === 'open' && opened.current === csrf) opened.current = ''
+      })
+    }
+    if (opened.current !== csrf) {
+      opened.current = csrf
+      report('open')
+    }
+    // Browsers can send visibilitychange followed by pagehide and unmount
+    // for the same departure. Record it once and re-arm on return.
+    let away = false
+    function leave() {
+      if (!away && waiting.current) report('leftPreparing')
+      away = true
+    }
+    function visibility() {
+      if (document.hidden) leave()
+      else away = false
+    }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', leave)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [active, csrf, fixture])
+}
 
 // Never request the private manifest or catalog here. Only actual add-on
 // requests should advance verification. Install remounts when the link changes.
@@ -11,7 +56,7 @@ export function useInstallCheck(enabled: boolean) {
   const { status, post, signOut, reload } = useProfile()
   const { linkFingerprint } = status
   const [state, setState] = useState<CheckState>(null)
-  const begin = useRef<(() => void) | null>(null)
+  const begin = useRef<((action: InstallAction) => void) | null>(null)
 
   useEffect(() => {
     if (!enabled || !linkFingerprint) {
@@ -24,10 +69,11 @@ export function useInstallCheck(enabled: boolean) {
     let timer: number
     let since = Date.now()
 
-    async function check(fresh = false) {
+    async function check(action?: InstallAction) {
       // A copy or new app launch supersedes any outstanding status read. A
       // delayed reply from the last installation cannot confirm this one.
-      if (starting || (!fresh && (document.hidden || retry))) return
+      const fresh = action !== undefined
+      if (!fresh && (starting || document.hidden || retry)) return
       const current = ++generation
       window.clearTimeout(timer)
       if (fresh) {
@@ -37,7 +83,7 @@ export function useInstallCheck(enabled: boolean) {
       }
       try {
         const next = fresh
-          ? await post<InstallStatus>('install', { linkFingerprint })
+          ? await post<InstallStatus>('install', { linkFingerprint, action })
           : await api<InstallStatus>('install')
         if (current !== generation) return
         if (next.linkFingerprint !== linkFingerprint) {
@@ -58,7 +104,7 @@ export function useInstallCheck(enabled: boolean) {
         setState(fresh ? 'retry' : 'offline')
         if (fresh) return
       } finally {
-        if (fresh) starting = false
+        if (fresh && current === generation) starting = false
       }
       const age = Date.now() - since
       if (!document.hidden) {
@@ -74,7 +120,7 @@ export function useInstallCheck(enabled: boolean) {
       }
     }
 
-    begin.current = () => void check(true)
+    begin.current = (action) => void check(action)
     void check()
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
@@ -85,7 +131,7 @@ export function useInstallCheck(enabled: boolean) {
     }
   }, [enabled, linkFingerprint, post, reload, signOut])
 
-  return { state, start: () => begin.current?.() }
+  return { state, start: (action: InstallAction) => begin.current?.(action) }
 }
 
 const issues = {
@@ -145,7 +191,7 @@ export function DeliveryStatus({ state, start }: ReturnType<typeof useInstallChe
         )}
       </div>
       {(!!delivered || state === 'retry') && (
-        <button type="button" onClick={start}>
+        <button type="button" onClick={() => start('recheck')}>
           Check again
         </button>
       )}

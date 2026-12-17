@@ -116,6 +116,7 @@ export interface InstallStatus {
 }
 
 export interface Status {
+  verifyRevision?: number
   install: InstallStatus
   csrf: string
   fixture: boolean

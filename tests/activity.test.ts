@@ -6,6 +6,7 @@ import type { InstallStatus, Status } from '../src/shared/types'
 import worker from '../src/worker'
 import { meter } from './meter'
 import { startCheck } from '../src/server/install'
+import { unlinkHistory } from '../src/server/history'
 import type { Profile } from '../src/server/common'
 
 const origin = 'http://localhost'
@@ -79,6 +80,9 @@ async function setup(fixture = false) {
     post,
     catalog,
     activity,
+    journey: async () =>
+      ((await (await request('/api/export', cookie)).json()) as { installJourney: Record<string, unknown> })
+        .installJourney,
     install: async () => (await (await request('/api/install', cookie)).json()) as InstallStatus,
     outcomes: () =>
       sql(env, 'SELECT catalog_tracked,catalog_first,catalog_flags FROM profiles WHERE id=?', id).first(),
@@ -176,7 +180,7 @@ it('records a nonempty response through waitUntil once per UTC day, even with co
   expect(await h.activity()).toMatchObject({ first_row_day: first, last_row_day: first + 1, row_days: 3 })
 })
 
-it('keeps exactly 30 activity bits and preserves the first observed day after long gaps', async () => {
+it('keeps the latest day and 30 prior activity bits, including across long gaps', async () => {
   const h = await setup()
   await h.publish()
   await sql(env, 'UPDATE profiles SET registered_day=NULL WHERE id=?', h.id).run()
@@ -184,8 +188,8 @@ it('keeps exactly 30 activity bits and preserves the first observed day after lo
     [0, 1],
     [2, 5],
     [29, 2 ** 29 + 2 ** 27 + 1],
-    [30, 2 ** 28 + 3],
-    [60, 1],
+    [30, 2 ** 30 + 2 ** 28 + 3],
+    [60, 2 ** 30 + 1],
     [129, 1],
   ]) {
     h.clock.mockReturnValue(start + day * offset)
@@ -198,6 +202,136 @@ it('keeps exactly 30 activity bits and preserves the first observed day after lo
       last_row_day: first + offset,
       row_days: bits,
     })
+  }
+})
+
+it('reactivates after fourteen complete missed UTC dates and only updates the latest return', async () => {
+  const h = await setup()
+  await h.publish()
+  for (const [offset, expected] of [
+    [0, null],
+    [14, null],
+    [29, 29],
+    [30, 29],
+    [50, 50],
+  ] as const) {
+    h.clock.mockReturnValue(start + day * offset)
+    await h.catalog()
+    await h.flush()
+    expect(
+      await sql(env, 'SELECT reactivated_day FROM profiles WHERE id=?', h.id).first('reactivated_day'),
+    ).toBe(expected === null ? null : first + expected)
+  }
+  // The original web session has expired, but the TV link stays usable.
+  const recovered = await h.request('/api/recover', '', { key: h.key })
+  const cookie = recovered.headers.get('Set-Cookie')?.split(';')[0] ?? ''
+  expect(await (await h.request('/api/export', cookie)).json()).toMatchObject({
+    activityUTC: { lastReactivated: '2027-02-03' },
+    installJourney: { registeredAt: start, firstRowAt: start, firstRecordedManifestAt: null },
+  })
+})
+
+it('records signed-in Install events once, remembers the first exit and keeps them out of delivery counts', async () => {
+  const h = await setup()
+  const { linkFingerprint } = await h.current()
+  const opened = { event: 'open' }
+  expect((await h.request('/api/journey', '', opened)).status).toBe(401)
+  expect((await h.request('/api/journey', h.cookie, opened)).status).toBe(403)
+  expect((await h.post('journey', { event: 'served' })).status).toBe(400)
+  expect((await h.post('install', { linkFingerprint, action: 'other' })).status).toBe(400)
+  expect((await h.post('install', { linkFingerprint: 'old', action: 'copy' })).status).toBe(409)
+  h.clock.mockReturnValue(start + 200)
+  expect((await h.post('journey', opened)).status).toBe(200)
+  const writes = h.counts.writes
+  h.clock.mockReturnValue(start + 500)
+  await h.post('journey', opened)
+  expect(h.counts.writes).toBe(writes)
+  await h.post('journey', { event: 'leftPreparing' })
+  const exitWrites = h.counts.writes
+  h.clock.mockReturnValue(start + 600)
+  await h.post('journey', { event: 'leftPreparing' })
+  expect(h.counts.writes).toBe(exitWrites)
+  expect(await h.install()).toMatchObject({ startedAt: null, manifestAt: null, rowAt: null })
+  for (const action of ['recheck', undefined]) {
+    expect((await h.post('install', { linkFingerprint, action })).status).toBe(200)
+  }
+  expect(await h.journey()).toMatchObject({
+    registeredAt: start,
+    firstInstallTabAt: start + 200,
+    firstLeftWhilePreparingAt: start + 500,
+    firstLinkCopyAt: null,
+    firstOpenInStremioAt: null,
+    firstOpenInNuvioAt: null,
+  })
+  for (const [i, action] of ['copy', 'stremio', 'nuvio', 'copy', 'recheck'].entries()) {
+    h.clock.mockReturnValue(start + 1000 + i)
+    expect((await h.post('install', { linkFingerprint, action })).status).toBe(200)
+  }
+  expect(await h.activity()).toEqual({ registered_day: first, ...empty })
+  expect(await h.journey()).toMatchObject({
+    firstLinkCopyAt: start + 1000,
+    firstOpenInStremioAt: start + 1001,
+    firstOpenInNuvioAt: start + 1002,
+    firstRecordedManifestAt: null,
+    firstRowAt: null,
+  })
+  h.clock.mockReturnValue(start + 2000)
+  await h.request(h.manifest)
+  await h.flush()
+  expect(await h.journey()).toMatchObject({ firstRecordedManifestAt: start + 2000, firstRowAt: null })
+  await h.publish()
+  h.clock.mockReturnValue(start + 3000)
+  await h.catalog()
+  await h.flush()
+  const previous = await h.journey()
+  expect(previous.firstRowAt).toBe(start + 3000)
+  const renewed = (await (await h.post('rotate')).json()) as { manifest: string }
+  h.clock.mockReturnValue(start + 4000)
+  await h.request(renewed.manifest)
+  await h.flush()
+  expect(await h.journey()).toEqual(previous)
+})
+
+it('never converts earlier deliveries to precise signup durations or records fixture journeys', async () => {
+  const h = await setup()
+  await sql(env, 'UPDATE profiles SET registered_at=NULL,first_row_day=? WHERE id=?', first - 1, h.id).run()
+  await h.publish()
+  await h.catalog()
+  await h.flush()
+  expect(await h.journey()).toMatchObject({ registeredAt: null, firstRowAt: null })
+  const demo = await setup(true)
+  const { linkFingerprint } = await demo.current()
+  await demo.post('journey', { event: 'open' })
+  await demo.post('journey', { event: 'leftPreparing' })
+  await demo.post('install', { action: 'copy', linkFingerprint })
+  expect(await demo.journey()).toMatchObject({
+    registeredAt: null,
+    firstInstallTabAt: null,
+    firstLinkCopyAt: null,
+    firstLeftWhilePreparingAt: null,
+  })
+})
+
+it('removes saved-list check results on disconnect and TV link replacement or revocation', async () => {
+  const h = await setup()
+  const save = () =>
+    sql(env, 'UPDATE profiles SET verified_stremio=?,verified_nuvio=? WHERE id=?', start, -start, h.id).run()
+  await save()
+  expect((await h.journey()).currentLinkVerification).toEqual({
+    stremio: { found: true, checkedAt: start },
+    nuvio: { found: false, checkedAt: start },
+  })
+  await unlinkHistory(env, String(h.id), 'nuvio')
+  expect((await h.journey()).currentLinkVerification).toEqual({
+    stremio: { found: true, checkedAt: start },
+    nuvio: null,
+  })
+  await unlinkHistory(env, String(h.id), 'stremio')
+  expect((await h.journey()).currentLinkVerification).toEqual({ stremio: null, nuvio: null })
+  for (const endpoint of ['rotate', 'revoke']) {
+    await save()
+    expect((await h.post(endpoint)).status).toBe(200)
+    expect((await h.journey()).currentLinkVerification).toEqual({ stremio: null, nuvio: null })
   }
 })
 

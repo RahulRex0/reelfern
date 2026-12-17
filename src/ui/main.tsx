@@ -32,6 +32,7 @@ import { Ratings } from './ratings'
 import { useQuickRatings } from './quick-ratings'
 import { Rows } from './rows'
 import { Account, Install, preparingLink, readyRows } from './access'
+import { useInstallJourney } from './install-check'
 import './style.css'
 
 const storageKey = 'reelfern-manifest'
@@ -408,12 +409,17 @@ function App() {
             Editing a score replaces its screen label. Undoing the rating removes the label.
           </p>
           <p>
-            To measure usage, ReelFern saves the dates you joined, first fetched your private add-on manifest,
-            and first and last received movie rows, plus up to 30 days of activity ending on the last such
-            date. ReelFern also records the first observed movie row request outcome and which outcomes have
-            occurred, including empty rows and errors. To check delivery, it keeps times for the current TV
-            link’s check, link opening, row request and movie delivery. These events can include automatic
-            loads and exclude device IDs, movie titles and playback.
+            To measure setup, ReelFern saves when you join, first open Install, copy your link or use each app
+            button. It also records the first time you left or hid Install while the link was loading. If you
+            choose to check an app’s saved add-ons, ReelFern keeps the latest result and time for the current
+            link.
+          </p>
+          <p>
+            ReelFern records the first private manifest request, first movie row delivery, up to 31 days of
+            activity ending on the latest delivery and the last return after 14 inactive days. It keeps the
+            first request outcome, which outcomes occurred, and times for the current link check, manifest,
+            request outcome and delivery. Automatic loads can count. Usage data excludes device IDs, movie
+            titles and playback.
           </p>
           <p>
             You can export or delete your profile from Account. This catalog add-on leaves playback to your
@@ -640,6 +646,7 @@ function Dashboard({
   const quick = useQuickRatings()
   const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
   const preparing = view === 'Install' && preparingLink(status)
+  useInstallJourney(view === 'Install', preparing)
   const available = readyRows(status)
   const totalRows = status.preferences.rows.length
   return (

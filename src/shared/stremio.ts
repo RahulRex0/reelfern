@@ -4,6 +4,7 @@ const methods = {
   login: 'login',
   profile: 'premiumPrefs/authenticateProfile',
   user: 'getUser',
+  addons: 'addonCollectionGet',
   meta: 'datastoreMeta',
   get: 'datastoreGet',
 } as const
@@ -97,7 +98,7 @@ export async function stremioRequest(
       0,
       body.authKey == null ? 'stremio:session:missing_key' : 'stremio:session:invalid_key',
     )
-  const stage = method === 'login' || method === 'profile' ? 'link' : method
+  const stage = method === 'login' || method === 'profile' || method === 'addons' ? 'link' : method
   const signal = AbortSignal.timeout(10000)
   let received = false
   try {
@@ -123,7 +124,7 @@ export async function stremioRequest(
     }
     const data = await readResult(
       response,
-      method === 'meta' || method === 'get' ? 1024 * 1024 : 256 * 1024,
+      method === 'meta' || method === 'get' || method === 'addons' ? 1024 * 1024 : 256 * 1024,
       stage,
     )
     if (data.error) {

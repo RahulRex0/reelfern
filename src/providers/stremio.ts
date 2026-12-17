@@ -123,11 +123,25 @@ function parseItem(value: unknown, expected: ReadonlySet<string>): StremioEvent 
   return { id, modified, movie: true, watched, watchedAt }
 }
 
-/** Revalidate the session, read the modification index, then request bounded changed ID groups only. */
-export async function resumeStremio(env: Env, owner: string, sealed: string) {
+async function verifiedKey(env: Env, owner: string, sealed: string) {
   const { authKey, profileId, parent } = await open(await key(env), owner, sealed)
   const current = await verify(authKey, profileId)
   if (parent !== current.parent) throw new StremioError('credentials', 0, 'stremio:user:parent_mismatch')
+  return authKey
+}
+
+// The optional check uses the linked profile's own key. Never request an
+// update of the collection or enumerate other profiles' add-ons.
+export async function stremioAddons(env: Env, owner: string, sealed: string) {
+  const authKey = await verifiedKey(env, owner, sealed)
+  const { addons } = stremioRecord(await stremioRequest('addons', { authKey, update: false }))
+  if (!Array.isArray(addons)) throw new StremioError('incomplete')
+  return addons.map((addon) => stremioRecord(addon).transportUrl)
+}
+
+/** Revalidate the session, read the modification index, then request bounded changed ID groups only. */
+export async function resumeStremio(env: Env, owner: string, sealed: string) {
+  const authKey = await verifiedKey(env, owner, sealed)
   const collection = { authKey, collection: 'libraryItem' }
   return {
     async meta(): Promise<StremioMeta[]> {

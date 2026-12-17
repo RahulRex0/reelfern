@@ -3,6 +3,7 @@ import {
   nuvioRecord,
   nuvioRequest,
   type NuvioSessionCode,
+  readNuvioAddons,
   readProfiles,
   validToken,
 } from '../shared/nuvio'
@@ -118,6 +119,18 @@ export async function connectNuvio(env: Env, owner: string, access: string, refr
     sealed: await seal(key, owner, { user, id, index, access, refresh, expires: expiry(access) }),
     name,
   }
+}
+
+// Verification may read a valid session but must never race a background
+// sync for its single-use refresh token or read a different profile's list.
+export async function nuvioAddons(env: Env, owner: string, sealed: string) {
+  const { user, index, id, access, expires } = await open(await encryptionKey(env), owner, sealed)
+  if (!(expires > Date.now())) throw new NuvioError('credentials')
+  const current = await selected(access, index)
+  if (current.user !== user || current.id !== id) throw new NuvioError('credentials')
+  if (current.lock) throw current.lock
+  if (index !== 1 && current.usesPrimaryAddons !== false) return null
+  return readNuvioAddons(access, user, index)
 }
 
 function isCursor(n: unknown): n is number {

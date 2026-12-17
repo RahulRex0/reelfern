@@ -210,6 +210,7 @@ export async function readProfiles(access: string) {
       id,
       name,
       profile_index: index,
+      uses_primary_addons,
       pin_enabled,
       pin_locked_until,
     } = nuvioRecord(value)
@@ -232,10 +233,40 @@ export async function readProfiles(access: string) {
     seen.add(index)
     ids.add(id)
     const lock = profileLock(pin_enabled, pin_locked_until)
-    return { user, id, index, name, locked: !!lock, lock }
+    return { user, id, index, name, locked: !!lock, lock, usesPrimaryAddons: uses_primary_addons }
   })
   if (rows.some((row) => row.user !== rows[0].user)) throw new NuvioError('incomplete')
   return rows
+}
+
+// Read only the linked slot. No add-on URL or private token is sent in a
+// query. A partial PostgREST response cannot establish an absent install.
+export async function readNuvioAddons(access: string, user: string, index: number) {
+  if (!validToken(access) || !Number.isInteger(index) || index < 1 || index > 6)
+    throw new NuvioError('credentials')
+  const url = `${origin}/rest/v1/addons?select=user_id,profile_id,url&profile_id=eq.${index}`
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: { apikey: publishable, Authorization: `Bearer ${access}`, Prefer: 'count=exact' },
+    credentials: 'omit',
+    redirect: 'manual',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10_000),
+  })
+  if (response.status !== 200) {
+    await response.body?.cancel()
+    throw new NuvioError('incomplete')
+  }
+  const rows = await json(response, 512 * 1024)
+  if (!Array.isArray(rows)) throw new NuvioError('incomplete')
+  const range = rows.length ? `0-${rows.length - 1}/${rows.length}` : '*/0'
+  if (response.headers.get('content-range') !== range) throw new NuvioError('incomplete')
+  return rows.map((row) => {
+    const item = nuvioRecord(row)
+    if (item.user_id !== user || item.profile_id !== index) throw new NuvioError('incomplete')
+    return item.url
+  })
 }
 
 /** Browser only. Passwords go directly to Nuvio and never enter the returned session. */

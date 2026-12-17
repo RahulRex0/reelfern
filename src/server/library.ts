@@ -424,7 +424,9 @@ export async function exportData(env: Env, p: string) {
       env,
       `SELECT preferences,registered_day,installed_day,first_row_day,last_row_day,row_days,
         catalog_tracked,catalog_first,catalog_flags,install_started_at,install_manifest_at,
-        install_attempt_at,install_outcome,install_row_at FROM profiles WHERE id=?`,
+        install_attempt_at,install_outcome,install_row_at,registered_at,journey_open_at,
+        journey_copy_at,journey_stremio_at,journey_nuvio_at,journey_manifest_at,journey_row_at,
+        journey_left_at,reactivated_day,verified_stremio,verified_nuvio FROM profiles WHERE id=?`,
       p,
     ),
     sql(
@@ -445,6 +447,7 @@ export async function exportData(env: Env, p: string) {
     | undefined
   check(profileRow, 'Session expired.', 401)
   const date = (d: number | null) => (d == null ? null : new Date(d * 86400000).toISOString().slice(0, 10))
+  const verification = (at: number | null) => (at == null ? null : { checkedAt: Math.abs(at), found: at > 0 })
   return Response.json(
     {
       ratings: parts[0].results,
@@ -452,6 +455,20 @@ export async function exportData(env: Env, p: string) {
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
       preferences: JSON.parse(profileRow.preferences),
+      installJourney: {
+        registeredAt: profileRow.registered_at,
+        firstInstallTabAt: profileRow.journey_open_at,
+        firstLinkCopyAt: profileRow.journey_copy_at,
+        firstOpenInStremioAt: profileRow.journey_stremio_at,
+        firstOpenInNuvioAt: profileRow.journey_nuvio_at,
+        firstLeftWhilePreparingAt: profileRow.journey_left_at,
+        firstRecordedManifestAt: profileRow.journey_manifest_at,
+        firstRowAt: profileRow.journey_row_at,
+        currentLinkVerification: {
+          stremio: verification(profileRow.verified_stremio),
+          nuvio: verification(profileRow.verified_nuvio),
+        },
+      },
       catalogActivity: {
         trackedFromFirstSignal: Boolean(profileRow.catalog_tracked),
         firstRecordedOutcome: profileRow.catalog_first,
@@ -474,7 +491,8 @@ export async function exportData(env: Env, p: string) {
         installed: date(profileRow.installed_day),
         firstRowServed: date(profileRow.first_row_day),
         lastRowServed: date(profileRow.last_row_day),
-        recentDays: Array.from({ length: 30 }, (_, i) =>
+        lastReactivated: date(profileRow.reactivated_day),
+        recentDays: Array.from({ length: 31 }, (_, i) =>
           profileRow.last_row_day != null && profileRow.row_days & (1 << i)
             ? date(profileRow.last_row_day - i)
             : null,

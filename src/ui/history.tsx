@@ -391,9 +391,10 @@ function Connect({ source, changed }: Props) {
             <p className="small">
               Connecting lets ReelFern store an encrypted {source} session for automatic sync.{' '}
               {source === 'Nuvio'
-                ? 'The session has account-wide access. ReelFern only reads profile details and your selected profile’s watch history.'
+                ? 'The session has account-wide access. Sync reads profile details and your selected profile’s watch history.'
                 : 'The session can access more than watch history. ReelFern reads your selected profile’s library to identify watched movies.'}{' '}
-              It never changes your {source} data.
+              ReelFern never changes your {source} data. Reading your saved add-ons requires separate
+              permission in Install.
             </p>
             <button type="submit" className="primary" disabled={busy || !selected}>
               <RefreshCw /> Connect &amp; sync

@@ -20,6 +20,16 @@ The add-on cannot see activity kept only on a device. Bookmarks and partial play
 
 The [ranking model](engine.md#how-watch-history-influences-a-pick) uses up to 40 distinct recent matched watches without a rating or hidden flag. An explicit score always wins for that movie. A movie watched in both services counts once in the model even though both services include it in their individual counts. Marking a movie watched manually excludes it without adding an inferred preference.
 
+### Check saved add-ons
+
+Connecting watch history never installs ReelFern. After installing your private TV link, you can check whether the linked service saved it. Open **Install → Check saved add-ons (optional)**, review the profile name and choose **Allow one Stremio check** or **Allow one Nuvio check**. This permission applies only to that lookup. You can skip it and still use recommendations and history sync.
+
+The Worker uses the linked session to verify the selected profile. It compares the current link against the profile’s [Stremio collection](https://github.com/Stremio/stremio-core/blob/development/src/types/api/request.rs#L72-L76) or [Nuvio synced list](https://github.com/NuvioMedia/NuvioTV/blob/dev/app/src/main/java/com/nuvio/tv/core/sync/AddonSyncService.kt#L79-L117). These lists may contain private links. ReelFern discards the list without opening the links or editing any add-ons. It saves the latest result and timestamp per service for aggregate installation counts. The check does not generate a movie delivery or a TV link request.
+
+- A match means this link was saved when you checked, even if the add-on was disabled. It cannot confirm playback or a particular device. A missing link can mean that the TV hasn’t synced yet.
+- For a Nuvio profile sharing the main profile’s add-ons, check the main profile directly in Nuvio. ReelFern only reads the selected profile. If your session has expired, choose **Refresh**, let history sync finish and try again.
+- A failed check leaves the previous result unchanged. Disconnect the service under **Ratings** to clear its result. Replacing or revoking the TV link clears both results. You can also export these results or delete your profile under **Account**.
+
 ### Facebook and Stremio Link
 
 In **Ratings → Stremio**, choose **Use Stremio Link → Open Stremio**. Select **Login with Facebook** on [Stremio’s sign-in page](https://www.stremio.com/login) if prompted and approve the device link. Return to the original tab and select **Check Stremio sign-in**. Check the masked account hint if available, choose the right profile and press **Connect & sync**. Never type your Facebook password into ReelFern.

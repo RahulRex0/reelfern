@@ -22,7 +22,8 @@ import {
 import { dirty, edit, exportData, ingest, library } from './library'
 import { dispatch } from './jobs'
 import { historyStatus, historyStatusQuery, linkHistory, recheckNuvioPin, unlinkHistory } from './history'
-import { installStatus, startCheck, type InstallRecord } from './install'
+import { installStatus, recordJourney, startCheck, type InstallRecord } from './install'
+import { verifyAddon } from './verify-addon'
 import { pickPage } from './catalog'
 import { popular } from './popular'
 
@@ -105,6 +106,7 @@ async function status(env: Env, p: Profile & InstallRecord, csrf: string, origin
     mode: p.mode,
     favorite: p.favorite ?? undefined,
     install: installStatus(p),
+    verifyRevision: p.revision,
     hasLink: !!p.token,
     linkFingerprint: p.token?.slice(0, 16) ?? null,
     manifest: p.link_token ? manifest(origin, p.link_token) : undefined,
@@ -238,7 +240,8 @@ export async function api(req: Request, env: Env, url: URL) {
       id = crypto.randomUUID()
       await sql(
         env,
-        'INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day,catalog_tracked) VALUES(?,?,?,?,?,?,?,?,1)',
+        `INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day,registered_at,catalog_tracked)
+         VALUES(?,?,?,?,?,?,?,?,?,1)`,
         id,
         await digest(key),
         await digest(token),
@@ -247,6 +250,7 @@ export async function api(req: Request, env: Env, url: URL) {
         Number(fixture(env)),
         now,
         fixture(env) ? null : Math.floor(now / day),
+        fixture(env) ? null : now,
       ).run()
     } else {
       check(typeof b.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(b.key), 'Invalid recovery key.', 401)
@@ -308,20 +312,24 @@ export async function api(req: Request, env: Env, url: URL) {
     await sql(
       env,
       `UPDATE profiles SET token=?,link_token=?,install_started_at=NULL,install_manifest_at=NULL,
-         install_attempt_at=NULL,install_outcome=NULL,install_row_at=NULL WHERE id=?`,
+         install_attempt_at=NULL,install_outcome=NULL,install_row_at=NULL,
+         verified_stremio=NULL,verified_nuvio=NULL WHERE id=?`,
       token ? await digest(token) : null,
       token,
       p.id,
     ).run()
     return Response.json(token ? { manifest: manifest(url.origin, token) } : { ok: true })
   }
+  // Best-effort observations must not consume the profile editing budget.
+  if (path === '/api/journey') return recordJourney(env, p, b.event, now)
   const importing = path === '/api/import'
   check(
     await spend(env, (importing ? 'import:' : 'edit:') + p.id, importing ? 120 : 30, 60000),
     'Too many updates. Try again in a minute.',
     429,
   )
-  if (path === '/api/install') return startCheck(env, p, b.linkFingerprint, now)
+  if (path === '/api/verify-addon') return verifyAddon(env, p, b, url)
+  if (path === '/api/install') return startCheck(env, p, b.linkFingerprint, now, b.action)
   if (importing) {
     check(
       await spend(env, 'imports', importBudget, day),

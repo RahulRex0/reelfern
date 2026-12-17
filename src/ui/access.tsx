@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { Status } from '../shared/types'
 import { DeliveryStatus, useInstallCheck } from './install-check'
+import { VerifyAddon } from './verify-addon'
 import { qrMatrix } from './qr'
 import { dateLabel, Secret, useProfile } from './shared'
 
@@ -182,7 +183,7 @@ export function Install() {
                   value={manifest}
                   copy="Copy link"
                   masked={false}
-                  onCopied={delivery.start}
+                  onCopied={() => delivery.start('copy')}
                 />
                 <p className="small">
                   {qr
@@ -238,7 +239,11 @@ export function Install() {
             <li>Reopen Stremio on Android TV. Check Home for your movie rows.</li>
           </ol>
           {ready && (
-            <a className="button" href={manifest.replace('https:', 'stremio:')} onClick={delivery.start}>
+            <a
+              className="button"
+              href={manifest.replace('https:', 'stremio:')}
+              onClick={() => delivery.start('stremio')}
+            >
               Open in Stremio
             </a>
           )}
@@ -260,12 +265,17 @@ export function Install() {
             <li>Reopen Nuvio on Android TV and check for ReelFern on the same profile.</li>
           </ol>
           {ready && (
-            <a className="button" href={manifest.replace('https:', 'nuvio:')} onClick={delivery.start}>
+            <a
+              className="button"
+              href={manifest.replace('https:', 'nuvio:')}
+              onClick={() => delivery.start('nuvio')}
+            >
               Open in Nuvio
             </a>
           )}
         </section>
       </div>
+      {ready && <VerifyAddon />}
       <p className="small">
         ReelFern recommends movies only (TV series are not included yet). Keep your existing playback
         providers installed.

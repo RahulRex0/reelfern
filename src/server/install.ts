@@ -14,6 +14,17 @@ export type InstallRecord = {
   catalog_flags: number
   catalog_first: CatalogOutcome | null
   catalog_tracked: number
+  registered_at: number | null
+  journey_open_at: number | null
+  journey_left_at: number | null
+  journey_copy_at: number | null
+  journey_stremio_at: number | null
+  journey_nuvio_at: number | null
+  journey_manifest_at: number | null
+  journey_row_at: number | null
+  reactivated_day: number | null
+  verified_stremio: number | null
+  verified_nuvio: number | null
 }
 
 type CheckRecord = Pick<
@@ -34,14 +45,48 @@ export function installStatus(p: CheckRecord): InstallStatus {
   }
 }
 
+// Signed-in setup UI only. A page visit or departure never starts a check,
+// makes a TV request, or changes the profile's recommendation revision.
+export async function recordJourney(env: Env, p: Profile & InstallRecord, event: unknown, now: number) {
+  check(event === 'open' || event === 'leftPreparing', 'Unknown Install event.')
+  // One write per milestone even when a tab is repeatedly hidden or closed.
+  if (!p.fixture && (event === 'open' ? p.journey_open_at : p.journey_left_at) == null) {
+    await sql(
+      env,
+      event === 'open'
+        ? 'UPDATE profiles SET journey_open_at=?1 WHERE id=?2 AND fixture=0 AND journey_open_at IS NULL'
+        : `UPDATE profiles SET journey_left_at=?1
+           WHERE id=?2 AND fixture=0 AND journey_left_at IS NULL`,
+      now,
+      p.id,
+    ).run()
+  }
+  return Response.json({ ok: true })
+}
+
 // An explicit copy/open starts a fresh check, never a synthetic TV request.
 // Opening an app can trigger a request while the POST is still being processed.
 // Preserve those new receipts, but discard any from before this check.
-export async function startCheck(env: Env, p: Profile, fingerprint: unknown, now: number) {
+export async function startCheck(
+  env: Env,
+  p: Profile,
+  fingerprint: unknown,
+  now: number,
+  action: unknown = 'recheck',
+) {
+  check(
+    action === 'copy' || action === 'stremio' || action === 'nuvio' || action === 'recheck',
+    'Unknown Install action.',
+  )
   check(p.token && fingerprint === p.token.slice(0, 16), 'Your TV link changed. Refresh and try again.', 409)
+  // Older clients and Check again perform verification only. Never infer
+  // a specific install button from a profile's connected history source.
+  const firstAction =
+    action === 'recheck' || p.fixture ? '' : `journey_${action}_at=coalesce(journey_${action}_at,?1),`
   const updated = await sql(
     env,
     `UPDATE profiles SET install_started_at=?1,
+       ${firstAction}
        install_manifest_at=CASE WHEN install_manifest_at>?1 THEN install_manifest_at END,
        install_attempt_at=CASE WHEN install_attempt_at>?1 THEN install_attempt_at END,
        install_outcome=CASE WHEN install_attempt_at>?1 THEN install_outcome END,
@@ -62,7 +107,10 @@ export async function startCheck(env: Env, p: Profile, fingerprint: unknown, now
 export function observe(
   env: Env,
   p: Pick<Profile, 'id' | 'last_row_day' | 'token'> &
-    Pick<InstallRecord, 'catalog_flags' | 'install_manifest_at' | 'install_row_at' | 'install_outcome'>,
+    Pick<
+      InstallRecord,
+      'catalog_flags' | 'install_manifest_at' | 'install_row_at' | 'install_outcome' | 'journey_manifest_at'
+    >,
   event: CatalogOutcome | 'manifest',
   at: number,
   openingPage = true,
@@ -71,13 +119,14 @@ export function observe(
   if (env.FIXTURES) return
   const today = Math.floor(at / day)
   if (event === 'manifest') {
-    if (p.install_manifest_at != null) return
+    if (p.install_manifest_at != null && p.journey_manifest_at != null) return
     return sql(
       env,
       `UPDATE profiles SET installed_day=coalesce(installed_day,?1),
         catalog_tracked=CASE WHEN installed_day IS NULL THEN 1 ELSE catalog_tracked END,
-        install_manifest_at=?2
-       WHERE id=?3 AND token=?4 AND fixture=0 AND install_manifest_at IS NULL
+        journey_manifest_at=coalesce(journey_manifest_at,?2),
+        install_manifest_at=coalesce(install_manifest_at,?2)
+       WHERE id=?3 AND token=?4 AND fixture=0 AND (install_manifest_at IS NULL OR journey_manifest_at IS NULL)
          AND coalesce(install_started_at,0)<=?2`,
       today,
       at,
@@ -103,9 +152,11 @@ export function observe(
   const activity = served
     ? `
     installed_day=coalesce(installed_day,?6),
+    journey_row_at=CASE WHEN first_row_day IS NULL THEN ?2 ELSE journey_row_at END,
     first_row_day=coalesce(first_row_day,?6),
+    reactivated_day=CASE WHEN ?6-last_row_day>=15 THEN ?6 ELSE reactivated_day END,
     row_days=CASE WHEN last_row_day IS NULL OR last_row_day<?6
-      THEN ((row_days << min(30,?6-coalesce(last_row_day,?6))) & 1073741823) | 1 ELSE row_days END,
+      THEN ((row_days << min(31,?6-coalesce(last_row_day,?6))) & 2147483647) | 1 ELSE row_days END,
     last_row_day=max(coalesce(last_row_day,?6),?6),
     install_row_at=CASE WHEN ${received} THEN ?2 ELSE install_row_at END,`
     : ''

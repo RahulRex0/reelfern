@@ -153,6 +153,11 @@ export async function unlinkHistory(env: Env, profile: string, source: HistorySo
   await env.DB.batch([
     sql(env, 'DELETE FROM history_accounts WHERE profile=? AND source=?', profile, source),
     sql(env, 'DELETE FROM history_watches WHERE profile=? AND source=?', profile, source),
+    sql(
+      env,
+      `UPDATE profiles SET ${source === 'stremio' ? 'verified_stremio' : 'verified_nuvio'}=NULL WHERE id=?`,
+      profile,
+    ),
     dirty(env, profile),
   ])
 }

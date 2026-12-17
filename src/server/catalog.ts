@@ -80,7 +80,7 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   const profile = await sql(
     env,
     `SELECT id,token,preferences,active,mode,favorite,last_row_day,catalog_flags,
-      install_started_at,install_manifest_at,install_row_at,install_outcome
+      install_started_at,install_manifest_at,install_row_at,install_outcome,journey_manifest_at
      FROM profiles WHERE token=? AND fixture=?`,
     await digest(match[1]),
     Number(fixture(env)),

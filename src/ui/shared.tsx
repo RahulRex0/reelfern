@@ -18,6 +18,7 @@ export async function api<T>(path: string, payload?: unknown, csrf?: string): Pr
       method: payload === undefined ? 'GET' : 'POST',
       cache: 'no-store',
       credentials: 'same-origin',
+      keepalive: payload !== undefined && (path === 'journey' || path === 'install'),
       referrerPolicy: 'no-referrer',
       redirect: 'error',
       signal: AbortSignal.timeout(30000),
