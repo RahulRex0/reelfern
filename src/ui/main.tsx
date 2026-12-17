@@ -400,9 +400,9 @@ function App() {
           <summary>Privacy &amp; credits</summary>
           <p>
             ReelFern keeps ratings, watched and hidden IDs, preferences, source connections and generated rows
-            in Cloudflare D1. Your CSV stays on this device. Searching and matching send movie titles or IDs
-            to TMDB. Poster images load from TMDB. Anyone with a TV link can view the rows. Keep both your
-            link and recovery key private.
+            in Cloudflare D1. Your CSV or ZIP stays on this device. Only lists you select are saved with your
+            profile. Searching and matching send movie titles or IDs to TMDB. Poster images load from TMDB.
+            Anyone with a TV link can view the rows. Keep both your link and recovery key private.
           </p>
           <p>
             When you save a rating, ReelFern records which screen you used so we can count ratings by screen.
@@ -566,9 +566,9 @@ function Welcome({
             <em>Your next film.</em>
           </h1>
           <p>
-            Turn your IMDb ratings, Stremio, and Nuvio watch history into personal movie rows on your TV.
-            Already-watched films stay hidden, every pick explains why it fits, and catalogs focus on movies
-            only (TV series are not included yet).
+            Turn your IMDb or Letterboxd ratings and Stremio or Nuvio watch history into personal movie rows
+            on your TV. Already-watched films stay hidden, every pick explains why it fits, and catalogs focus
+            on movies only (TV series are not included yet).
           </p>
           <button className="primary cta" type="button" disabled={busy} onClick={() => enter()}>
             Create profile {busy ? <LoaderCircle className="spin" /> : <ArrowRight />}
@@ -588,7 +588,7 @@ function Welcome({
         <div>
           <Upload />
           <h2>Import or connect history</h2>
-          <p>Drop your IMDb CSV or link Stremio (including Facebook login) and Nuvio watch history.</p>
+          <p>Import a Letterboxd ZIP or IMDb CSV, or link Stremio and Nuvio watch history.</p>
         </div>
         <div>
           <Star />

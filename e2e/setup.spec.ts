@@ -842,3 +842,80 @@ async function rapidRatings(page: Page) {
   await expect(score(failed)).toHaveValue('5')
   await expect(records.getByText(skipped, { exact: true })).toHaveCount(0)
 }
+
+test('phone-sized Letterboxd ZIP keeps reviews local, resumes matching and saves only selected data', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 780 })
+  await start(page)
+  await button(page, 'Letterboxd').click()
+  const tab = page.locator('.lb-import')
+  const file = tab.getByLabel('Choose Letterboxd ZIP')
+  await file.setInputFiles({
+    name: 'corrupt.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from('not an export'),
+  })
+  await expect(tab.getByRole('alert')).toContainText('ZIP')
+  const { ZipWriter, Uint8ArrayWriter, TextReader } = await import('@zip.js/zip.js/lib/zip-core-native.js')
+  const zip = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false })
+  const fields = 'Date,Name,Year,Letterboxd URI'
+  const film = '2025-03-03,Valley of Glass · 1,1990,https://boxd.it/A'
+  await zip.add('ratings.csv', new TextReader(`${fields},Rating\n${film},4.5`))
+  await zip.add(
+    'watched.csv',
+    new TextReader(`${fields}\n${film}\n2025-03-04,Correct manually,2004,https://boxd.it/B`),
+  )
+  await zip.add(
+    'diary.csv',
+    new TextReader(`${fields},Rating,Rewatch,Tags,Watched Date\n${film},4,Yes,private-tag,2025-03-01`),
+  )
+  await zip.add('reviews.csv', new TextReader('private-review'))
+  await zip.add(
+    'watchlist.csv',
+    new TextReader(`${fields}\n2025-03-04,A Moon in Transit · 2,1997,https://boxd.it/C`),
+  )
+  await zip.add(
+    'lists/favorites.csv',
+    new TextReader('Position,Name,Year,URL\n1,private-title,2001,https://boxd.it/Q'),
+  )
+  const requests: string[] = []
+  page.on('request', (req) => {
+    if (req.method() === 'POST') requests.push(req.postData() ?? '')
+  })
+  let calls = 0
+  await page.route('**/api/letterboxd/match', (route) => (++calls === 1 ? route.abort() : route.continue()))
+  await file.setInputFiles({
+    name: 'letterboxd-test.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(await zip.close()),
+  })
+  await expect(tab.getByText('Choose what to import')).toBeVisible()
+  await expect(tab.getByLabel(/Watchlist/)).not.toBeChecked()
+  await tab.getByLabel(/Watchlist/).check()
+  expect(calls).toBe(0)
+  await button(page, 'Match movies').click()
+  await button(page, 'Resume matching').click()
+  await expect(tab.getByText('2 matched · 1 unmatched')).toBeVisible()
+  expect(requests.join('')).not.toMatch(/score|watchedDate|2025-03|private-|boxd\.it/)
+  await fits(page)
+  await button(page, 'Find match').click()
+  await tab.getByLabel('Search by movie title or IMDb ID').fill('tt0000003')
+  await tab.getByRole('button', { name: 'Search', exact: true }).click()
+  await tab.getByRole('button', { name: /The Copper Tides/ }).click()
+  await expect(tab.getByText('3 matched · 0 unmatched')).toBeVisible()
+  await button(page, 'Import to ReelFern').click()
+  await expect(tab.getByRole('heading', { name: 'Letterboxd import complete' })).toBeVisible()
+  await page.locator('.library-tools').getByLabel('Show').selectOption('letterboxd')
+  await expect(page.locator('.library .record')).toHaveCount(2)
+  await expect(
+    page.locator('.library .record').filter({ hasText: 'Valley of Glass' }).locator('select'),
+  ).toHaveValue('9')
+  const data = await (await page.request.get('/api/export')).json()
+  expect(data.history).toHaveLength(2)
+  expect(data.history[0].watched_at).toBe(Date.parse('2025-03-01'))
+  expect(data.letterboxdLists).toEqual([{ name: 'Watchlist', watchlist: true, ids: ['tt0000002'] }])
+  expect(requests.join('')).not.toMatch(/private-|boxd\.it/)
+  await fits(page)
+  await remove(page)
+})

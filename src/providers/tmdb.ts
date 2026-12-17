@@ -222,6 +222,35 @@ export async function popularPage(env: Env, path: string, today: string): Promis
   return matches
 }
 
+// Keep the interactive search permissive, but never pick the highest-ranked
+// fuzzy result for a bulk import. Original titles matter for non-English films.
+export async function exactMovieIds(env: Env, title: string, year: number) {
+  const params = new URLSearchParams({
+    query: title,
+    primary_release_year: String(year),
+    include_adult: 'false',
+    page: '1',
+  })
+  const data = await get(env, `/search/movie?${params}`)
+  if (!data) return []
+  if (!Array.isArray(data.results)) throw new Error('Missing TMDB search results.')
+  // A partial page cannot establish uniqueness.
+  if (Number(data.total_pages) > 1 || Number(data.total_results) > data.results.length) return []
+  const normalize = (s: string) =>
+    s.normalize('NFC').trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ')
+  const key = normalize(title)
+  const ids = new Set<number>()
+  for (const entry of records(data.results)) {
+    if (entry.adult || entry.video || !validId(entry.id)) continue
+    const release = text(entry.release_date, 12)
+    if (!validRelease(release) || Number(release.slice(0, 4)) !== year) continue
+    if ([entry.title, entry.original_title].some((s) => typeof s === 'string' && normalize(s) === key))
+      ids.add(entry.id)
+  }
+  // Bound detail requests. Very common titles can still be selected by hand.
+  return ids.size <= 3 ? [...ids] : []
+}
+
 export async function searchMovies(env: Env, query: string): Promise<SearchResult[]> {
   const trimmed = query.trim().slice(0, 100)
   if (trimmed.length < 2) return []

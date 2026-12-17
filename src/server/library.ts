@@ -18,6 +18,7 @@ import {
   visible,
 } from './common'
 
+import { exportLetterboxdLists } from './letterboxd-lists'
 import { emptyRowBits, outcomeBits, type InstallRecord } from './install'
 
 const ratingOrigins = new Set(['popular', 'rows', 'manual', 'library'])
@@ -344,6 +345,7 @@ const filters = new Map([
   ['rated', 'l.score IS NOT NULL'],
   ['unrated', `l.kind='movie' AND l.score IS NULL AND (l.watched=1 OR ${synced})`],
   ['hidden', 'l.hidden=1'],
+  ['letterboxd', 'l.letterboxd=1'],
   ['nuvio', fromNuvio],
   ['stremio', fromStremio],
 ])
@@ -360,16 +362,18 @@ export async function library(env: Env, p: string, url: URL) {
       offset >= 0 &&
       (!ids || (ids.length <= 100 && ids.every((x) => tt.test(x)))),
   )
+  // Allow pre-1970 diary dates and preserve null when no date is known.
+  const unknownTime = -8640000000000000
   // The count and page share one D1 snapshot. Only allowlisted constants reach
   // SQL syntax. A single IMDb ID can have multiple watches across both services.
   const page = sql(
     env,
     `WITH entries AS (
-       SELECT l.id,l.kind,l.source,l.date,l.score,l.hidden,l.watched AS manualWatched,
+       SELECT l.id,l.kind,l.source,l.date,l.score,l.hidden,i.watched AS manualWatched,l.letterboxd,i.letterboxd_at AS diaryAt,
               ${fromNuvio} AS nuvio, ${fromStremio} AS stremio,
-              nullif(max(coalesce(i.watched_at,-1),coalesce((
+              nullif(max(coalesce(i.watched_at,${unknownTime}),coalesce(i.letterboxd_at,${unknownTime}),coalesce((
                 SELECT max(w.watched_at) FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id
-              ),-1)),-1) AS watchedAt,
+              ),${unknownTime})),${unknownTime}) AS watchedAt,
               json_extract(m.data,'$.name') AS name,
               (l.kind='movie' AND l.score IS NOT NULL AND m.data IS NULL) AS pending
        FROM library l JOIN items i ON i.profile=l.profile AND i.id=l.id
@@ -400,7 +404,8 @@ export async function library(env: Env, p: string, url: URL) {
       ...item,
       watched:
         item.kind === 'movie' &&
-        (item.score !== null || !!item.manualWatched || !!item.nuvio || !!item.stremio),
+        (item.score !== null || !!item.manualWatched || !!item.nuvio || !!item.stremio || !!item.letterboxd),
+      letterboxd: !!item.letterboxd,
       manualWatched: !!item.manualWatched,
       nuvio: !!item.nuvio,
       stremio: !!item.stremio,
@@ -412,7 +417,13 @@ export async function library(env: Env, p: string, url: URL) {
 }
 export async function exportData(env: Env, p: string) {
   const parts = await env.DB.batch<Record<string, unknown>>([
-    sql(env, 'SELECT id,score,source,date,kind FROM ratings WHERE profile=? ORDER BY id', p),
+    sql(
+      env,
+      `SELECT id,score,source,date,kind FROM ratings WHERE profile=?1
+      UNION ALL SELECT id,letterboxd_score,'letterboxd',letterboxd_date,'movie' FROM items
+      WHERE profile=?1 AND letterboxd_score IS NOT NULL ORDER BY id`,
+      p,
+    ),
     sql(
       env,
       `SELECT id,manual,manual_date,manual_origin,watched,watched_at,hidden
@@ -431,7 +442,9 @@ export async function exportData(env: Env, p: string) {
     ),
     sql(
       env,
-      'SELECT source,content_id,id,watched_at FROM history_watches WHERE profile=? ORDER BY watched_at DESC',
+      `SELECT source,content_id,id,watched_at FROM history_watches WHERE profile=?1
+       UNION ALL SELECT 'letterboxd',id,id,letterboxd_at FROM items WHERE profile=?1 AND letterboxd=1
+       ORDER BY watched_at DESC`,
       p,
     ),
   ])
@@ -452,6 +465,7 @@ export async function exportData(env: Env, p: string) {
     {
       ratings: parts[0].results,
       history: parts[4].results,
+      letterboxdLists: await exportLetterboxdLists(env, p),
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
       preferences: JSON.parse(profileRow.preferences),

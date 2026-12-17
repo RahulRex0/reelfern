@@ -128,17 +128,32 @@ export async function directorExamples(env: Env, p: string) {
 function watchQuery(env: Env, p: string) {
   return sql(
     env,
-    `SELECT m.data,w.watched_at FROM history_watches w JOIN movies m ON m.id=w.id
+    `WITH connected AS (
+     SELECT w.id,w.watched_at FROM history_watches w JOIN movies m ON m.id=w.id
      WHERE w.profile=? AND w.id IS NOT NULL AND m.data IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM items i WHERE i.profile=w.profile AND i.id=w.id
-                       AND (i.hidden=1 OR i.manual IS NOT NULL))
+                       AND (i.hidden=1 OR i.manual IS NOT NULL OR i.letterboxd_score IS NOT NULL))
        AND NOT EXISTS (SELECT 1 FROM ratings r WHERE r.profile=w.profile AND r.id=w.id)
        AND NOT EXISTS (SELECT 1 FROM history_watches newer INDEXED BY history_by_movie
                        WHERE newer.profile=w.profile AND newer.id=w.id
                          AND (newer.watched_at,newer.source,newer.content_id)>
                              (w.watched_at,w.source,w.content_id))
-     ORDER BY w.watched_at DESC,w.id LIMIT ?`,
+     ORDER BY w.watched_at DESC,w.id LIMIT ?
+    ), diary AS (
+     SELECT i.id,i.letterboxd_at watched_at FROM items i JOIN movies m ON m.id=i.id
+     WHERE i.profile=? AND i.letterboxd_at IS NOT NULL AND m.data IS NOT NULL
+       AND i.hidden=0 AND i.manual IS NULL AND i.letterboxd_score IS NULL
+       AND NOT EXISTS (SELECT 1 FROM ratings r WHERE r.profile=i.profile AND r.id=i.id)
+     ORDER BY i.letterboxd_at DESC,i.id LIMIT ?
+    ), recent AS (
+     SELECT id,max(watched_at) watched_at FROM (SELECT * FROM connected UNION ALL SELECT * FROM diary)
+     GROUP BY id ORDER BY watched_at DESC,id LIMIT ?
+    )
+    SELECT m.data,w.watched_at FROM recent w JOIN movies m ON m.id=w.id ORDER BY w.watched_at DESC,w.id`,
     p,
+    WATCH_WINDOW,
+    p,
+    WATCH_WINDOW,
     WATCH_WINDOW,
   )
 }
@@ -153,6 +168,7 @@ export function recentQuery(env: Env, p: string) {
       SELECT coalesce(w.id,m.id) AS id,w.watched_at FROM history_watches w
       LEFT JOIN movies m ON w.id IS NULL AND m.tmdb=w.tmdb AND m.data IS NOT NULL
       WHERE w.profile=? AND (w.id IS NOT NULL OR m.id IS NOT NULL)
+      UNION ALL SELECT id,letterboxd_at FROM items WHERE profile=? AND letterboxd_at IS NOT NULL
       UNION ALL SELECT id,watched_at FROM items WHERE profile=? AND watched=1 AND watched_at IS NOT NULL
     ) w GROUP BY 1
   ), seeds AS (
@@ -163,6 +179,7 @@ export function recentQuery(env: Env, p: string) {
   )
   SELECT m.data, CASE WHEN s.priority=1 THEN s.at END watched_at FROM seeds s JOIN movies m ON m.id=s.id AND m.data IS NOT NULL
     ORDER BY s.priority DESC,s.at DESC,s.id LIMIT 5`,
+    p,
     p,
     p,
     p,

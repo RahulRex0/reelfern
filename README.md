@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>ReelFern • Movie Recommendation Rows</strong><br>
-  Get picks for Stremio and Nuvio from your IMDb ratings or watch history. When you have both, your ratings take priority.
+  Get picks for Stremio and Nuvio from your Letterboxd or IMDb ratings and watch history. When you have both, your ratings take priority.
 </p>
 
 <p align="center">
@@ -37,10 +37,12 @@ ReelFern adds movie recommendations to your TV home screen. Your existing provid
 **Already using ReelFern?** Your existing TV link and dashboard still work. To open the same profile at [reelfern.me](https://reelfern.me/configure), select **Recover profile** and enter your recovery key. You can leave the add-on installed as it is.
 
 1. **[Create a profile](https://reelfern.me/configure).** It’s free and requires no email or API key. Save your recovery key in a password manager. You’ll see it only once, and it’s the only way to sign back in.
-2. **Add ratings.** In **Ratings → IMDb CSV**, choose your [IMDb ratings export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV), check the preview and confirm. You can also pick a score under **Rate popular movies** to advance immediately, or search for a title under **Manual**.
+2. **Add ratings.** Under **Ratings**, choose **Letterboxd** for a [Letterboxd ZIP](docs/sources.md#letterboxd) or **IMDb CSV** for an [IMDb ratings export](https://help.imdb.com/article/imdb/featured-content/ratings-faq/G67Y87TFYYP6TWAV). Review the matches and confirm. You can also **Rate popular movies** or search for a title under **Manual**.
 3. **Open My rows.** Hide movies, add up to four language or country rows and adjust **Exploration** for more variety. Reorder the rows with the arrows and select **Save preferences**.
 
 **Rate popular movies** starts with TMDB’s daily and weekly trends and mixes in popular films and older favorites. Your queue shuffles at midnight UTC (5:30 AM in India). Reloading keeps the day’s order. Movies you’ve rated, watched or hidden stay out once ReelFern matches them.
+
+**Use Letterboxd?** On a desktop browser, [export your account](https://letterboxd.com/settings/data/) and choose the ZIP in **Ratings → Letterboxd**. Select ratings, unrated watches or both. You can also add your watchlist and selected lists as TV rows. Select **Match movies**, review the results and import. Repeat with a fresh ZIP for updates.
 
 **Prefer watch history?** You can skip ratings. Under **Ratings**, choose **Stremio** or **Nuvio**, sign in and select your TV profile. **Connect & sync** shares a session that can grant access beyond watch history. [Review permissions](docs/sources.md#watch-history) and only connect to an operator you trust.
 
@@ -74,7 +76,7 @@ If you linked a history source, **Install → Check saved add-ons (optional)** l
 Your rows refresh automatically through the same link, even when your computer is off.
 
 > [!IMPORTANT]
-> Keep your **TV link and QR code** private. Anyone with either can see your rows, including the title in **Because You Watched…**. To hide that title, uncheck it under **My rows → Personalize** and save. Explanations stay in your dashboard.
+> Keep your **TV link and QR code** private. Anyone with either can see your rows, including the title in **Because You Watched…** and the names and movies of any Letterboxd lists you add. To hide that title, uncheck it under **My rows → Personalize** and save. Explanations stay in your dashboard.
 
 <details>
 <summary><strong>Missing rows, old ratings or a shared link?</strong></summary>
@@ -91,7 +93,7 @@ To check an installation, open a row, scroll to more films and open a poster. Ma
 
 ## How it works
 
-ReelFern skips films it recognizes as rated, watched or hidden. It looks for different interests in your ratings, so even a handful of favorite Malayalam dramas can influence your picks alongside a long list of Hollywood thrillers.
+ReelFern skips films it recognizes as rated, watched or hidden when making recommendations. It looks for different interests in your ratings, so even a handful of favorite Malayalam dramas can influence your picks alongside a long list of Hollywood thrillers.
 
 | Row | What you’ll find |
 | --- | --- |
@@ -102,13 +104,14 @@ ReelFern skips films it recognizes as rated, watched or hidden. It looks for dif
 | **From Your Favourite Directors** | More work by directors with at least two films you rated 7/10 or higher. |
 | **Regional catalogs** | One row per language or country, starting with Malayalam. |
 | **Outside Your Comfort Zone** | A change of pace that skips films and franchises in **For You**. |
+| **Letterboxd lists** | Optional TV rows in your list order. Hidden titles stay out. The watchlist also skips watched or rated movies. |
 
 <details>
 <summary><strong>How ratings, watch history and AI shape a pick</strong></summary>
 
 Every matched movie rating counts. ReelFern compares directors, cast, keywords, genres, language and other details across films. It tracks different interests separately, so a love of thrillers can sit alongside a taste for quiet dramas.
 
-Up to 40 recent, matched, unrated watches from connected services give similar films a small boost. A film watched in both apps counts once. Older watches stay excluded. Partial plays, series and episodes don’t shape movie picks. When there’s no eligible watch, **Because You Watched…** can use a film you recently rated 7 or higher.
+Up to 40 recent, matched, unrated watches from connected services and your imported Letterboxd diary give similar films a small boost. Each film counts once. Older watches stay excluded. Partial plays, series and episodes don’t shape movie picks. When there’s no eligible watch, **Because You Watched…** can use a film you recently rated 7 or higher.
 
 When available, Cloudflare Workers AI compares plot descriptions and can help choose between two explanations supported by the same evidence. Rating and metadata matching still work without AI. Your TV reads saved rows directly, so opening a catalog never waits for a model.
 
@@ -121,6 +124,7 @@ Rows normally refresh daily. Connected history is checked about every 12 hours. 
 <details>
 <summary><strong>Privacy, profile export and deletion</strong></summary>
 
+- **Letterboxd** · The ZIP and your review text stay on your device. Matching sends selected movie titles and years to ReelFern for TMDB lookups. Importing saves the chosen ratings, watches and lists. [Details and limits](docs/sources.md#letterboxd)
 - **IMDb files** · Your browser reads the CSV locally and sends validated title IDs, personal scores, dates and title types in batches of up to 40. The raw file stays on your device. Use UTF-8 and keep the `Const`, `Your Rating`, `Date Rated` and `Title Type` headers. Split exports over 10 MiB or 4,000 records and repeat the header in each file.
 - **History** · Your browser sends passwords and any Stremio PIN directly to the provider. **Connect & sync** gives ReelFern a session, which it encrypts in D1. ReelFern reads history without posting changes back. Under **Ratings**, disconnect a service to remove its session and imported watches. [Supported profiles and Stremio Link](docs/sources.md#watch-history)
 - **Storage** · Cloudflare hosts the app. D1 stores profile data, saved rows, job progress and the active TV link. ReelFern stores a hash of your recovery key and uses a secure, HttpOnly cookie for settings. A hash of your IP helps limit repeated sign-in and profile creation attempts. TMDB receives movie IDs and discovery queries and serves poster images.
@@ -128,7 +132,7 @@ Rows normally refresh daily. Connected history is checked about every 12 hours. 
 - **Delivery** · ReelFern counts each profile once per UTC day across devices. It records up to 31 days ending on the latest delivery and the last return after 14 full inactive days. Automatic loads count. It keeps the first observed opening-page result and which outcomes occurred (preparing, empty, failed or served). Starting a new TV link check, replacing the link or revoking it resets the current check’s manifest, request and delivery times without erasing earlier profile counts.
 - **Optional verification** · If you approve a saved add-on check, ReelFern keeps the latest successful lookup’s time and whether the service listed this link. Replacing or revoking the link clears both services’ results. Disconnecting a service clears its own result. The operator sees aggregate counts. Usage details appear in your export and are deleted with your profile. These counts exclude movie titles, IP addresses and device IDs.
 - **Ratings in ReelFern** · Each saved score includes the screen where you last rated the movie (Popular movies, My rows, Manual or Your library). This lets the operator compare aggregate usage. Editing a score replaces its source, and undoing it removes that source. Older scores can have no recorded source. Skipping a movie doesn’t save a score.
-- **Your data** · Under **Account**, **Export profile** downloads JSON including watch records and excluding provider sessions. Keep your IMDb CSV for reimport because the app can’t restore JSON. **Delete profile** removes the active profile, ratings, history, connections, jobs, rows and access links. Older backups can retain records until they expire.
+- **Your data** · Under **Account**, **Export profile** downloads JSON including watch records and excluding provider sessions. Keep your original Letterboxd ZIP or IMDb CSV for reimport because the app can’t restore JSON. **Delete profile** removes the active profile, ratings, history, connections, jobs, rows and access links. Older backups can retain records until they expire.
 
 </details>
 
@@ -218,7 +222,7 @@ ReelFern uses the [Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/ma
 
 The [Stremio Addons listing](https://stremio-addons.net/addons/reelfern) reads the [public manifest](https://reelfern.me/manifest.json) daily. The [workers.dev manifest](https://reelfern.rahulrex551.workers.dev/manifest.json) and private Stremio and Nuvio installs share the same [add-on name and version](src/server/catalog.ts). When renaming the add-on, also update the [homepage and social preview](index.html), [setup page](configure.html), README and GitHub About description.
 
-A refresh can consider up to 340 TMDB candidates plus 40 films from cached embeddings. Each row saves up to 24 picks and returns at most 20 per page. The [hourly trigger](wrangler.jsonc) checks up to ten due profiles per run. Workflows save checkpoints to D1, resume interrupted jobs and discard stale work when a profile changes.
+A refresh can consider up to 340 TMDB candidates plus 40 films from cached embeddings. Each recommendation row saves up to 24 picks and returns at most 20 per page. The [hourly trigger](wrangler.jsonc) checks up to ten due profiles per run. Workflows save checkpoints to D1, resume interrupted jobs and discard stale work when a profile changes.
 
 See the [integration tests](tests), [browser tests](e2e) and [evaluation and deployment scripts](scripts).
 

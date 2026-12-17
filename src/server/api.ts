@@ -25,6 +25,9 @@ import { historyStatus, historyStatusQuery, linkHistory, recheckNuvioPin, unlink
 import { installStatus, recordJourney, startCheck, type InstallRecord } from './install'
 import { verifyAddon } from './verify-addon'
 import { pickPage } from './catalog'
+import { matchLetterboxd } from './letterboxd-match'
+import { letterboxdLists, updateLetterboxdList } from './letterboxd-lists'
+import { importLetterboxd } from './letterboxd'
 import { popular } from './popular'
 
 const cookie = (sid = '') =>
@@ -190,9 +193,15 @@ async function readBody(req: Request, url: URL) {
     'Expected JSON.',
     415,
   )
+  const limit =
+    url.pathname === '/api/letterboxd/import'
+      ? 400 * 1024
+      : url.pathname === '/api/letterboxd/lists'
+        ? 65536
+        : 16384
   const contentLength = req.headers.get('content-length')
   check(
-    contentLength === null || (Number.isFinite(Number(contentLength)) && Number(contentLength) <= 16384),
+    contentLength === null || (Number.isFinite(Number(contentLength)) && Number(contentLength) <= limit),
     'Request too large.',
     413,
   )
@@ -205,7 +214,7 @@ async function readBody(req: Request, url: URL) {
     const { value, done } = await reader.read()
     if (done) break
     size += value.byteLength
-    check(size <= 16384, 'Request too large.', 413)
+    check(size <= limit, 'Request too large.', 413)
     data += decoder.decode(value, { stream: true })
   }
   let b: unknown
@@ -290,6 +299,7 @@ export async function api(req: Request, env: Env, url: URL) {
   const csrf = await digest(`csrf:${sid}`)
   if (!post) {
     if (path === '/api/status') return status(env, p, csrf, url.origin)
+    if (path === '/api/letterboxd/lists') return Response.json({ lists: await letterboxdLists(env, p.id) })
     if (path === '/api/library') return Response.json(await library(env, p.id, url))
     if (path === '/api/popular') return popular(env, p.id, url)
     if (path === '/api/search') return search(env, p.id, url)
@@ -322,12 +332,20 @@ export async function api(req: Request, env: Env, url: URL) {
   }
   // Best-effort observations must not consume the profile editing budget.
   if (path === '/api/journey') return recordJourney(env, p, b.event, now)
+  if (path === '/api/letterboxd/match') return Response.json(await matchLetterboxd(env, p.id, b))
   const importing = path === '/api/import'
   check(
     await spend(env, (importing ? 'import:' : 'edit:') + p.id, importing ? 120 : 30, 60000),
     'Too many updates. Try again in a minute.',
     429,
   )
+  if (path === '/api/letterboxd/lists')
+    return Response.json({ lists: await updateLetterboxdList(env, p.id, b) })
+  if (path === '/api/letterboxd/import') {
+    const result = await importLetterboxd(env, p.id, b)
+    if (result.changed) await dispatch(env, p.id)
+    return Response.json(result)
+  }
   if (path === '/api/verify-addon') return verifyAddon(env, p, b, url)
   if (path === '/api/install') return startCheck(env, p, b.linkFingerprint, now, b.action)
   if (importing) {

@@ -42,7 +42,15 @@ export async function api<T>(path: string, payload?: unknown, csrf?: string): Pr
 
 export const views = ['Ratings', 'My rows', 'Install', 'Account'] as const
 export type View = (typeof views)[number]
-export const ratingSources = ['IMDb CSV', 'Nuvio', 'Stremio', 'Manual', 'IMDb profile', 'Trakt'] as const
+export const ratingSources = [
+  'IMDb CSV',
+  'Letterboxd',
+  'Nuvio',
+  'Stremio',
+  'Manual',
+  'IMDb profile',
+  'Trakt',
+] as const
 export type RatingSource = (typeof ratingSources)[number]
 export type GoOptions = { source?: RatingSource; focus?: 'popular' }
 interface Context {

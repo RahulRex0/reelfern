@@ -30,6 +30,7 @@
   "dependencies": {
     "@fontsource-variable/fraunces": "5.3.2",
     "@fontsource-variable/manrope": "5.3.2",
+    "@zip.js/zip.js": "2.27.0",
     "lucide-react": "1.91.0",
     "papaparse": "5.7.1",
     "react": "19.3.1",

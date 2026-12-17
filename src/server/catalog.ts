@@ -5,12 +5,14 @@ import {
   rowLabel,
   shelfKey,
   type CatalogOutcome,
+  type Movie,
   type Preferences,
   type RowId,
   type SavedPick,
 } from '../shared/types'
 import { observe, type EmptyRowKind, type InstallRecord } from './install'
 import { ApiError, check, digest, excluded, fixture, sql, type Profile } from './common'
+import { letterboxdLists, letterboxdPage } from './letterboxd-lists'
 
 const pageSize = 20
 const addon = {
@@ -63,7 +65,7 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   if (url.pathname === '/manifest.json') {
     return Response.json({
       ...addon,
-      description: `Personal movie recommendations from your IMDb ratings, Stremio and Nuvio watch history (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
+      description: `Personal movie recommendations from IMDb and Letterboxd ratings, Stremio and Nuvio watch history (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
       logo: `${url.origin}/icon.svg`,
       types: ['movie'],
       resources: ['catalog'],
@@ -103,6 +105,7 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   }
   if (match[2] === 'manifest.json') {
     const prefs: Preferences = JSON.parse(profile.preferences)
+    const lists = await letterboxdLists(env, profile.id)
     const response = Response.json({
       ...addon,
       description: `Your personal movie recommendation rows (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
@@ -111,10 +114,13 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
       resources: ['catalog'],
       idPrefixes: ['tt'],
       behaviorHints: { configurable: true, configurationRequired: false },
-      catalogs: prefs.rows.map((row) => ({
+      catalogs: [
+        ...prefs.rows.map((row) => ({ id: row, name: label(row, profile, prefs) })),
+        ...lists.map(({ id, name }) => ({ id, name: `Letterboxd · ${name}` })),
+      ].map(({ id, name }) => ({
         type: 'movie',
-        id: row,
-        name: label(row, profile, prefs),
+        id,
+        name,
         extra: [{ name: 'skip', isRequired: false }],
       })),
     })
@@ -137,22 +143,27 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
     check(/^skip=\d{1,10}$/.test(extra), 'Invalid offset.')
     const skip = Number(extra.slice(5))
     openingPage = skip === 0
-    check(prefs.rows.includes(row), 'Unknown shelf.', 404)
-    if (!profile.active || skip >= ROW_SIZE) {
-      if (openingPage) await record('preparing')
-      return Response.json({ metas: [] })
+    let page: (SavedPick | Movie)[]
+    if (row.startsWith('letterboxd-')) {
+      page = await letterboxdPage(env, profile.id, row, skip, pageSize)
+    } else {
+      check(prefs.rows.includes(row), 'Unknown shelf.', 404)
+      if (!profile.active || skip >= ROW_SIZE) {
+        if (openingPage) await record('preparing')
+        return Response.json({ metas: [] })
+      }
+      const picks = pickPage(env, profile, prefs, row, skip)
+      page = picks.read(await picks.query.all())
     }
-    const picks = pickPage(env, profile, prefs, row, skip)
-    const page = picks.read(await picks.query.all())
     const response = Response.json({
       metas: page.map((m) => ({
         id: m.id,
         type: 'movie',
         name: m.name,
-        poster: new URL(m.poster, url.origin).href,
+        poster: m.poster ? new URL(m.poster, url.origin).href : undefined,
         posterShape: 'poster',
-        releaseInfo: m.release.slice(0, 4),
-        released: `${m.release}T00:00:00.000Z`,
+        releaseInfo: m.release ? m.release.slice(0, 4) : undefined,
+        released: m.release ? `${m.release}T00:00:00.000Z` : undefined,
         genres: m.genres,
       })),
     })

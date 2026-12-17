@@ -464,3 +464,25 @@
     order: -1;
   }
 }
+
+.lb-import {
+  overflow-wrap: anywhere;
+}
+.lb-movie {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.lb-movie input {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.lb-import .lb-movie .line,
+.lb-lists label {
+  min-width: 0;
+}
+.lb-lists {
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 5px;
+  gap: 14px;
+}

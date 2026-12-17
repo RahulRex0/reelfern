@@ -2,7 +2,7 @@
 
 [reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
 
-ReelFern uses every matched movie rating. Completed movies from Nuvio or Stremio add a weaker, separate signal. A dated manual watch can also anchor the recent-watch row. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
+ReelFern uses every matched movie rating. Completed movies from Nuvio or Stremio and dated watches from a [Letterboxd import](sources.md#letterboxd) add a weaker, separate signal. Letterboxd watches without a diary date only exclude the movie from recommendations. A dated manual watch can also anchor the recent-watch row. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
 
 ## Model
 
@@ -35,7 +35,7 @@ Only the candidate's coordinates need to be read. A shift in the baseline never 
 
 ## How watch history influences a pick
 
-Every matched watch is excluded, including ones outside the scoring window. A movie with any personal rating uses that rating alone. Hidden titles and unresolved movies cannot contribute viewing evidence. If both services record the same film or supply different IDs that map to it, the most recent watch counts once. Removing a watch from one source keeps the movie excluded while the other still lists it. An IMDb rating of 1 stays negative even when the film is also in the watch history.
+Every matched watch is excluded, including ones outside the scoring window. A movie with any personal rating uses that rating alone. Hidden titles and unresolved movies cannot contribute viewing evidence. If several sources record the same film or supply different IDs that map to it, the most recent watch counts once. Removing a watch from one source keeps the movie excluded while another source still lists it. An IMDb rating of 1 stays negative even when the film is also in the watch history.
 
 The [scoring query](../src/server/aggregate.ts) selects up to 40 recent, distinct, matched movies from the combined history without ratings or hidden flags. For each, build a unit vector from director, keywords, cast, genre and original language. Skip empty vectors. Use weight `2^(-days / 60) / (1 + i / 10)` at zero-based position `i`. An unavailable timestamp leaves the age factor at one. Divide the weighted sum by total weight or one, whichever is larger, to form `W`. This keeps the signal bounded as the history grows.
 

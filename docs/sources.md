@@ -2,9 +2,28 @@
 
 [reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
 
+## Letterboxd
+
+1. In a desktop browser, open [Letterboxd → Settings → Data](https://letterboxd.com/settings/data/) and export your account. Keep the [ZIP](https://support.letterboxd.com/hc/en-us/articles/15179196880911-Can-I-get-a-copy-of-my-account-data) intact.
+2. Open [ReelFern](https://reelfern.me/configure) and select **Ratings → Letterboxd → Choose ZIP**. Choose **Ratings**, **Watched without a rating** or both. Optionally select your watchlist or any custom lists you want on TV.
+3. Select **Match movies** and keep the tab open. ReelFern looks for an exact title or original title and release year on TMDB. Check the results, search for a different movie if needed or skip uncertain matches. Only movies with an IMDb ID can be imported.
+4. Select **Import to ReelFern**. Reimport a fresh ZIP for updates. ReelFern never needs your Letterboxd password. There’s no automatic sync.
+
+**What changes your recommendations**
+
+- `ratings.csv` supplies the current score. ReelFern doubles it, so 3½ stars become 7/10. A newer Letterboxd rating replaces an older one. If the dates tie, the saved rating wins. Manual ratings take priority, followed by IMDb CSV, an authorized IMDb feed if available, Trakt and finally Letterboxd. Each film counts once.
+- `watched.csv` keeps seen titles out of recommendations. `diary.csv` provides actual viewing dates. If you watched a film several times without rating it, only the latest watch can influence your picks. Reimporting leaves missing titles alone. Remove individual Letterboxd entries under **Ratings → Your library**.
+- A list alone never marks a movie watched or rated. Selected lists become separate rows in your private TV link, including the list names. Anyone with that link can see them. All lists skip hidden movies. The watchlist also skips watched and rated titles. Reimporting a list with the same name replaces its contents. Remove a row under **Ratings → Letterboxd**. If your TV caches the old rows, reload the add-on or reinstall the same private link.
+
+**Privacy and limits**
+
+Your browser opens the ZIP locally. The raw file, review text and notes stay on your device. Matching sends the selected titles and years to ReelFern in groups of up to eight. ReelFern checks its cache and sends missing titles and years to TMDB for matching. Confirming the import saves matched movie IDs, selected scores and dates, and any selected list names and ordered movie IDs.
+
+The ZIP can be up to 25 MiB, with up to 16 MiB of relevant CSVs after extraction and 20,000 distinct films. ReelFern saves up to 4,000 library entries per batch. A profile can have up to 12 imported TV lists, including the watchlist, with up to 4,000 movies each.
+
 ## Watch history
 
-Installing a ReelFern catalog lets a TV read recommendations. To share watched movies in the other direction, connect the account you actually watch with. You can connect one profile per service. Both services are optional and work independently of IMDb and Trakt.
+Installing a ReelFern catalog lets a TV read recommendations. To share watched movies in the other direction, connect the account you actually watch with. You can connect one profile per service. Both services are optional and work independently of Letterboxd, IMDb and Trakt.
 
 1. Open **Ratings** in your existing ReelFern profile. Choose **Nuvio** or **Stremio**.
 2. Sign in with **Use Stremio Link** for Facebook or an existing Stremio sign-in. You can also use a Stremio or Nuvio email and password. Your browser sends credentials directly to the provider. The profile chooser expires after five minutes.
@@ -111,7 +130,7 @@ The [PKCE flow](https://developer.trakt.tv/docs/pkce) uses a fresh S256 challeng
 
 Connection queues a refresh. The scheduler checks connected profiles every 12 hours by default. A manual refresh is rate limited. The source adapter reads one page at a time, requesting 100 movie ratings and checking the actual [pagination headers](https://developer.trakt.tv/docs/pagination). The free deployment currently accepts a complete snapshot of up to 4,000 ratings. Oversize snapshots, missing IMDb IDs, invalid dates or scores, changed totals, duplicate titles, repeated cursors, empty results and private profiles leave the previous library intact.
 
-D1 records the page and next cursor together. The final transaction verifies the distinct title count before applying edits and additions. It stores missing IDs for review, in groups of up to 50. Only confirmed IDs whose previous score and date still match can be removed. Approval removes the missing source's rating only. The library counts one score per movie, preferring a manual override, then the IMDb CSV, an authorized IMDb feed if one becomes available, and finally Trakt.
+D1 records the page and next cursor together. The final transaction verifies the distinct title count before applying edits and additions. It stores missing IDs for review, in groups of up to 50. Only confirmed IDs whose previous score and date still match can be removed. Approval removes the missing source's rating only. The library counts one score per movie, preferring a manual override, then the IMDb CSV, an authorized IMDb feed if one becomes available, Trakt and finally Letterboxd.
 
 [Provider throttling](https://developer.trakt.tv/docs/rate-limits) pauses requests for at least the supplied retry interval. Network errors and missing retry headers use exponential backoff with jitter and at most three retries per page. A profile edit or disconnect invalidates in-flight writes. Sync errors never include provider bodies or credentials.
 

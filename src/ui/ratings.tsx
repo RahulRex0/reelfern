@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Search, Star, Uploa
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
 import type { LibraryItem, SearchResult } from '../shared/types'
 import { api, ratingSources, RequestError, useProfile, type GoOptions, type RatingSource } from './shared'
+import { Letterboxd } from './letterboxd'
 import { HistoryConnection } from './history'
 import { PopularMovies } from './popular'
 import type { QuickRatings } from './quick-ratings'
@@ -64,6 +65,7 @@ export function Ratings({
           <div className="stack" hidden={source !== 'IMDb CSV'}>
             <Uploader changed={update} />
           </div>
+          {source === 'Letterboxd' && <Letterboxd changed={update} />}
           {source === 'IMDb profile' && <Imdb choose={() => setSource('IMDb CSV')} />}
           {history && <HistoryConnection key={source} source={source} changed={update} />}
           {source === 'Manual' && <Manual changed={update} />}
@@ -764,10 +766,13 @@ function Pager({
 }
 const sourceLabels: Record<string, string> = {
   csv: 'IMDb CSV',
+  letterboxd: 'Letterboxd',
   imdb: 'IMDb',
   trakt: 'Trakt',
   manual: 'Manual rating',
 }
+// Letterboxd supplies a calendar day with no local time zone.
+const diaryDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 const watchDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function Library({ revision, changed }: { revision: number; changed: () => void }) {
@@ -858,6 +863,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
             <option value="rated">Rated</option>
             <option value="unrated">Watched, unrated</option>
             <option value="hidden">Hidden</option>
+            <option value="letterboxd">Letterboxd</option>
             {(nuvio.name || filter === 'nuvio') && <option value="nuvio">Nuvio</option>}
             {(stremio.name || filter === 'stremio') && <option value="stremio">Stremio</option>}
           </select>
@@ -904,10 +910,12 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                       item.kind,
                       item.source && (sourceLabels[item.source] ?? item.source),
                       item.date && `Rated ${item.date}`,
+                      item.letterboxd && item.source !== 'letterboxd' && 'Watched on Letterboxd',
                       item.nuvio && 'Watched on Nuvio',
                       item.stremio && 'Watched on Stremio',
                       item.manualWatched && 'Marked manually',
-                      item.watchedAt != null && `Last watched ${watchDate.format(item.watchedAt)}`,
+                      item.watchedAt != null &&
+                        `Last watched ${(item.diaryAt === item.watchedAt ? diaryDate : watchDate).format(item.watchedAt)}`,
                       item.hidden && 'Hidden',
                       item.pending && 'Awaiting match',
                     ]
@@ -928,12 +936,31 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                       </option>
                       <Scores />
                     </select>
+                    {item.letterboxd && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (
+                            confirm(
+                              'Remove the Letterboxd rating and watch for this movie? Other sources will stay.',
+                            )
+                          )
+                            void run(async () => {
+                              await post('letterboxd/import', { remove: item.id })
+                              changed()
+                            }, 'Letterboxd entry removed.')
+                        }}
+                      >
+                        Remove Letterboxd entry
+                      </button>
+                    )}
                     {item.source === 'manual' && (
                       <button type="button" disabled={busy} onClick={() => edit(item.id, { score: null })}>
                         Undo rating
                       </button>
                     )}
-                    {item.score !== null || item.nuvio || item.stremio ? (
+                    {item.score !== null || item.nuvio || item.stremio || item.letterboxd ? (
                       <>
                         <span className="line accent library-watched">
                           <Check aria-hidden="true" /> Watched

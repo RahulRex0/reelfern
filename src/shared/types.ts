@@ -85,7 +85,9 @@ export interface LibraryItem {
   source: string | null
   nuvio?: boolean
   stremio?: boolean
-  /** Includes ratings and both history providers. Only manualWatched is editable. */
+  letterboxd?: boolean
+  diaryAt?: number | null
+  /** Includes ratings and imported or synced history. Only manualWatched is editable. */
   watched: boolean
   manualWatched?: boolean
   watchedAt?: number | null
