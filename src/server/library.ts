@@ -18,7 +18,7 @@ import {
   visible,
 } from './common'
 
-import { outcomeBits, type InstallRecord } from './install'
+import { emptyRowBits, outcomeBits, type InstallRecord } from './install'
 
 const ratingOrigins = new Set(['popular', 'rows', 'manual', 'library'])
 
@@ -458,6 +458,9 @@ export async function exportData(env: Env, p: string) {
         recordedOutcomes: Object.entries(outcomeBits)
           .filter(([, bit]) => profileRow.catalog_flags & bit)
           .map(([outcome]) => outcome),
+        emptyRowTypes: Object.entries(emptyRowBits)
+          .filter(([, bit]) => profileRow.catalog_flags & bit)
+          .map(([kind]) => kind),
         currentLinkCheck: {
           startedAt: profileRow.install_started_at,
           manifestAt: profileRow.install_manifest_at,

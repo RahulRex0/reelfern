@@ -49,6 +49,20 @@ export function preparingLink(status: Status) {
   return !!status.progress && !status.retryAt && !status.error && !readyRows(status)
 }
 
+export function hasTasteSignal(status: Status) {
+  return (
+    status.counts.movies > 0 ||
+    status.traktConnected ||
+    Boolean(status.stremio.name || status.nuvio.name) ||
+    status.stremio.watched > 0 ||
+    status.nuvio.watched > 0
+  )
+}
+
+export function needsTasteSetup(status: Status) {
+  return status.mode === 'discovery' && !hasTasteSignal(status)
+}
+
 export function Install() {
   const { manifest, remember, post, run, busy, status, go } = useProfile()
   function rotate() {
@@ -71,7 +85,24 @@ export function Install() {
       remember('')
     }, 'TV link revoked.')
   }
-  const movies = readyRows(status) > 0
+  const readyCount = readyRows(status)
+  const totalRows = status.preferences.rows.length
+  const movies = readyCount > 0
+  const showSetupPrompt = needsTasteSetup(status)
+  const historyProviders = [status.stremio.enabled && 'Stremio', status.nuvio.enabled && 'Nuvio'].filter(
+    Boolean,
+  ) as ('Stremio' | 'Nuvio')[]
+  const missingSourceText =
+    historyProviders.length === 2
+      ? 'rated any movies or synced Stremio or Nuvio'
+      : historyProviders.length === 1
+        ? `rated any movies or synced ${historyProviders[0]}`
+        : 'rated any movies'
+  const setupAction = historyProviders.length ? 'add ratings or watch history' : 'add ratings'
+  const setupTitle =
+    readyCount > 0 && readyCount < totalRows
+      ? `Only ${readyCount} of ${totalRows} rows ${readyCount === 1 ? 'has' : 'have'} movies — ${setupAction} first`
+      : `${historyProviders.length ? 'Add ratings or watch history' : 'Add ratings'} to personalize your rows`
   const showLink =
     movies && status.hasLink && !!manifest && (!status.manifest || status.manifest === manifest)
   const qr = useMemo(() => (showLink ? qrMatrix(manifest) : null), [showLink, manifest])
@@ -85,6 +116,33 @@ export function Install() {
   )
   return (
     <div className="stack">
+      {showSetupPrompt && (
+        <section className="link-feedback caution setup-nudge" aria-label="Personalize your movie rows">
+          <TriangleAlert />
+          <div className="stack tight">
+            <strong>{setupTitle}</strong>
+            <p className="small">
+              You haven’t {missingSourceText} yet, so only generic discovery rows will show. Your TV link
+              stays the same if you install now.
+            </p>
+            <div className="line wrapline setup-nudge-actions">
+              {status.stremio.enabled && (
+                <button type="button" disabled={busy} onClick={() => go('Ratings', { source: 'Stremio' })}>
+                  Connect Stremio
+                </button>
+              )}
+              {status.nuvio.enabled && (
+                <button type="button" disabled={busy} onClick={() => go('Ratings', { source: 'Nuvio' })}>
+                  Connect Nuvio
+                </button>
+              )}
+              <button type="button" disabled={busy} onClick={() => go('Ratings', { focus: 'popular' })}>
+                Rate movies
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
       <section className="panel stack">
         <h2>TV link</h2>
         {preparingLink(status) ? (

@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { defaults } from '../src/shared/types'
+import { defaults, ROWS, type RowId } from '../src/shared/types'
 import { day, digest, sql, stepBudget } from '../src/server/common'
 import { scheduled, type Payload } from '../src/server/jobs'
 import worker, { RefreshWorkflow } from '../src/worker'
@@ -78,7 +78,7 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
     'INSERT INTO profiles(id,recovery,preferences,next_due,token) VALUES(?,?,?,0,?)',
     profile,
     'test',
-    JSON.stringify(defaults),
+    JSON.stringify({ ...defaults, rows: Object.keys(ROWS) as RowId[] }),
     await digest(tvToken),
   ).run()
   await sql(env, 'INSERT INTO sessions VALUES(?,?,?)', await digest(sid), profile, now + 30 * day).run()

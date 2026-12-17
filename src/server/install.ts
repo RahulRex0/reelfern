@@ -2,6 +2,9 @@ import type { CatalogOutcome, InstallStatus } from '../shared/types'
 import { check, day, sql, type Profile } from './common'
 
 export const outcomeBits = { preparing: 1, empty: 2, failed: 4, served: 8 } as const
+// 16 core row (for-you / regional) empty, 32 optional row (because / directors / etc.) empty.
+export const emptyRowBits = { core: 16, optional: 32 } as const
+export type EmptyRowKind = keyof typeof emptyRowBits
 export type InstallRecord = {
   install_started_at: number | null
   install_manifest_at: number | null
@@ -63,6 +66,7 @@ export function observe(
   event: CatalogOutcome | 'manifest',
   at: number,
   openingPage = true,
+  emptyKind?: EmptyRowKind,
 ) {
   if (env.FIXTURES) return
   const today = Math.floor(at / day)
@@ -83,8 +87,10 @@ export function observe(
   }
   const served = event === 'served'
   if (!openingPage && !served) return
-  const bit = openingPage ? outcomeBits[event] : 0
-  const unseen = (p.catalog_flags & bit) === 0 && bit !== 0
+  const bit = openingPage
+    ? outcomeBits[event] | (event === 'empty' && emptyKind ? emptyRowBits[emptyKind] : 0)
+    : 0
+  const unseen = (p.catalog_flags & bit) !== bit && bit !== 0
   const newDay = served && (p.last_row_day == null || p.last_row_day < today)
   const needsReceipt =
     p.install_row_at == null &&

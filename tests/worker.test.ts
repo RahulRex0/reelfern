@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import worker from '../src/worker'
 import { advance, dispatch, scheduled, type Payload } from '../src/server/jobs'
 import { day, mutationBudget, sql, stepBudget } from '../src/server/common'
-import { defaults, ROWS, type Rating, type Status } from '../src/shared/types'
+import { defaults, ROWS, type Rating, type RowId, type Status } from '../src/shared/types'
 import { fixtureMovie } from '../src/engine/fixtures'
 import { qrMatrix } from '../src/ui/qr'
 import { meter } from './meter'
@@ -184,7 +184,7 @@ it('supports opposing tastes and stable private catalog pages with indexed exclu
   }
   expect(manifest.name).toBe('ReelFern • Movie Recommendation Rows')
   expect(manifest.description).toMatch(/movies only/i)
-  expect(manifest.catalogs.map((r) => r.id)).toEqual(Object.keys(ROWS))
+  expect(manifest.catalogs.map((r) => r.id)).toEqual(defaults.rows)
   expect(manifest.catalogs[1].name).toBe(`Because You Watched ${(await a.status()).favorite}`)
   for (const { id } of manifest.catalogs) {
     const first = await page(a.manifest, id)
@@ -408,7 +408,7 @@ it('filters saved country rows before paging the preview and TV catalogs', async
 it('loads ten preview rows in three D1 calls and matches TV exclusions before a refresh', async () => {
   const h = harness()
   const a = await h.user()
-  const rows = [...defaults.rows, 'lang-ta', 'country-KR', 'country-JP'] as const
+  const rows = [...(Object.keys(ROWS) as RowId[]), 'lang-ta', 'country-KR', 'country-JP'] as const
   const config = { ...defaults, regions: ['lang-ml', 'lang-ta', 'country-KR', 'country-JP'], rows }
   expect((await a.post('preferences', config)).status).toBe(200)
   await h.finish()

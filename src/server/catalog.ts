@@ -9,7 +9,7 @@ import {
   type RowId,
   type SavedPick,
 } from '../shared/types'
-import { observe, type InstallRecord } from './install'
+import { observe, type EmptyRowKind, type InstallRecord } from './install'
 import { ApiError, check, digest, excluded, fixture, sql, type Profile } from './common'
 
 const pageSize = 20
@@ -86,10 +86,14 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
     Number(fixture(env)),
   ).first<Profile & InstallRecord>()
   check(profile, 'Unknown link.', 404)
-  const record = async (event: CatalogOutcome | 'manifest', openingPage = true) => {
+  const record = async (
+    event: CatalogOutcome | 'manifest',
+    openingPage = true,
+    emptyKind?: EmptyRowKind,
+  ) => {
     // Keep delivery independent of analytics availability.
     try {
-      const pending = observe(env, profile, event, at, openingPage)
+      const pending = observe(env, profile, event, at, openingPage, emptyKind)
       if (!pending) return
       if (ctx) ctx.waitUntil(pending.catch(() => {}))
       else await pending
@@ -152,7 +156,8 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
         genres: m.genres,
       })),
     })
-    await record(page.length ? 'served' : 'empty', openingPage)
+    const emptyKind: EmptyRowKind = row === 'for-you' || regionOf(row, prefs) ? 'core' : 'optional'
+    await record(page.length ? 'served' : 'empty', openingPage, page.length ? undefined : emptyKind)
     return response
   } catch (error) {
     await record('failed', openingPage)

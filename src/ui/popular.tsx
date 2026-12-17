@@ -191,7 +191,9 @@ export function PopularMovies({
   return (
     <section className="panel stack popular-box" aria-label="Rate popular movies">
       <div className="popular-head">
-        <h2>Rate popular movies</h2>
+        <h2 id="popular-movies-heading" tabIndex={-1}>
+          Rate popular movies
+        </h2>
         {saved.count > 0 && (
           <span className="popular-count" title="Rated here this session">
             {saved.count} rated

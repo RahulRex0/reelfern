@@ -112,7 +112,7 @@ test('phone-sized Install waits for a usable movie, then keeps the link during r
   status.lastUpdate = Date.now()
   await expect(input).toHaveValue(manifest, { timeout: 8000 })
   await expect(spinner).toHaveCount(0)
-  await expect(page.locator('.stats')).toContainText('1 movie row ready')
+  await expect(page.locator('.stats')).toContainText('1 of 6 movie rows ready')
   await expect(qr).toBeVisible()
   await expect(button(page, 'Copy link')).toBeEnabled()
   await expect(apps).toHaveCount(2)
@@ -249,4 +249,93 @@ test('both Open in app links start a check without the page requesting a catalog
   }
   expect(calls.starts).toBe(2)
   expect(calls.addon).toBe(0)
+})
+
+test('Install nudges discovery profiles without ratings or history sync and deep-links to setup', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  const { status } = await installPage(page)
+  status.stremio.enabled = true
+  status.nuvio.enabled = true
+  status.preview = { 'for-you': [movie], language: [movie] }
+  await returning(page)
+
+  await expect(page.locator('.stats')).toContainText('2 of 6 movie rows ready')
+  const banner = page.getByRole('region', { name: 'Personalize your movie rows' })
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText(
+    'Only 2 of 6 rows have movies — add ratings or watch history first',
+  )
+  await expect(banner).toContainText(
+    'You haven’t rated any movies or synced Stremio or Nuvio yet, so only generic discovery rows will show.',
+  )
+  // Banner appears above the TV link panel, and the link remains directly usable.
+  const bannerBox = await banner.boundingBox()
+  const linkHeadingBox = await page.getByRole('heading', { name: 'TV link' }).boundingBox()
+  expect(bannerBox && linkHeadingBox && bannerBox.y < linkHeadingBox.y).toBe(true)
+  await expect(page.getByLabel('Manifest URL', { exact: true })).toHaveValue(manifest)
+  await fits(page)
+
+  // Deep-link directly to Stremio watch sync.
+  await banner.getByRole('button', { name: 'Connect Stremio' }).click()
+  await expect(button(page, 'Stremio')).toHaveAttribute('aria-pressed', 'true')
+
+  // Deep-link directly to Nuvio watch sync.
+  await button(page, 'Install').click()
+  await banner.getByRole('button', { name: 'Connect Nuvio' }).click()
+  await expect(button(page, 'Nuvio')).toHaveAttribute('aria-pressed', 'true')
+
+  // Deep-link to quick movie rating and focus its heading.
+  await button(page, 'Install').click()
+  await banner.getByRole('button', { name: 'Rate movies' }).click()
+  await expect(page.getByRole('heading', { name: 'Rate popular movies' })).toBeFocused()
+
+  // Normal navigation back to Ratings resets to the default IMDb CSV source.
+  await button(page, 'My rows').click()
+  await button(page, 'Ratings').click()
+  await expect(button(page, 'IMDb CSV')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('Install hides the setup banner once ratings, history sync, Trakt, or personalization is active', async ({
+  page,
+}) => {
+  const { status } = await installPage(page)
+  const banner = page.getByRole('region', { name: 'Personalize your movie rows' })
+  await expect(banner).toBeVisible()
+
+  // Connected Stremio account (even before first watch count arrives) hides the banner.
+  status.stremio.name = 'viewer@example.invalid'
+  await returning(page)
+  await expect(banner).toHaveCount(0)
+
+  // Disconnected again restores it.
+  status.stremio.name = null
+  await returning(page)
+  await expect(banner).toBeVisible()
+
+  // Connected Nuvio profile hides the banner.
+  status.nuvio.name = 'Living Room'
+  await returning(page)
+  await expect(banner).toHaveCount(0)
+
+  // Ratings count hides the banner even while still refreshing out of discovery mode.
+  status.nuvio.name = null
+  status.counts.movies = 1
+  await returning(page)
+  await expect(banner).toHaveCount(0)
+
+  // Trakt connection hides the banner.
+  status.counts.movies = 0
+  status.traktConnected = true
+  await returning(page)
+  await expect(banner).toHaveCount(0)
+
+  // Personalized mode with all rows ready hides the banner and shows the plain row total.
+  status.traktConnected = false
+  status.mode = 'personalized'
+  status.preview = Object.fromEntries(defaults.rows.map((row) => [row, [movie]]))
+  await returning(page)
+  await expect(banner).toHaveCount(0)
+  await expect(page.locator('.stats')).toContainText('6 movie rows ready')
 })

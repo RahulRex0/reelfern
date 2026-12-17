@@ -16,7 +16,18 @@ import {
   X,
 } from 'lucide-react'
 import type { Status } from '../shared/types'
-import { api, dateLabel, Profile, RequestError, Secret, useProfile, views, type View } from './shared'
+import {
+  api,
+  dateLabel,
+  Profile,
+  RequestError,
+  Secret,
+  useProfile,
+  views,
+  type GoOptions,
+  type RatingSource,
+  type View,
+} from './shared'
 import { Ratings } from './ratings'
 import { useQuickRatings } from './quick-ratings'
 import { Rows } from './rows'
@@ -47,6 +58,7 @@ function App() {
   const [key, setKey] = useState('')
   const [manifest, setManifest] = useState('')
   const [view, setView] = useState<View>('Ratings')
+  const [ratingTarget, setRatingTarget] = useState<(GoOptions & { nonce: number }) | null>(null)
   const [recover, setRecover] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(
@@ -54,6 +66,7 @@ function App() {
   )
   const [notice, setNotice] = useState('')
   const active = useRef(false)
+  const navNonce = useRef(0)
   const ratingWrites = useRef(Promise.resolve())
   const generation = useRef(0)
   const link = useRef('')
@@ -76,6 +89,7 @@ function App() {
     remember('')
     setRecover(false)
     setView('Ratings')
+    setRatingTarget(null)
     setNotice('')
   }, [remember])
   const reload = useCallback(
@@ -162,10 +176,16 @@ function App() {
     }
   }, [polling, reload])
 
-  function go(next: View) {
+  function go(next: View, options?: GoOptions) {
     setView(next)
     setNotice('')
     setError('')
+    if (next === 'Ratings' && (options?.source || options?.focus)) {
+      setRatingTarget({ ...options, nonce: ++navNonce.current })
+      if (options.focus === 'popular') return
+    } else {
+      setRatingTarget(null)
+    }
     window.scrollTo(0, 0)
     requestAnimationFrame(() => document.getElementById('heading')?.focus())
   }
@@ -363,7 +383,7 @@ function App() {
           >
             <div className="stack">
               {keyBanner}
-              <Dashboard view={view} />
+              <Dashboard view={view} ratingTarget={ratingTarget} />
             </div>
           </Profile.Provider>
         )}
@@ -609,12 +629,19 @@ function Welcome({
   )
 }
 
-function Dashboard({ view }: { view: View }) {
+function Dashboard({
+  view,
+  ratingTarget,
+}: {
+  view: View
+  ratingTarget: { source?: RatingSource; focus?: 'popular'; nonce: number } | null
+}) {
   const { status, busy, run, post, go } = useProfile()
   const quick = useQuickRatings()
   const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
   const preparing = view === 'Install' && preparingLink(status)
   const available = readyRows(status)
+  const totalRows = status.preferences.rows.length
   return (
     <div className="stack dashboard">
       {status.fixture && (
@@ -656,7 +683,10 @@ function Dashboard({ view }: { view: View }) {
               <span>Preparing movie rows</span>
             ) : (
               <span>
-                <b>{available}</b> movie {available === 1 ? 'row' : 'rows'} ready
+                <b>{available}</b>
+                {available < totalRows
+                  ? ` of ${totalRows} movie ${totalRows === 1 ? 'row' : 'rows'} ready`
+                  : ` movie ${available === 1 ? 'row' : 'rows'} ready`}
               </span>
             )}
           </div>
@@ -713,7 +743,7 @@ function Dashboard({ view }: { view: View }) {
         </div>
       )}
       {view === 'Ratings' ? (
-        <Ratings quick={quick} />
+        <Ratings quick={quick} target={ratingTarget} />
       ) : view === 'My rows' ? (
         <Rows />
       ) : view === 'Install' ? (

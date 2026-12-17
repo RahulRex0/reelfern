@@ -47,7 +47,7 @@ export const defaults: Preferences = {
   language: 'ml',
   exploration: 30,
   exposeFavorite: true,
-  rows: Object.keys(ROWS) as RowId[],
+  rows: (Object.keys(ROWS) as RowId[]).filter((row) => row !== 'directors'),
 }
 export interface PickMovie extends Movie {
   reason: string
