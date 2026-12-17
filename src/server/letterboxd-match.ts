@@ -173,7 +173,17 @@ export async function matchLetterboxd(env: Env, p: string, b: Record<string, unk
       if (!movie) return []
       const year = Number(movie.release.slice(0, 4)) || null
       if (!films[i].tmdb && year !== films[i].year) return []
-      return [{ id: movie.id, name: movie.name, year, poster: movie.poster }]
+      return [
+        {
+          id: movie.id,
+          name: movie.name,
+          year,
+          poster: movie.poster,
+          ...(ids.length > 1
+            ? { director: movie.directors[0], runtime: movie.runtime, release: movie.release }
+            : {}),
+        },
+      ]
     })
     // A missing IMDb ID must never turn an ambiguous search into an automatic match.
     if (ids.length > 1 && options.length === 1) return []

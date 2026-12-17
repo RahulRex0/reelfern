@@ -10,7 +10,15 @@ import type { SearchResult } from '../shared/types'
 import { api, useProfile } from './shared'
 
 type List = { id: string; name: string; count: number; watchlist: boolean }
-type Match = { id: string; name: string; year: number | null; poster?: string }
+type Match = {
+  id: string
+  name: string
+  year: number | null
+  poster?: string
+  director?: string
+  runtime?: number
+  release?: string
+}
 type Matches = { matches: Match[][] }
 type Pick = { film: LetterboxdFilm; options: Match[]; match?: Match }
 type Entry = { id: string; score?: number; date?: string; watchedDate?: string }
@@ -207,7 +215,7 @@ export function Letterboxd({ changed }: { changed: () => void }) {
           </p>
           <p className="small">
             Existing scores from other sources keep priority.{' '}
-            {summary.processed > 0 && 'Your recommendations will update after the refresh.'}{' '}
+            {summary.changed > 0 && 'Your recommendations will update after the refresh.'}{' '}
             {summary.lists > 0 && 'If a new list is missing on TV, reinstall your existing private link.'}
           </p>
           <button type="button" className="primary" onClick={() => go('My rows')}>
@@ -536,20 +544,39 @@ function MovieChoice({
               {match.name} · {match.year} · {match.id}
             </span>
           ) : (
-            <span className="small">No match selected</span>
+            <span className="small">
+              {options.length > 1
+                ? `${options.length} movies share this title and year. Choose one or leave it out.`
+                : 'No match selected'}
+            </span>
           )}
         </div>
         {!locked && (
           <button type="button" disabled={busy} onClick={() => setOpen(!open)} aria-expanded={open}>
-            {open ? 'Close' : match ? 'Change' : 'Find match'}
+            {open ? 'Close' : match ? 'Change' : options.length > 1 ? 'Choose match' : 'Find match'}
           </button>
         )}
       </div>
-      {open && (
+      {open && !locked && (
         <>
           {options.map((o) => (
-            <button key={o.id} type="button" disabled={busy} onClick={() => select(o)}>
-              {o.name} ({o.year}) · {o.id}
+            <button
+              key={o.id}
+              type="button"
+              className="search-result"
+              disabled={busy}
+              onClick={() => select(o)}
+            >
+              {o.poster && <img src={o.poster} width="46" height="69" alt="" />}
+              <span className="search-meta">
+                <strong>
+                  {o.name} ({o.year})
+                </strong>
+                {o.director && <span>Directed by {o.director}</span>}
+                <small>
+                  {[o.release, o.runtime ? `${o.runtime} min` : '', o.id].filter(Boolean).join(' · ')}
+                </small>
+              </span>
             </button>
           ))}
           <form

@@ -847,6 +847,11 @@ test('phone-sized Letterboxd ZIP keeps reviews local, resumes matching and saves
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 780 })
+  // Give this local fixture its own test client. Otherwise the suite can
+  // exhaust a single client's 12 sign-ins before the last test starts.
+  await page.route('**/api/create', (route) =>
+    route.continue({ headers: { ...route.request().headers(), 'CF-Connecting-IP': '192.0.2.17' } }),
+  )
   await start(page)
   await button(page, 'Letterboxd').click()
   const tab = page.locator('.lb-import')

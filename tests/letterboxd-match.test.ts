@@ -74,7 +74,13 @@ describe('Letterboxd matching', () => {
   })
 
   it('preserves ambiguity, including a search with unresolvable IMDb IDs or additional pages', async () => {
-    const other = { ...film, id: 502, imdb_id: 'tt0000502' }
+    const other = {
+      ...film,
+      id: 502,
+      imdb_id: 'tt0000502',
+      runtime: 95,
+      credits: { crew: [{ job: 'Director', name: 'Mira Linden' }] },
+    }
     const fetcher = vi.fn(async (url: string) => {
       const { pathname, searchParams } = new URL(url)
       if (pathname === '/3/search/movie') {
@@ -100,6 +106,7 @@ describe('Letterboxd matching', () => {
     vi.stubGlobal('fetch', fetcher)
     const { matches } = await match([query, { ...query, name: 'Partial' }, { ...query, name: 'Broken' }])
     expect(matches[0].map((m) => m.id)).toEqual([film.imdb_id, other.imdb_id])
+    expect(matches[0][1]).toMatchObject({ director: 'Mira Linden', runtime: 95, release: film.release_date })
     expect(matches.slice(1)).toEqual([[], []])
     expect(fetcher).toHaveBeenCalledTimes(6)
   })
