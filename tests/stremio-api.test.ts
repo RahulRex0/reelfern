@@ -140,7 +140,7 @@ describe('Stremio account and profile selection', () => {
       diagnostic: 'stremio:user:locked',
     })
     expect(requests.every((r) => r.url === `${origin}getUser`)).toBe(true)
-    expect(requests[0].body).toEqual({ authKey })
+    expect(requests[0].body).toEqual({ type: 'GetUser', authKey })
   })
   it('redacts provider bodies and network exceptions and respects retry delays', async () => {
     mock(
@@ -515,11 +515,43 @@ describe('Stremio getUser HTTP 540 response diagnostics', () => {
     ]
     for (const [body, expected] of examples) {
       const calls = mock(new Response(body, { status: 540, headers: { 'retry-after': '125' } }))
-      await expect(link()).rejects.toMatchObject({ diagnostic: 'stremio:user:http_540', retryAfter: 125000 })
+      await expect(link()).rejects.toMatchObject({
+        diagnostic: expected.apiCode === 1 ? 'stremio:user:http_540_session' : 'stremio:user:http_540',
+        reason: expected.apiCode === 1 ? 'credentials' : 'temporary',
+        retryAfter: 125000,
+      })
       expect(calls).toHaveLength(1)
       expect(JSON.parse(warning.mock.calls.at(-1)?.[0])).toMatchObject({ status: 540, ...expected })
     }
     expect(warning).toHaveBeenCalledTimes(examples.length)
     expect(JSON.stringify(warning.mock.calls)).not.toMatch(/private|@|fake-access|Session does not exist/)
   })
+})
+
+it('trusts only a single structured getUser error, never a result or a database message as proof of identity', async () => {
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const duplicate = { message: 'MongoServerError: E11000 duplicate key private@example.com', code: 11000 }
+  const rows = [
+    [{ error: { message: 'Database error' } }, 'database', 'database_error'],
+    [{ error: { message: 'Database error #1' } }, 'database', 'database_error_1'],
+    [{ error: { message: 'Database error #2345678' } }, 'database', 'other_database'],
+    [{ error: duplicate }, 'duplicate', 'duplicate_key'],
+    [{ error: { message: 'database connection lost' } }, 'database', 'database_connection'],
+    [{ error: { message: 'lost' }, result: user }, '', null],
+    [{ error: { message: 'expired', code: 1 }, result: user }, '', null],
+    [{ error: { message: 'expired', code: '1' } }, '', null],
+    [{ error: { code: 1 } }, '', null],
+    [{ error: { message: 'expired', code: 1 } }, 'session', null],
+  ] as const
+  for (const [body, category, detail] of rows) {
+    const calls = mock(Response.json(body, { status: 540 }))
+    await expect(link()).rejects.toMatchObject({
+      diagnostic: category ? `stremio:user:http_540_${category}` : 'stremio:user:http_540',
+      reason: category === 'session' ? 'credentials' : 'temporary',
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].body).toEqual({ type: 'GetUser', authKey })
+    expect(JSON.parse(log.mock.calls.at(-1)?.[0]).databaseFailure).toBe(detail)
+  }
+  expect(JSON.stringify(log.mock.calls)).not.toMatch(/@|fake-access|private|MongoServerError/)
 })

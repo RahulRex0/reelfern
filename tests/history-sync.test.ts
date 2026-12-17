@@ -958,3 +958,26 @@ it('verifies a committed lock and token write when D1 loses each first acknowled
   await h.tick(13)
   expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
 })
+
+it('keeps a Stremio database failure separate from a rejected session and recovers only after verification', async () => {
+  const h = await setup()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  await h.api('stremio/connect', stremioSession)
+  const { lastSync } = (await h.finish()).stremio
+  const served = h.provider.fetched.length
+  h.provider.stremioFailure = Response.json({ error: { message: 'Database error' } }, { status: 540 })
+  const { stremio } = await h.tick(12)
+  expect(stremio).toMatchObject({ watched: 2, lastSync, retryAt: Date.now() + 3600000 })
+  expect(stremio.error).toContain('retry automatically')
+  expect(h.provider.fetched).toHaveLength(served)
+  const current = () =>
+    sql(env, "SELECT error FROM history_accounts WHERE source='stremio'").first<string>('error')
+  expect(await current()).toContain('[stremio:user:http_540_database]')
+  expect(JSON.stringify(warn.mock.calls)).toContain('database_error')
+  expect(JSON.stringify(log.mock.calls)).toContain('stremio:user:http_540_database')
+  h.provider.stremioFailure = null
+  const recovered = await h.tick(1)
+  expect(recovered.stremio).toMatchObject({ watched: 2, lastSync: Date.now(), error: null, retryAt: null })
+  expect(await current()).toBeNull()
+})

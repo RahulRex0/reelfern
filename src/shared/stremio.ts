@@ -92,7 +92,7 @@ function httpDiagnostic(stage: RequestStage, status: number): StremioDiagnostic 
 export async function stremioRequest(
   method: keyof typeof methods,
   body: Record<string, unknown>,
-  inspectProfileFailure?: (response: Response) => Promise<void>,
+  inspectProfileFailure?: (response: Response) => Promise<StremioDiagnostic | undefined>,
 ): Promise<unknown> {
   if (method !== 'login' && !validStremioKey(body.authKey))
     throw new StremioError(
@@ -115,14 +115,15 @@ export async function stremioRequest(
     })
     received = true
     if (response.status !== 200) {
-      const diagnostic = httpDiagnostic(stage, response.status)
+      let diagnostic = httpDiagnostic(stage, response.status)
       if (method === 'user' && response.status === 540 && inspectProfileFailure)
-        await inspectProfileFailure(response).catch(() => {})
+        diagnostic = (await inspectProfileFailure(response).catch(() => undefined)) ?? diagnostic
       else await response.body?.cancel().catch(() => {})
       if (response.status === 429 || response.status >= 500 || response.status === 408) {
         const after = response.headers.get('retry-after') ?? ''
         const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
-        throw new StremioError('temporary', Number.isSafeInteger(delay) && delay > 0 ? delay : 0, diagnostic)
+        const reason = diagnostic === 'stremio:user:http_540_session' ? 'credentials' : 'temporary'
+        throw new StremioError(reason, Number.isSafeInteger(delay) && delay > 0 ? delay : 0, diagnostic)
       }
       throw new StremioError(method === 'profile' ? 'locked' : 'credentials', 0, diagnostic)
     }

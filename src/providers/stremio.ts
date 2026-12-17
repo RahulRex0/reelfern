@@ -72,7 +72,7 @@ async function verify(authKey: string, profileId: string) {
     throw new StremioError('credentials', 0, 'stremio:session:invalid_profile_id')
   // A locally supplied profileId never chooses the datastore. The provider must
   // confirm that this exact key is authenticated as that specific profile.
-  const user = stremioUser(await stremioRequest('user', { authKey }, inspectStremio540))
+  const user = stremioUser(await stremioRequest('user', { type: 'GetUser', authKey }, inspectStremio540))
   if (user.primary !== profileId) throw new StremioError('credentials', 0, 'stremio:user:profile_mismatch')
   if (user.profiles[0].locked) throw new StremioError('locked', 0, 'stremio:user:locked')
   return { name: user.profiles[0].name, parent: user.parent }

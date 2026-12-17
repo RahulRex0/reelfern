@@ -1,4 +1,4 @@
-import { readStremioText } from '../shared/stremio'
+import { readStremioText, type StremioDiagnostic } from '../shared/stremio'
 
 // Match complete, known error messages without ever logging provider text,
 // which could include the session key, the profile, an email or a request URL.
@@ -46,6 +46,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+// Return fixed labels only. Driver errors can contain account IDs and index values.
+// No database operation is attempted by ReelFern here.
+function databaseFailure(message: unknown, code: unknown) {
+  if (typeof message !== 'string') return null
+  if (code === 11000 || /\bE11000\b|duplicate key/i.test(message)) return 'duplicate_key'
+  if (!/database|mongoerror|mongoservererror/i.test(message)) return null
+  if (/^database error[.!]?$/i.test(message.trim())) return 'database_error'
+  const numbered = /^database error\s*#\s*([0-9]{1,3})[.!]?$/i.exec(message.trim())
+  if (numbered) return `database_error_${Number(numbered[1])}`
+  if (/^internal database error[.!]?$/i.test(message.trim())) return 'internal_database_error'
+  if (/^database failure[.!]?$/i.test(message.trim())) return 'database_failure'
+  if (/^database problem[.!]?$/i.test(message.trim())) return 'database_problem'
+  if (/^database error[: ]+user not found[.!]?$/i.test(message.trim())) return 'database_user_not_found'
+  if (/not found|does not exist|no such|no document/i.test(message)) return 'missing_record'
+  if (/connection|connect to|topology|primary|not connected|network/i.test(message))
+    return 'database_connection'
+  if (/timeout|timed out|deadline/i.test(message)) return 'database_timeout'
+  if (/validation|malformed|invalid|cast to|badvalue/i.test(message)) return 'database_validation'
+  if (/exceed|too large|too big|size limit/i.test(message)) return 'database_limit'
+  if (/write concern|conflict|transaction|deadlock/i.test(message)) return 'database_conflict'
+  if (/write|update|insert|save/i.test(message)) return 'database_write'
+  if (/query|read|look ?up|fetch|find/i.test(message)) return 'database_read'
+  if (/mongoerror|mongoservererror/i.test(message)) return 'database_driver'
+  return 'other_database'
+}
+
 // 540 has no standardized meaning. Collect only bounded, non-identifying
 // evidence. A malformed body must never replace the original HTTP status.
 async function describe(response: Response) {
@@ -73,12 +99,15 @@ async function describe(response: Response) {
     onlyError: envelope && Object.keys(data).length === 1,
     hasResult: Object.hasOwn(data, 'result'),
     apiCode: typeof code === 'number' && Number.isInteger(code) && code >= 0 && code < 10000 ? code : null,
+    codeType: code == null ? 'absent' : typeof code,
+    databaseFailure: databaseFailure(message, code),
     messageKind: messageKind(message),
     hasMessage: typeof item.message === 'string',
+    messageOnly: envelope && typeof item.message === 'string' && Object.keys(item).length === 1,
   }
 }
 
-export async function inspectStremio540(response: Response) {
+export async function inspectStremio540(response: Response): Promise<StremioDiagnostic | undefined> {
   const detail = await describe(response)
   console.warn(
     JSON.stringify({
@@ -90,4 +119,10 @@ export async function inspectStremio540(response: Response) {
       challenge: response.headers.get('cf-mitigated') === 'challenge',
     }),
   )
+  // Stremio Core expires sessions on API error 1 for GetUser, not on HTTP 540.
+  // https://github.com/Stremio/stremio-core/blob/5cddc90aa0a4ad28184422963a2aad42b63fe72c/src/models/ctx/update_profile.rs#L655-L667
+  if (!detail.onlyError || !detail.hasMessage) return
+  if (detail.apiCode === 1) return 'stremio:user:http_540_session'
+  if (detail.databaseFailure === 'duplicate_key') return 'stremio:user:http_540_duplicate'
+  if (detail.databaseFailure) return 'stremio:user:http_540_database'
 }
