@@ -491,3 +491,35 @@ describe('Stremio Link for Facebook and other provider sign-ins', () => {
     expect(requests).toHaveLength(3)
   })
 })
+
+describe('Stremio getUser HTTP 540 response diagnostics', () => {
+  it('distinguishes API errors, plain text, HTML and missing bodies without retaining provider data', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const examples: [string | null, Record<string, unknown>][] = [
+      [
+        JSON.stringify({ error: { code: 1, message: 'Session does not exist' } }),
+        { format: 'api_error', apiCode: 1, messageKind: 'missing_session' },
+      ],
+      [
+        JSON.stringify({ error: { code: 907, message: 'private@example.com', other: authKey } }),
+        { format: 'api_error', apiCode: 907, messageKind: 'unrecognized' },
+      ],
+      [
+        JSON.stringify({ result: { authKey }, code: 'private' }),
+        { format: 'json_object', apiCode: null, hasResult: true },
+      ],
+      ['<html>Access denied for private@example.com</html>', { format: 'html', messageKind: 'denied' }],
+      ['Too many requests', { format: 'text', messageKind: 'too_many_requests' }],
+      ['private'.repeat(3000), { format: 'unreadable_or_large' }],
+      [null, { format: 'empty' }],
+    ]
+    for (const [body, expected] of examples) {
+      const calls = mock(new Response(body, { status: 540, headers: { 'retry-after': '125' } }))
+      await expect(link()).rejects.toMatchObject({ diagnostic: 'stremio:user:http_540', retryAfter: 125000 })
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(warning.mock.calls.at(-1)?.[0])).toMatchObject({ status: 540, ...expected })
+    }
+    expect(warning).toHaveBeenCalledTimes(examples.length)
+    expect(JSON.stringify(warning.mock.calls)).not.toMatch(/private|@|fake-access|Session does not exist/)
+  })
+})

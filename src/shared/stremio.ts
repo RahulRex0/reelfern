@@ -49,7 +49,7 @@ export function validStremioId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 }
 
-async function readResult(response: Response, max: number, stage: RequestStage) {
+export async function readStremioText(response: Response, max: number, stage: RequestStage) {
   if (!response.body) throw new StremioError('incomplete', 0, `stremio:${stage}:missing_body`)
   if (Number(response.headers.get('Content-Length')) > max) {
     await response.body.cancel()
@@ -69,9 +69,14 @@ async function readResult(response: Response, max: number, stage: RequestStage) 
     }
     raw += decoder.decode(value, { stream: true })
   }
+  return raw + decoder.decode()
+}
+
+async function readResult(response: Response, max: number, stage: RequestStage) {
+  const text = await readStremioText(response, max, stage)
   let data: unknown
   try {
-    data = JSON.parse(raw + decoder.decode())
+    data = JSON.parse(text)
   } catch {
     throw new StremioError('incomplete', 0, `stremio:${stage}:invalid_json`)
   }
@@ -87,6 +92,7 @@ function httpDiagnostic(stage: RequestStage, status: number): StremioDiagnostic 
 export async function stremioRequest(
   method: keyof typeof methods,
   body: Record<string, unknown>,
+  inspectProfileFailure?: (response: Response) => Promise<void>,
 ): Promise<unknown> {
   if (method !== 'login' && !validStremioKey(body.authKey))
     throw new StremioError(
@@ -110,7 +116,9 @@ export async function stremioRequest(
     received = true
     if (response.status !== 200) {
       const diagnostic = httpDiagnostic(stage, response.status)
-      await response.body?.cancel()
+      if (method === 'user' && response.status === 540 && inspectProfileFailure)
+        await inspectProfileFailure(response).catch(() => {})
+      else await response.body?.cancel().catch(() => {})
       if (response.status === 429 || response.status >= 500 || response.status === 408) {
         const after = response.headers.get('retry-after') ?? ''
         const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
