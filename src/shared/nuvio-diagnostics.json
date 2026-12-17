@@ -26,6 +26,8 @@
   "nuvio:refresh:invalid_access_token": "Nuvio accepted the refresh but returned a missing or malformed access token.",
   "nuvio:refresh:invalid_refresh_token": "Nuvio accepted the refresh but returned a missing or malformed replacement refresh token.",
   "nuvio:refresh:account_mismatch": "The refreshed session did not match the account originally linked to ReelFern.",
+  "nuvio:refresh:recovery_expired": "ReelFern could not confirm the renewed session before recovery timed out. Reconnect to resume sync.",
+  "nuvio:refresh:save_failed": "ReelFern could not confirm that the renewed Nuvio session was saved. History sync is paused.",
   "nuvio:refresh:claim_lost": "The sync job lost ownership of the connection before it could save the renewed session.",
   "nuvio:profiles:missing": "The linked profile was missing from the list Nuvio returned.",
   "nuvio:profiles:account_mismatch": "The Nuvio profile belongs to a different account than the one originally linked.",

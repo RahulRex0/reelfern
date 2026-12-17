@@ -175,11 +175,13 @@ export async function resumeNuvio(
   owner: string,
   sealed: string,
   save: (nextSealed: string) => Promise<void>,
+  beforeRefresh?: () => Promise<void>,
 ) {
   const key = await encryptionKey(env)
   const connection = await open(key, owner, sealed)
   const { index, user, id } = connection
   async function refreshSession() {
+    await beforeRefresh?.()
     const response = nuvioRecord(await nuvioRequest('refresh', { refresh_token: connection.refresh }))
     const { access_token: access, refresh_token: refresh } = response
     if (!validToken(access)) throw NuvioError.session('nuvio:refresh:invalid_access_token')

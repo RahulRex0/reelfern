@@ -18,6 +18,7 @@ import {calibrate} from '../engine/semantic'
 import {embeddings,tastePage} from './semantic'
 import {explainShelves} from './explanations'
 import { applyRatingCaptions } from './references'
+import { DeferredNuvioSave } from './nuvio-save'
 import { historyPage, resolveHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
@@ -802,6 +803,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
     await env.DB.batch(statements)
     return next.phase !== 'done'
   } catch (error) {
+    if (error instanceof DeferredNuvioSave) throw error
     // An optimistic-lock guard abort means a newer profile edit or claim
     // superseded this checkpoint while it was running — stop silently.
     if (isGuardAbort(error)) return false

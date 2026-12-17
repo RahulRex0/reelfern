@@ -3,7 +3,6 @@ import {
   nuvioEnabled,
   NuvioError,
   PAGE_SIZE,
-  resumeNuvio,
   type NuvioEvent,
 } from '../providers/nuvio'
 import {
@@ -18,6 +17,7 @@ import stremioDiagnostics from '../shared/stremio-diagnostics.json'
 import type { Status } from '../shared/types'
 import { ApiError, check, day, digest, sql, tt, type Job } from './common'
 import { recordError } from './errors'
+import { resumeSavedNuvio } from './nuvio-save'
 import { dirty } from './library'
 
 type HistorySource = 'nuvio' | 'stremio'
@@ -27,6 +27,8 @@ const interval = day / 2
 const hour = day / 24
 type HistoryAccount = {
   sealed: string
+  staged: number
+  unresolved: number
   cursor: number | null
   page: number
   previous_page: string | null
@@ -72,6 +74,8 @@ export const recheckNuvioPin = (env: Env, profile: string) =>
 function nuvioPause(error: NuvioError, backoff: number) {
   const preserved = 'Saved watches are preserved.'
   const retry = `${preserved} ReelFern will retry automatically.`
+  if (error.sessionCode === 'nuvio:refresh:save_failed')
+    return { message: `Sync paused while ReelFern saves the renewed session. ${retry}`, wait: backoff }
   // Operator diagnostics are more specific than the user-facing recovery policy.
   if (error.reason === 'credentials')
     return {
@@ -268,17 +272,7 @@ function guardedUpdate(env: Env, query: D1PreparedStatement) {
 }
 
 async function nuvioPage(env: Env, profile: string, account: HistoryAccount, claim: string) {
-  const source = await resumeNuvio(env, profile, account.sealed, async (sealed) => {
-    // A rotated token is single-use and must survive an unrelated profile edit.
-    const result = await sql(
-      env,
-      "UPDATE history_accounts SET sealed=? WHERE profile=? AND source='nuvio' AND claim=?",
-      sealed,
-      profile,
-      claim,
-    ).run()
-    if (!result.meta.changes) throw NuvioError.session('nuvio:refresh:claim_lost')
-  })
+  const source = await resumeSavedNuvio(env, profile, claim, account)
   const cursor = account.cursor ?? (await source.cursor())
   const snapshot = account.page > 0
   const events = snapshot ? await source.snapshot(account.page) : await source.delta(cursor)
@@ -388,12 +382,13 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     `UPDATE history_accounts SET claim=?,lease_until=?
     WHERE profile=? AND source=? AND retry_at<=?
       AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND revision=?)
-      AND (lease_until<=? OR NOT EXISTS(
+      AND (lease_until<=? OR (nuvio_rotation IS NULL AND NOT EXISTS(
         SELECT 1 FROM jobs active JOIN profiles ap ON ap.id=active.profile
         WHERE active.profile=history_accounts.profile AND active.revision=ap.revision
           AND history_accounts.claim LIKE active.id || ':' || active.revision || ':%'
-      ))
-    RETURNING sealed,cursor,page,previous_page,meta_index,attempts`,
+      )))
+    RETURNING coalesce(nuvio_pending_sealed,sealed) AS sealed,nuvio_pending_sealed IS NOT NULL AS staged,
+      nuvio_rotation IS NOT NULL AS unresolved,cursor,page,previous_page,meta_index,attempts`,
     claim,
     now + 90000,
     profile,

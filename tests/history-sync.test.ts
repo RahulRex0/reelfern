@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { afterEach, expect, it, vi } from 'vitest'
-import worker from '../src/worker'
+import worker, { RefreshWorkflow } from '../src/worker'
+import { DeferredNuvioSave, recoverNuvioSave } from '../src/server/nuvio-save'
 import { advance, scheduled, type Payload } from '../src/server/jobs'
 import { day, sql } from '../src/server/common'
 import type { LibraryItem, Status } from '../src/shared/types'
@@ -29,6 +30,14 @@ const event = (event_id: number, content_id: string, operation = 'upsert') => ({
   operation,
 })
 
+const nuvioSave = () =>
+  sql(
+    env,
+    "SELECT nuvio_save_state AS state,nuvio_saved_at AS savedAt FROM history_accounts WHERE source='nuvio'",
+  ).first()
+const nuvioSealed = () =>
+  sql(env, "SELECT sealed FROM history_accounts WHERE source='nuvio'").first<string>('sealed')
+
 async function setup() {
   let now = Date.UTC(2026, 11, 14)
   vi.spyOn(Date, 'now').mockImplementation(() => now)
@@ -42,6 +51,7 @@ async function setup() {
     HISTORY_ENCRYPTION_KEY: 'cf'.repeat(32),
     REFRESH_WORKFLOW: { create: async ({ params }: { params: Payload }) => queue.push(params) },
   } as unknown as Env
+  let rotations = 0
   const provider = {
     snapshot: [
       watched('tt0000001'),
@@ -63,6 +73,8 @@ async function setup() {
     lockedUntil: null as string | null,
     nuvioId: 'slot',
     refreshFailure: null as Response | null,
+    refreshes: [] as string[],
+    afterIssue: async () => {},
     limited: false,
     during: async () => {},
   }
@@ -106,13 +118,20 @@ async function setup() {
     const name = u.pathname.split('/').pop() ?? ''
     provider.calls.push(name)
     const body = JSON.parse(String(init.body))
-    if (name === 'token' && provider.refreshFailure) return provider.refreshFailure
-    if (name === 'token')
+    if (name === 'token') {
+      provider.refreshes.push(body.refresh_token)
+      if (provider.refreshFailure) return provider.refreshFailure
+      // Model a single-use grant. The old token stops working before the response arrives.
+      if (body.refresh_token !== (rotations ? `rotated.refresh.${rotations}` : cred.refresh))
+        return Response.json({ error_code: 'refresh_token_already_used' }, { status: 400 })
+      const issued = ++rotations
+      await provider.afterIssue()
       return Response.json({
-        access_token: 'rotated.access',
-        refresh_token: 'rotated.refresh',
+        access_token: `rotated.access.${issued}`,
+        refresh_token: `rotated.refresh.${issued}`,
         expires_in: 3600,
       })
+    }
     if (name === 'sync_pull_profiles')
       return Response.json([
         {
@@ -174,12 +193,15 @@ async function setup() {
     if (end.error) throw Error(end.error)
     return end
   }
-  const tick = async (hours: number) => {
+  const schedule = async (hours: number) => {
     now += (day * hours) / 24
     await scheduled(bindings)
+  }
+  const tick = async (hours: number) => {
+    await schedule(hours)
     return finish()
   }
-  return { api, status, provider, finish, tick, catalog, library, counts, queue, bindings }
+  return { api, status, provider, finish, tick, schedule, catalog, library, counts, queue, bindings }
 }
 
 it('connects, reads the snapshot then deltas, excludes all identities, refreshes automatically and unlinks safely', async () => {
@@ -264,10 +286,64 @@ it('protects a saved feed during provider throttling and resumes at the prior ev
   expect(h.provider.cursors).toEqual([7, 8, 8])
 })
 
+it('saves each rotation even when the subsequent profile check pauses sync for a PIN', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  expect(h.provider.refreshes).toEqual([])
+  expect(await nuvioSave()).toEqual({ state: null, savedAt: null })
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    h.provider.locked = cycle === 2
+    const before = await nuvioSealed()
+    const { nuvio } = await h.tick(13)
+    if (h.provider.locked) expect(nuvio.error).toContain('PIN')
+    else expect(nuvio).toMatchObject({ error: null, lastSync: Date.now() })
+    expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
+    expect(await nuvioSealed()).not.toBe(before)
+  }
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1', 'rotated.refresh.2'])
+  const events = (await sql(env, "SELECT * FROM error_events WHERE phase='nuvio'").all()).results
+  const dump = await (await h.api('export')).text()
+  expect(dump + JSON.stringify([await h.status(), events]) + (await nuvioSealed())).not.toMatch(
+    /rotated\.(access|refresh)|synthetic-nuvio|nuvio_save/,
+  )
+})
+
+it('keeps a rotation exclusive when an edit starts a replacement job before the response arrives', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  const before = await nuvioSealed()
+  let during: unknown
+  h.provider.afterIssue = async () => {
+    h.provider.afterIssue = async () => {}
+    const edit = await h.api('edit', { id: 'tt0000001', watched: true })
+    const replacement = h.queue.shift()
+    if (!edit.ok || !replacement) throw Error('Expected the edit to dispatch a replacement job')
+    if (await advance(h.bindings, replacement)) h.queue.push(replacement)
+    during = await nuvioSave()
+  }
+  const result = await h.tick(13)
+  expect(during).toEqual({ state: 'pending', savedAt: null })
+  expect(h.provider.refreshes).toEqual([cred.refresh])
+  expect(result.nuvio.error).toBeNull()
+  expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
+  expect(await nuvioSealed()).not.toBe(before)
+  h.provider.delta = [event(9, 'tt0000005')]
+  const later = await h.tick(13)
+  expect(later.nuvio).toMatchObject({ error: null, watched: 4, lastSync: Date.now() })
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
+  expect(await sql(env, "SELECT code FROM error_events WHERE phase='nuvio'").first()).toBeNull()
+})
+
 it('records only the safe refresh failure and resumes from the saved cursor after 12 hours', async () => {
   const h = await setup()
   await h.api('nuvio/connect', cred)
-  const { nuvio: first } = await h.finish()
+  await h.finish()
+  const { nuvio: first } = await h.tick(13)
+  const savedAt = Date.now()
+  const sealed = await nuvioSealed()
+  expect(await nuvioSave()).toEqual({ state: 'saved', savedAt })
   const code = 'nuvio:refresh:refresh_token_not_found'
   h.provider.refreshFailure = Response.json(
     { error_code: 'refresh_token_not_found', msg: `private detail ${cred.refresh}` },
@@ -281,6 +357,9 @@ it('records only the safe refresh failure and resumes from the saved cursor afte
   })
   expect(paused.error).toContain('Reconnect your Nuvio profile')
   expect(paused.error).not.toMatch(/private|synthetic|nuvio:|refresh_token/)
+  expect(await nuvioSave()).toEqual({ state: 'rejected', savedAt })
+  expect(await nuvioSealed()).toBe(sealed)
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
   const account = () => sql(env, "SELECT error,attempts FROM history_accounts WHERE source='nuvio'").first()
   expect(await account()).toEqual({ error: `${paused.error} [${code}]`, attempts: 1 })
   const log = () => sql(env, "SELECT code,reason,count FROM error_events WHERE phase='nuvio'").first()
@@ -292,7 +371,10 @@ it('records only the safe refresh failure and resumes from the saved cursor afte
   await h.tick(11)
   expect(h.provider.calls).toHaveLength(calls)
   expect((await h.tick(1)).nuvio).toMatchObject({ error: null, retryAt: null, watched: 4 })
-  expect(h.provider.cursors).toEqual([7, 8])
+  expect(h.provider.cursors).toEqual([7, 8, 8])
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1', 'rotated.refresh.1'])
+  expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
+  expect(await nuvioSealed()).not.toBe(sealed)
   expect(await account()).toEqual({ error: null, attempts: 0 })
   expect(await log()).toEqual(record)
 })
@@ -468,7 +550,10 @@ it('counts Stremio link failures without storing the submitted profile or sessio
   expect(response.status).toBe(422)
   expect(await response.text()).not.toContain('stremio:')
   const code = 'stremio:user:profile_mismatch'
-  const event = await sql(env, "SELECT code,reason,count FROM error_events WHERE phase='stremio:link'").first()
+  const event = await sql(
+    env,
+    "SELECT code,reason,count FROM error_events WHERE phase='stremio:link'",
+  ).first()
   expect(event).toEqual({ code, reason: diagnostics[code], count: 1 })
   expect((await h.status()).stremio.error).toBeNull()
 })
@@ -477,7 +562,11 @@ it('rebuilds a corrupt local index and only emits a fixed check label', async ()
   const h = await setup()
   await h.api('stremio/connect', stremioSession)
   await h.finish()
-  await sql(env, "UPDATE history_accounts SET meta_index=? WHERE source='stremio'", JSON.stringify(['invalid private text'])).run()
+  await sql(
+    env,
+    "UPDATE history_accounts SET meta_index=? WHERE source='stremio'",
+    JSON.stringify(['invalid private text']),
+  ).run()
   const status = await h.tick(12)
   expect(status.stremio.watched).toBe(2)
   expect(status.stremio.error).toContain('paused')
@@ -684,4 +773,142 @@ it('rebuilds the Stremio index after a queued film disappears between pages', as
   expect(recovered.stremio.error).toBeNull()
   expect(recovered.stremio.watched).toBe(1)
   expect(h.provider.fetched.map((ids) => ids.length)).toEqual([80, 1, 80])
+})
+
+async function blockSaves(alsoStaging = false) {
+  await sql(
+    env,
+    `CREATE TRIGGER synthetic_write_failure BEFORE UPDATE OF sealed${alsoStaging ? ',nuvio_pending_sealed' : ''}
+     ON history_accounts BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END`,
+  ).run()
+}
+const allowSaves = () => sql(env, 'DROP TRIGGER synthetic_write_failure').run()
+
+it('keeps a failed save encrypted and restores it before another refresh even if promotion also fails', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  const first = await h.tick(13)
+  const savedAt = Date.now()
+  const original = await nuvioSealed()
+  await blockSaves()
+  const paused = (await h.tick(13)).nuvio
+  expect(paused.error).toContain('retry automatically')
+  expect(paused.error).not.toContain('Reconnect')
+  expect(paused.lastSync).toBe(first.nuvio.lastSync)
+  expect(await nuvioSave()).toEqual({ state: 'failed', savedAt })
+  expect(await nuvioSealed()).toBe(original)
+  const staged = () =>
+    sql(env, 'SELECT nuvio_pending_sealed AS value FROM history_accounts').first<string>('value')
+  const pending = await staged()
+  expect(pending).toBeTruthy()
+  expect(pending).not.toBe(original)
+  const log = (await sql(env, "SELECT code,reason FROM error_events WHERE phase='nuvio'").all()).results
+  expect(log).toEqual([
+    { code: 'nuvio:refresh:save_failed', reason: nuvioDiagnostics['nuvio:refresh:save_failed'] },
+  ])
+  const dump = await (await h.api('export')).text()
+  expect(dump + JSON.stringify([paused, log])).not.toContain(pending)
+  expect(pending + JSON.stringify(log)).not.toMatch(/rotated\.|synthetic/)
+  await h.tick(1)
+  expect(await staged()).toBe(pending)
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
+  await allowSaves()
+  const resumed = (await h.tick(2)).nuvio
+  expect(resumed).toMatchObject({ error: null, lastSync: Date.now() })
+  expect(await staged()).toBeNull()
+  expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1', 'rotated.refresh.2'])
+})
+
+it('checkpoints only ciphertext and retries the save step independently when both D1 writes fail', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  await blockSaves(true)
+  await h.schedule(13)
+  const payload = h.queue.shift()
+  let retries = 0
+  const step = {
+    async do(name: string, options: unknown, callback?: () => Promise<unknown>) {
+      if (!callback) return (options as () => Promise<unknown>)()
+      if (name.startsWith('save renewed session')) {
+        expect(options).toMatchObject({ retries: { limit: 12, backoff: 'exponential' } })
+        expect(await nuvioSave()).toEqual({ state: 'pending', savedAt: null })
+        await expect(callback()).rejects.toThrow('awaiting database recovery')
+        await allowSaves()
+        retries++
+        await callback()
+        await callback() // Lost acknowledgement of a successful recovery.
+        return
+      }
+      const value = await callback()
+      if (typeof value === 'object') {
+        expect(Object.keys(value as object).sort()).toEqual(['rotation', 'sealed'])
+        expect(JSON.stringify(value)).not.toMatch(/synthetic-nuvio|rotated\.|"owner"|"profile"|"slot"/)
+      }
+      return JSON.parse(JSON.stringify(value))
+    },
+  }
+  await Reflect.apply(RefreshWorkflow.prototype.run, { env: h.bindings }, [{ payload }, step])
+  expect(retries).toBe(1)
+  expect((await h.finish()).nuvio).toMatchObject({ error: null, lastSync: Date.now() })
+  expect(h.provider.refreshes).toEqual([cred.refresh])
+  expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
+  await h.tick(13)
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
+})
+
+it('does not replay an unresolved renewal after expiry or restore a disconnected session', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  await blockSaves(true)
+  const error = await h.tick(13).catch((e) => e)
+  expect(error).toBeInstanceOf(DeferredNuvioSave)
+  await allowSaves()
+  await h.tick(1)
+  expect(await nuvioSave()).toEqual({ state: 'pending', savedAt: null })
+  const expired = (await h.tick(3)).nuvio
+  expect(expired.error).toContain('Reconnect')
+  expect(await nuvioSave()).toEqual({ state: 'failed', savedAt: null })
+  expect(h.provider.refreshes).toEqual([cred.refresh])
+  expect((await h.api('nuvio/disconnect', {})).ok).toBe(true)
+  expect((await h.api('nuvio/connect', { ...cred, refresh: 'replacement' })).ok).toBe(true)
+  const fresh = await nuvioSealed()
+  await recoverNuvioSave(h.bindings, error.recovery)
+  expect(await nuvioSealed()).toBe(fresh)
+  expect(await nuvioSave()).toEqual({ state: null, savedAt: null })
+})
+
+it('verifies a committed lock and token write when D1 loses each first acknowledgement', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  const db = h.bindings.DB
+  const lost = new Set(['nuvio_rotation', 'sealed'])
+  h.bindings.DB = new Proxy(db, {
+    get(target, key) {
+      if (key !== 'prepare') return Reflect.get(target, key)
+      return (query: string) => {
+        const column = query.match(/^UPDATE history_accounts SET (nuvio_rotation|sealed)=\?/)?.[1]
+        const statement = target.prepare(query)
+        if (!column || !lost.has(column)) return statement
+        return {
+          bind: (...values: unknown[]) => ({
+            run: async () => {
+              await statement.bind(...values).run()
+              lost.delete(column)
+              throw new Error('Simulated lost acknowledgement')
+            },
+          }),
+        }
+      }
+    },
+  })
+  expect((await h.tick(13)).nuvio).toMatchObject({ error: null, lastSync: Date.now() })
+  expect(lost.size).toBe(0)
+  expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
+  await h.tick(13)
+  expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
 })

@@ -1,5 +1,6 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { advance, continueJob, scheduled, type Payload } from './server/jobs'
+import { DeferredNuvioSave, recoverNuvioSave } from './server/nuvio-save'
 import { api } from './server/api'
 import { tv } from './server/catalog'
 import { ApiError, fixture, local } from './server/common'
@@ -11,9 +12,23 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, Payload> {
     // once per job. Hand off at 45 calls or fewer, below the 50-call
     // instance ceiling. Durable state is in D1, never a multi-megabyte payload.
     for (let i = 0; i < 7; i++) {
-      const more = await step.do(`checkpoint ${i}`, { retries: { limit: 0, delay: '1 second' } }, () =>
-        advance(this.env, event.payload),
-      )
+      const more = await step.do(`checkpoint ${i}`, { retries: { limit: 0, delay: '1 second' } }, async () => {
+        try {
+          return await advance(this.env, event.payload)
+        } catch (error) {
+          if (error instanceof DeferredNuvioSave) return error.recovery
+          throw error
+        }
+      })
+      if (typeof more === 'object') {
+        // The preceding checkpoint holds only ciphertext and an opaque ID.
+        // Never repeat a provider refresh to recover from a database outage.
+        await step.do(
+          `save renewed session ${i}`,
+          { retries: { limit: 12, delay: '2 seconds', backoff: 'exponential' } },
+          () => recoverNuvioSave(this.env, more),
+        )
+      }
       if (!more) return
     }
     await step.do('continue', () => continueJob(this.env, event.payload))
