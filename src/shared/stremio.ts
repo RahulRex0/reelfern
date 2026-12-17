@@ -16,10 +16,11 @@ const messages = {
   expired: 'This sign-in link has expired. Start again to get a fresh link.',
 }
 
-// Keep the server's operator-facing descriptions out of the browser bundle.
-// Only fixed keys can be recorded. Never copy provider payloads or thrown text.
-export type StremioDiagnostic = keyof typeof import('./stremio-diagnostics.json')
+// Keep operator descriptions out of the browser bundle. Only fixed keys and
+// validated numeric HTTP statuses can be recorded, never provider text.
 type RequestStage = 'user' | 'meta' | 'get' | 'link'
+export type StremioDiagnostic =
+  keyof typeof import('./stremio-diagnostics.json') | `stremio:${RequestStage}:http_${number}`
 
 export class StremioError extends Error {
   constructor(
@@ -77,14 +78,9 @@ async function readResult(response: Response, max: number, stage: RequestStage) 
   return stremioRecord(data, `stremio:${stage}:invalid_envelope`)
 }
 
-const commonStatuses = [400, 401, 403, 404, 408, 429, 500, 502, 503, 504] as const
 function httpDiagnostic(stage: RequestStage, status: number): StremioDiagnostic {
-  const known = commonStatuses.find((code) => code === status)
-  if (known) return `stremio:${stage}:http_${known}`
-  if (status >= 500 && status < 600) return `stremio:${stage}:http_5xx`
-  if (status >= 400 && status < 500) return `stremio:${stage}:http_4xx`
-  if (status >= 300 && status < 400) return `stremio:${stage}:http_3xx`
-  if (status >= 200 && status < 300) return `stremio:${stage}:http_2xx`
+  if (Number.isInteger(status) && status >= 100 && status <= 599 && status !== 200)
+    return `stremio:${stage}:http_${status}`
   return `stremio:${stage}:http_other`
 }
 
@@ -216,7 +212,7 @@ async function linkRequest(code?: string) {
     })
     if (response.status !== 200) {
       await response.body?.cancel()
-      throw new StremioError('temporary')
+      throw new StremioError('temporary', 0, httpDiagnostic('link', response.status))
     }
     const data = await readResult(response, 64 * 1024, 'link')
     if (data.error) {

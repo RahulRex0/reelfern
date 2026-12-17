@@ -36,16 +36,33 @@ type HistoryAccount = {
   attempts: number
 }
 
-// Use fixed strings only. Provider responses can include credentials and watch data.
+// Never record a provider body, header, status text or thrown message.
+const stremioChecks = {
+  user: 'profile check',
+  meta: 'library index request',
+  get: 'library page request',
+  link: 'sign-in request',
+}
+export function stremioDiagnosticMessage(code: unknown): string | null {
+  if (typeof code !== 'string') return null
+  if (Object.hasOwn(stremioDiagnostics, code))
+    return stremioDiagnostics[code as keyof typeof stremioDiagnostics]
+  const match = /^stremio:(user|meta|get|link):http_([1-5][0-9]{2})$/.exec(code)
+  if (!match || match[2] === '200') return null
+  const check = stremioChecks[match[1] as keyof typeof stremioChecks]
+  return `The Stremio ${check} returned HTTP ${match[2]}.`
+}
+
 async function logStremio(env: Env, phase: 'stremio' | 'stremio:link', error: StremioError) {
-  const code = Object.hasOwn(stremioDiagnostics, error.diagnostic) ? error.diagnostic : null
+  const message = stremioDiagnosticMessage(error.diagnostic)
+  const code = message ? error.diagnostic : null
   await recordError(
     env,
     'history',
     phase,
     error,
     code ?? 'stremio:unknown',
-    code ? stremioDiagnostics[code] : 'Stremio failed an unknown check.',
+    message ?? 'Stremio failed an unknown check.',
   )
   return code
 }

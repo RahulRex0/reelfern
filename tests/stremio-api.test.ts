@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resumeNuvio } from '../src/providers/nuvio'
 import { connectStremio, resumeStremio, STREMIO_PAGE_SIZE, stremioEnabled } from '../src/providers/stremio'
+import { stremioDiagnosticMessage } from '../src/server/history'
 import { loginStremio, selectStremio, startStremioLink } from '../src/shared/stremio'
 import diagnostics from '../src/shared/stremio-diagnostics.json'
 
@@ -172,7 +173,41 @@ describe('Stremio diagnostics', () => {
       expect(key.length).toBeLessThanOrEqual(48)
       expect(description.length).toBeLessThanOrEqual(140)
       expect(description).toMatch(/^[^\n]+\.$/)
+      expect(stremioDiagnosticMessage(key)).toBe(description)
     }
+  })
+  it('allows only exact HTTP statuses and known request stages beyond the static dictionary', () => {
+    for (const stage of ['user', 'meta', 'get', 'link']) {
+      for (const status of [100, 199, 201, 302, 418, 520, 521, 522, 523, 524, 525, 526, 530, 599]) {
+        expect(stremioDiagnosticMessage(`stremio:${stage}:http_${status}`)).toContain(`HTTP ${status}.`)
+      }
+    }
+    const invalid = ['099', '200', '600', '0524', '5.24', '5e2', '５２４', '524\n', '524 private', '524:foo']
+    for (const status of invalid) expect(stremioDiagnosticMessage(`stremio:user:http_${status}`)).toBeNull()
+    const unknown = ['stremio:queue:http_520', 'stremio:user:api_524', 'toString', ['stremio:user:http_520']]
+    for (const code of unknown) expect(stremioDiagnosticMessage(code)).toBeNull()
+  })
+  it('preserves unusual HTTP statuses without changing retry and sign-in behavior', async () => {
+    mock(
+      new Response(null, { status: 302 }),
+      new Response(null, { status: 599, headers: { 'Retry-After': '7200' } }),
+      user,
+      user,
+      new Response(null, { status: 204 }),
+    )
+    await expect(startStremioLink()).rejects.toMatchObject({
+      reason: 'temporary',
+      diagnostic: 'stremio:link:http_302',
+    })
+    await expect(link()).rejects.toMatchObject({
+      reason: 'temporary',
+      diagnostic: 'stremio:user:http_599',
+      retryAfter: 7200000,
+    })
+    await expect((await connected()).meta()).rejects.toMatchObject({
+      reason: 'credentials',
+      diagnostic: 'stremio:meta:http_204',
+    })
   })
   it('distinguishes transport, timeout, response format, profile and API failures without retaining payloads', async () => {
     const detail = 'private@example.invalid'
@@ -224,7 +259,7 @@ describe('Stremio diagnostics', () => {
     })
     await expect(session.get([item._id])).rejects.toMatchObject({
       reason: 'credentials',
-      diagnostic: 'stremio:get:http_4xx',
+      diagnostic: 'stremio:get:http_418',
     })
     await expect(session.meta()).rejects.toMatchObject({
       reason: 'temporary',

@@ -67,6 +67,7 @@ async function setup() {
       { id: 'tt0000008', mtime: 2000, count: 1 },
     ],
     stremioMeta: undefined as [string, number][] | undefined,
+    stremioFailure: null as Response | null,
     fetched: [] as string[][],
     partial: false,
     locked: false as boolean | undefined,
@@ -101,7 +102,8 @@ async function setup() {
     if (u.origin === 'https://api.strem.io') {
       const body = JSON.parse(String(init.body))
       if (body.authKey !== 'synthetic-stremio-session') throw Error('Wrong session')
-      if (u.pathname === '/api/getUser') return Response.json({ result: { _id: 'sample-owner' } })
+      if (u.pathname === '/api/getUser')
+        return provider.stremioFailure ?? Response.json({ result: { _id: 'sample-owner' } })
       if (body.collection !== 'libraryItem') throw Error('Wrong collection')
       if (u.pathname === '/api/datastoreMeta')
         return Response.json({ result: provider.stremioMeta ?? provider.stremio.map((r) => [r.id, r.mtime]) })
@@ -542,6 +544,50 @@ it('refuses a locked profile and discards a page that arrived after disconnect',
 })
 
 const stremioSession = { authKey: 'synthetic-stremio-session', profileId: 'sample-owner' }
+
+it('keeps distinct HTTP statuses in Stremio pauses and daily logs while preserving watches and retrying', async () => {
+  const h = await setup()
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  await h.api('stremio/connect', stremioSession)
+  const { lastSync } = (await h.finish()).stremio
+  const current = () => sql(env, "SELECT error,attempts FROM history_accounts WHERE source='stremio'").first()
+  for (const [status, hours, attempts] of [
+    [520, 12, 1],
+    [524, 1, 2],
+  ]) {
+    h.provider.stremioFailure = new Response('private body', {
+      status,
+      statusText: 'private status',
+      headers: { 'X-Detail': 'private header' },
+    })
+    const { stremio } = await h.tick(hours)
+    const code = `stremio:user:http_${status}`
+    const retryAt = Date.now() + 2 ** (attempts - 1) * 3600000
+    expect(stremio).toMatchObject({ watched: 2, lastSync, retryAt })
+    expect(stremio.error).toContain('paused')
+    expect(stremio.error).not.toContain('stremio:')
+    expect(await current()).toEqual({ error: `${stremio.error} [${code}]`, attempts })
+  }
+  h.provider.stremioFailure = null
+  const recovered = await h.tick(2)
+  expect(recovered.stremio).toMatchObject({ watched: 2, lastSync: Date.now(), retryAt: null, error: null })
+  expect(await current()).toEqual({ error: null, attempts: 0 })
+  const events = await sql(
+    env,
+    "SELECT code,reason,count FROM error_events WHERE phase='stremio' ORDER BY code",
+  ).all()
+  expect(events.results).toEqual(
+    [520, 524].map((status) => ({
+      code: `stremio:user:http_${status}`,
+      reason: `The Stremio profile check returned HTTP ${status}.`,
+      count: 1,
+    })),
+  )
+  const logs = JSON.stringify(log.mock.calls)
+  expect(logs).toContain('stremio:user:http_524')
+  expect(logs).not.toContain('private')
+  expect(logs).not.toContain(stremioSession.authKey)
+})
 
 it('counts Stremio link failures without storing the submitted profile or session in telemetry', async () => {
   const h = await setup()
