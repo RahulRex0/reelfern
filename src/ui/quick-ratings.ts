@@ -13,8 +13,18 @@ interface Failure extends Rating {
 
 // Keep writes alive across dashboard tabs. The deck advances before the first
 // network round trip, but only acknowledged edits count as rated.
-export function useQuickRatings() {
+export function useQuickRatings(count: (key: 'rate') => void) {
   const { post, status, reload, signOut, ratingWrites } = useProfile()
+  // Bridge the short gap between a successful write and the next status response.
+  const [waitingOn, setWaitingOn] = useState<typeof status>()
+  const current = useRef(status)
+  const awaitingStatus = waitingOn === status
+  useEffect(() => {
+    current.current = status
+    if (!awaitingStatus) return
+    const timeout = window.setTimeout(() => setWaitingOn(undefined), 5000)
+    return () => window.clearTimeout(timeout)
+  }, [status, awaitingStatus])
   const queue = useRef<Rating[]>([])
   const excluded = useRef(new Set<number>())
   const [pending, setPending] = useState(0)
@@ -47,6 +57,8 @@ export function useQuickRatings() {
       try {
         await post('edit', { ...target, score, origin: 'popular' })
         if (!queue.current.length) return
+        count('rate')
+        setWaitingOn(current.current)
         setSaved(({ count }) => ({ count: count + 1, last: { movie, score } }))
       } catch (error) {
         if (!queue.current.length) return
@@ -84,6 +96,6 @@ export function useQuickRatings() {
     save(failure.movie, failure.score)
   }
 
-  return { excluded, pending, saved, failures, save, dismiss, retry }
+  return { excluded, awaitingStatus, pending, saved, failures, save, dismiss, retry }
 }
 export type QuickRatings = ReturnType<typeof useQuickRatings>

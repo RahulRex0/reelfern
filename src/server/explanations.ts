@@ -1,3 +1,4 @@
+import { explorePrefix } from '../engine/captions'
 import { aiEnabled, EXPLAIN_MODEL, explain, recordCache } from '../providers/ai'
 import type { SavedPick } from '../shared/types'
 import { day, digest, sql, type Job } from './common'
@@ -32,9 +33,27 @@ export function buildEvidenceKey(role: Role, proof: string) {
 export function explanationOptions(proof: string): string[] {
   if (!proof || proof.length > 420 || /[<>\r\n]|https?:\/\/|```/i.test(proof)) return []
   const variations = [
+    [/^(.+?) directed both this film and “([^“”]+)”/, '$1 also directed “$2”'],
+    [/^(.+?) also directed “([^“”]+)”/, '$1 directed both this film and “$2”'],
+    [/^You’ll see (.+?) here and in “([^“”]+)”/, '$1 appears in this film and in “$2”'],
+    [
+      /^Like “([^“”]+)”, this film (feature|explore)s (.+?) and has ties to /,
+      'This film and “$1” both $2 $3 and have ties to ',
+    ],
+    [
+      /^This film and “([^“”]+)” both (feature|explore) (.+?) and have ties to /,
+      'Like “$1”, this film $2s $3 and has ties to ',
+    ],
+    [/^Like “([^“”]+)”, this film (feature|blend|explore)s /, 'This film and “$1” both $2 '],
+    [/^This film and “([^“”]+)” both (feature|explore) /, 'Like “$1”, this film $2s '],
+    [/^This film and “([^“”]+)” both have ties to /, 'Like “$1”, this film has ties to '],
+    [
+      /^You gave at least 7 out of 10 to two or more films by (.+?)\.$/,
+      'You rated multiple films by $1 at least 7 out of 10.',
+    ],
+    // Caption proofs may still be waiting on a checkpoint from a previous release.
     [/^The same director as “([^“”]+)”, (.+?), returns here/, '$2, who directed “$1”, returns here'],
     [/^(.+?) appears in this film and in “([^“”]+)”/, 'You’ll see $1 here and in “$2”'],
-    [/^Like “([^“”]+)”, this film explores /, 'This film and “$1” both explore '],
     [
       /^This film brings together (.+?), a combination you’ve seen in “([^“”]+)”\./,
       'This film combines $1, just as “$2” does.',
@@ -44,11 +63,7 @@ export function explanationOptions(proof: string): string[] {
       'You gave at least 7 out of 10 to two or more films by $1.',
     ],
   ] as const
-  const stretchMatch =
-    /^(?:A stretch beyond your usual picks\. |Try a genre beyond your usual picks · [^.]+\. |A change from the languages of your favourites\. |Explore another decade with this \d{4} release\. )/.exec(
-      proof,
-    )
-  const prefix = stretchMatch?.[0] ?? ''
+  const prefix = explorePrefix.exec(proof)?.[0] ?? ''
   const body = proof.slice(prefix.length)
   for (const [pattern, replacement] of variations) {
     const alternate = prefix + body.replace(pattern, replacement)

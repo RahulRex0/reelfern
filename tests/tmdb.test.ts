@@ -171,6 +171,19 @@ it('rejects redirects without forwarding application credentials in workerd', as
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
+it('skips regional discovery on both passes when no region is selected', async () => {
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    paths.push(url)
+    return Response.json({ results: [{ id: 77 }] })
+  })
+  const favorites = [fixtureMovie(1)]
+  const ids = await pool(live, [], favorites)
+  expect(await expandPool(live, [], favorites, ids)).toEqual([77])
+  expect(paths.some((url) => url.includes('page=2'))).toBe(true)
+  expect(paths.some((url) => /with_original_language|with_origin_country/.test(url))).toBe(false)
+})
+
 it('fetches each selected region separately and keeps country distinct from language and production', async () => {
   const paths: string[] = []
   vi.stubGlobal('fetch', async (url: string) => {

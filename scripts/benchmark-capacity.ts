@@ -32,7 +32,7 @@ const publishSize = 4
 const settings: Preferences = {
   ...defaults,
   regions: ['lang-ml', 'lang-en', 'country-IN'],
-  rows: [...defaults.rows, 'lang-en', 'country-IN'],
+  rows: [...defaults.rows, 'language', 'lang-en', 'country-IN'],
 }
 const order = publishingOrder(settings.rows)
 

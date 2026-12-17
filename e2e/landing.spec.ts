@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { connection } from '../src/engine/captions'
 
 const title = 'ReelFern • Movie Recommendation Rows'
 
@@ -51,7 +52,7 @@ test.describe('Public landing page without JavaScript', () => {
     await pick.press('Enter')
     const details = page.getByRole('dialog', { name: /Prisoners/ })
     await expect(details).toBeVisible()
-    await expect(details).toHaveAccessibleDescription(/Zodiac/)
+    await expect(details).toHaveAccessibleDescription(connection(['cast:Jake Gyllenhaal'], 'Zodiac', 146233))
     await page.keyboard.press('Escape')
     await expect(details).toBeHidden()
   })

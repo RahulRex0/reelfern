@@ -266,7 +266,8 @@ it('rejects invalid and conflicting retries, honors edits and row order', async 
   ]) {
     expect((await a.load([{ ...row, ...data } as Rating])).status).toBe(400)
   }
-  const prefs = { ...defaults, rows: ['language', 'for-you'], language: 'fr' }
+  // Older profiles only have the single language field.
+  const prefs = { ...defaults, rows: ['language', 'for-you'], language: 'fr', regions: undefined }
   await a.post('preferences', prefs)
   await h.finish()
   const manifest = (await (await h.request(a.manifest)).json()) as {
@@ -310,6 +311,39 @@ it('discards an obsolete checkpoint without changing the active catalog', async 
   expect(await h.page(a.manifest)).not.toEqual(original)
 })
 
+it('keeps regional catalogs opt-in through rating, removal, refresh and profile recovery', async () => {
+  const h = harness()
+  const a = await h.user()
+  const catalogIds = async () =>
+    ((await (await h.request(a.manifest)).json()) as { catalogs: { id: string }[] }).catalogs.map((c) => c.id)
+  const initial = (await a.status()).preferences
+  expect(initial.regions).toEqual([])
+  expect(initial.language).toBeUndefined()
+  expect(await catalogIds()).toEqual(['for-you', 'because', 'hidden-gems', 'new-releases', 'explore'])
+  await a.post('edit', { id: fixtureMovie(1).id, score: 10 })
+  await h.finish()
+  expect((await a.status()).preview).not.toHaveProperty('language')
+  expect(await catalogIds()).toEqual(initial.rows)
+  const rows = ['language', ...initial.rows]
+  expect((await a.post('preferences', { ...initial, rows, regions: ['lang-ml'] })).status).toBe(200)
+  await h.finish()
+  expect((await a.status()).preview.language?.length).toBeGreaterThan(0)
+  expect(await catalogIds()).toEqual(rows)
+  // Clearing the list takes precedence over a legacy language value, including on reload.
+  const cleared = { ...initial, language: 'ml', regions: [] }
+  expect((await a.post('preferences', { ...cleared, rows })).status).toBe(400)
+  expect((await a.post('preferences', { ...cleared, rows: [] })).status).toBe(400)
+  expect((await a.post('preferences', cleared)).status).toBe(200)
+  expect(await catalogIds()).toEqual(initial.rows)
+  expect((await h.request(new URL('catalog/movie/language.json', a.manifest).href)).status).toBe(404)
+  await h.finish()
+  const recovered = await h.user(a.key)
+  const saved = await recovered.status()
+  expect(saved.preferences.regions).toEqual([])
+  expect(saved.preview).not.toHaveProperty('language')
+  expect(await catalogIds()).toEqual(initial.rows)
+})
+
 it('retains private regional choices and never shows a prior language under a different label', async () => {
   const h = harness(),
     a = await h.user(),
@@ -334,7 +368,7 @@ it('retains private regional choices and never shows a prior language under a di
     'Movies from South Korea',
     'Discover Movies',
   ])
-  expect((await getManifest(b.manifest)).map((x) => x.name)).toContain('Malayalam Movies for You')
+  expect((await getManifest(b.manifest)).map((x) => x.id)).toEqual(defaults.rows)
   await h.finish()
   for (const row of config.rows.slice(0, 4)) {
     const page = await h.page(a.manifest, row)
@@ -347,7 +381,6 @@ it('retains private regional choices and never shows a prior language under a di
     }
   }
   for (const regions of [
-    [],
     ['country-XA'],
     ['lang-en', 'lang-en'],
     ['lang-hi', 'lang-en', 'lang-ko', 'lang-ta', 'lang-es'],
@@ -403,6 +436,35 @@ it('filters saved country rows before paging the preview and TV catalogs', async
     expect(preview[row]).toEqual(before[row])
     expect(await ids(row)).toEqual(before[row]?.map((m) => m.id))
   }
+})
+
+it('removes recordings from saved previews and TV pages before applying offsets, without a refresh', async () => {
+  const h = harness()
+  const a = await h.user()
+  await h.finish()
+  const first = (await a.status()).preview['for-you'] ?? []
+  const ids = async (skip: number) =>
+    (await h.page(a.manifest, 'for-you', `/skip=${skip}`)).map((m) => m.id)
+  const all = [...first.map((m) => m.id), ...(await ids(20))]
+  expect(all).toHaveLength(24)
+
+  // Include two legacy recordings and a flagged alternate on the second page.
+  const patches = [
+    { genres: ['Music'], keywords: ['concert'] },
+    { overview: 'Recorded live at the theatre.' },
+    { performanceRecording: true },
+  ]
+  const removed = [all[0], all[2], all[21]]
+  await env.DB.batch(
+    patches.map((patch, i) =>
+      sql(env, 'UPDATE movies SET data=json_patch(data,?) WHERE id=?', JSON.stringify(patch), removed[i]),
+    ),
+  )
+  const expected = all.filter((id) => !removed.includes(id))
+  const preview = (await a.status()).preview['for-you'] ?? []
+  expect(preview.map((m) => m.id)).toEqual(expected.slice(0, 20))
+  expect(preview[0]).toEqual(first[1])
+  for (const skip of [0, 1, 20]) expect(await ids(skip)).toEqual(expected.slice(skip, skip + 20))
 })
 
 it('loads ten preview rows in three D1 calls and matches TV exclusions before a refresh', async () => {

@@ -1299,3 +1299,27 @@ td small,
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+.picks-building {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  border: 1px solid #3c6951;
+  border-radius: 16px;
+  padding: 16px 20px;
+  background: #152b23;
+  color: var(--green);
+}
+.picks-building svg {
+  flex: none;
+  margin-top: 3px;
+}
+.picks-building strong {
+  display: block;
+  margin-bottom: 4px;
+  line-height: 1.4;
+}
+.picks-building p {
+  color: #c0d7c9;
+  font-size: .91rem;
+}

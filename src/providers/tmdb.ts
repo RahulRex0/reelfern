@@ -1,5 +1,6 @@
 import { isRegionId, type Movie, type RegionId, type SearchResult } from '../shared/types'
 import { movieSignature } from '../engine/semantic'
+import { isPerformanceRecording } from '../engine/performances'
 import { day, sql, tt } from '../server/common'
 
 const API = 'https://api.themoviedb.org/3'
@@ -121,6 +122,7 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     .filter((c) => /^[A-Z]{2}$/.test(c))
   const name = text(data.title, 200) || text(data.original_title, 200)
   if (!name) return null
+  const keywords = names(object(data.keywords).keywords, 100)
   const movie: Movie = {
     overview: text(data.overview, 1450),
     id: data.imdb_id,
@@ -132,7 +134,7 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
         : '',
     release: validRelease(release) ? release : '',
     genres: names(data.genres, 12),
-    keywords: names(object(data.keywords).keywords, 12),
+    keywords: keywords.slice(0, 12),
     directors: names(directors, 8),
     directorIds: [...new Set(directors.map((d) => d.id).filter(validId))],
     cast: names(credits.cast, 6),
@@ -149,6 +151,9 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
     ...(status ? { status } : {}),
     ...(releaseInfo ? releaseInfo : {}),
   }
+  // Capture recording evidence outside the twelve scoring keywords, without changing
+  // the metadata used for taste matching or discarding a user's explicit rating.
+  if (data.video === true || isPerformanceRecording({ ...movie, keywords })) movie.performanceRecording = true
   movie.semanticKey = await movieSignature(movie)
   return movie
 }

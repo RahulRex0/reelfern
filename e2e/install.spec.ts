@@ -149,7 +149,7 @@ test('phone-sized Install waits for a usable movie, then keeps the link during r
   status.lastUpdate = Date.now()
   await expect(input).toHaveValue(manifest, { timeout: 8000 })
   await expect(spinner).toHaveCount(0)
-  await expect(page.locator('.stats')).toContainText('1 of 6 movie rows ready')
+  await expect(page.locator('.stats')).toContainText('1 of 5 movie rows ready')
   await expect(qr).toBeVisible()
   await expect(button(page, 'Copy link')).toBeEnabled()
   await expect(apps).toHaveCount(2)
@@ -297,6 +297,7 @@ test('Install nudges discovery profiles without ratings or history sync and deep
   const { status } = await installPage(page)
   status.stremio.enabled = true
   status.nuvio.enabled = true
+  status.preferences = { ...defaults, regions: ['lang-ml'], rows: [...defaults.rows, 'language'] }
   status.preview = { 'for-you': [movie], language: [movie] }
   await returning(page)
 
@@ -376,7 +377,7 @@ test('Install hides the setup banner once ratings, history sync, Trakt, or perso
   status.preview = Object.fromEntries(defaults.rows.map((row) => [row, [movie]]))
   await returning(page)
   await expect(banner).toHaveCount(0)
-  await expect(page.locator('.stats')).toContainText('6 movie rows ready')
+  await expect(page.locator('.stats')).toContainText('5 movie rows ready')
 })
 
 test('phone-sized saved add-on check reads only a separately approved service and never starts a TV request', async ({

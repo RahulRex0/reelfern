@@ -15,6 +15,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react'
+import { connection, exploreReason, genreStretch } from '../engine/captions'
 import type { Status } from '../shared/types'
 import {
   api,
@@ -29,6 +30,7 @@ import {
   type View,
 } from './shared'
 import { Ratings } from './ratings'
+import { Feedback, useFeedback } from './feedback'
 import { useQuickRatings } from './quick-ratings'
 import { Rows } from './rows'
 import { Account, Install, preparingLink, readyRows } from './access'
@@ -407,6 +409,10 @@ function App() {
           <p>
             When you save a rating, ReelFern records which screen you used so we can count ratings by screen.
             Editing a score replaces its screen label. Undoing the rating removes the label.
+            We record when new profiles reach one and five rated movies, first see recommendations building,
+            leave or hide the page while waiting, and first see personalized picks. We count skips and
+            ratings on popular movies, plus preview cards seen and hidden by reason category.
+            These counts contain no titles, individual movie IDs or playback data.
           </p>
           <p>
             To measure setup, ReelFern saves when you join, first open Install, copy your link or use each app
@@ -446,22 +452,19 @@ const SAMPLES = {
         title: 'Prisoners',
         year: '2013',
         genres: 'Thriller · Drama',
-        reason:
-          'Shares moral tension and atmospheric pacing with “Zodiac” and “Se7en”, matching your top thriller ratings.',
+        reason: connection(['cast:Jake Gyllenhaal'], 'Zodiac', 146233),
       },
       {
         title: 'Arrival',
         year: '2016',
         genres: 'Sci-Fi · Drama',
-        reason:
-          'Pairs contemplative, character-driven sci-fi with nonlinear storytelling similar to “Interstellar”.',
+        reason: connection(['genre:Science Fiction', 'genre:Drama'], 'Interstellar', 329865),
       },
       {
         title: 'Memories of Murder',
         year: '2003',
         genres: 'Crime · Mystery',
-        reason:
-          'Investigative obsession and grounded character drama closely aligned with your recent crime watches.',
+        reason: connection(['keyword:serial killer'], 'Zodiac', 11423),
       },
     ],
   },
@@ -473,22 +476,19 @@ const SAMPLES = {
         title: 'Heat',
         year: '1995',
         genres: 'Crime · Drama',
-        reason:
-          'Echoes the cat-and-mouse urban duel and conflicted protagonists that made “The Dark Knight” stand out.',
+        reason: connection(['keyword:bank robbery'], 'The Dark Knight', 949),
       },
       {
         title: 'Nightcrawler',
         year: '2014',
         genres: 'Thriller · Crime',
-        reason:
-          'Nocturnal city atmosphere and morally uncompromising tension aligned with your recent watches.',
+        reason: connection(['genre:Crime', 'genre:Thriller'], 'The Dark Knight', 242582),
       },
       {
         title: 'Sicario',
         year: '2015',
         genres: 'Action · Thriller',
-        reason:
-          'Taut escalation and brooding score paired with bleak moral stakes similar to “The Dark Knight”.',
+        reason: connection(['genre:Action', 'genre:Crime'], 'The Dark Knight', 273481),
       },
     ],
   },
@@ -500,21 +500,19 @@ const SAMPLES = {
         title: 'Past Lives',
         year: '2023',
         genres: 'Drama · Romance',
-        reason:
-          'A stretch beyond your usual thrillers, swapping suspense for quiet emotional restraint and character study.',
+        reason: exploreReason(connection(['genre:Drama'], 'Zodiac', 666277), genreStretch('Romance')),
       },
       {
         title: 'The Holdovers',
         year: '2023',
         genres: 'Comedy · Drama',
-        reason: 'An exploratory change of pace centered on sharp dialogue, warmth, and unlikely mentorship.',
+        reason: exploreReason(connection(['genre:Drama'], 'Zodiac', 840430), genreStretch('Comedy')),
       },
       {
         title: 'Anatomy of a Fall',
         year: '2023',
         genres: 'Drama · Mystery',
-        reason:
-          'A stretch into European courtroom drama that keeps the psychological ambiguity your ratings favor.',
+        reason: exploreReason(connection(['keyword:murder investigation'], 'Zodiac', 915935), 'A change from the languages of your favourites.'),
       },
     ],
   },
@@ -607,7 +605,7 @@ function Welcome({
         <div className="between wrapline">
           <div>
             <h2>Sample TV rows</h2>
-            <p className="small">Preview · Semantic matching on · {preview.note}</p>
+            <p className="small">Sample ratings and watch history · {preview.note}</p>
           </div>
           <div className="switch sample-switch">
             {(Object.keys(SAMPLES) as (keyof typeof SAMPLES)[]).map((id) => (
@@ -643,7 +641,8 @@ function Dashboard({
   ratingTarget: { source?: RatingSource; focus?: 'popular'; nonce: number } | null
 }) {
   const { status, busy, run, post, go } = useProfile()
-  const quick = useQuickRatings()
+  const count = useFeedback()
+  const quick = useQuickRatings(count)
   const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
   const preparing = view === 'Install' && preparingLink(status)
   useInstallJourney(view === 'Install', preparing)
@@ -749,15 +748,17 @@ function Dashboard({
           </button>
         </div>
       )}
-      {view === 'Ratings' ? (
-        <Ratings quick={quick} target={ratingTarget} />
-      ) : view === 'My rows' ? (
-        <Rows />
-      ) : view === 'Install' ? (
-        <Install key={status.linkFingerprint} />
-      ) : (
-        <Account />
-      )}
+      <Feedback.Provider value={count}>
+        {view === 'Ratings' ? (
+          <Ratings quick={quick} target={ratingTarget} />
+        ) : view === 'My rows' ? (
+          <Rows saving={quick.pending > 0 || quick.awaitingStatus} />
+        ) : view === 'Install' ? (
+          <Install key={status.linkFingerprint} />
+        ) : (
+          <Account />
+        )}
+      </Feedback.Provider>
     </div>
   )
 }

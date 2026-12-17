@@ -1,3 +1,4 @@
+import { ratingMilestones } from './feedback'
 import { check, day, importBudget, mutationBudget, spend, sql, tt } from './common'
 
 function validDate(value: unknown): value is string {
@@ -82,6 +83,7 @@ export async function importLetterboxd(env: Env, profile: string, body: Record<s
       'UPDATE profiles SET revision=revision+1,next_due=0,retry_at=NULL,error=NULL WHERE id=? AND changes()>0',
       profile,
     ),
+    ratingMilestones(env.DB, profile),
   ])
   return { changed: result.meta.changes }
 }

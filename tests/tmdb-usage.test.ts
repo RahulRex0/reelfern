@@ -78,7 +78,7 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
     'INSERT INTO profiles(id,recovery,preferences,next_due,token) VALUES(?,?,?,0,?)',
     profile,
     'test',
-    JSON.stringify({ ...defaults, rows: Object.keys(ROWS) as RowId[] }),
+    JSON.stringify({ ...defaults, regions: ['lang-ml'], rows: Object.keys(ROWS) as RowId[] }),
     await digest(tvToken),
   ).run()
   await sql(env, 'INSERT INTO sessions VALUES(?,?,?)', await digest(sid), profile, now + 30 * day).run()

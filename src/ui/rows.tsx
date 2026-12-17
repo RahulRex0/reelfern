@@ -1,6 +1,7 @@
 import { type ReactElement, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, EyeOff, Star } from 'lucide-react'
+import { ArrowDown, LoaderCircle, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, EyeOff, Star } from 'lucide-react'
 import { rowLabel, rowOptions, shelfKey, type Preferences, type RowId } from '../shared/types'
+import { usePreviewFeedback } from './feedback'
 import { RegionPicker } from './regions'
 import { useProfile } from './shared'
 
@@ -67,7 +68,7 @@ function MovieStrip({ children }: { children: ReactElement[] }) {
   )
 }
 
-export function Rows() {
+export function Rows({ saving }: { saving: boolean }) {
   const { status, busy, go, post, run } = useProfile()
   const { preferences, preview, mode, favorite } = status
   // Polls and tab visibility changes return a fresh preferences object even
@@ -79,6 +80,9 @@ export function Rows() {
   const order = [...draft.rows, ...rowOptions(draft).filter((id) => !draft.rows.includes(id))]
   const shown = selected && preferences.rows.includes(selected) ? selected : preferences.rows[0]
   const films = preview[shown] ?? []
+  const { panel, hidden } = usePreviewFeedback(shown, films, saving)
+  const building = saving || status.buildingRecommendations
+  const ratings = status.counts.movies
   function move(index: number, direction: number) {
     const rows = [...draft.rows]
     const [item] = rows.splice(index, 1)
@@ -87,7 +91,21 @@ export function Rows() {
   }
   return (
     <div className="stack">
-      <section className="panel stack">
+      {building && (
+        <div className="picks-building" role="status" aria-live="polite" aria-atomic="true">
+          <LoaderCircle className="spin" aria-hidden="true" />
+          <div>
+            <strong>Building your recommendations…</strong>
+            <p>
+              {saving
+                ? 'Saving your ratings.'
+                : `Learning from your ${ratings} ${ratings === 1 ? 'rating' : 'ratings'}.`}
+            </p>
+            <p>You can continue rating movies while we work.</p>
+          </div>
+        </div>
+      )}
+      <section ref={panel} className="panel stack">
         <div className="between wrapline">
           <div>
             <h2>Catalog preview</h2>
@@ -108,7 +126,9 @@ export function Rows() {
             ))}
           </select>
         </div>
-        {mode === 'discovery' && <p>Discovery · Rate a few movies to start personalizing your picks.</p>}
+        {mode === 'discovery' && (building || ratings > 0
+          ? films.length > 0 && <p className="small">Discovery picks from your last update</p>
+          : <p>Discovery · Rate a few movies to start personalizing your picks.</p>)}
         {mode === 'exploration' && (
           <p>
             Exploratory picks · We’re trying different films while avoiding similarities to your lower
@@ -173,6 +193,7 @@ export function Rows() {
                       onClick={() =>
                         void run(async () => {
                           await post('edit', { id: film.id, hidden: true })
+                          hidden(film)
                           setRatingId((current) => (current === film.id ? null : current))
                         }, 'Movie hidden. Restore it in your library.')
                       }
@@ -204,7 +225,7 @@ export function Rows() {
               </article>
             ))}
           </MovieStrip>
-        ) : (
+        ) : building ? null : (
           <p className="empty">
             {status.progress
               ? 'Preparing your recommendations…'

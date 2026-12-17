@@ -1,7 +1,7 @@
 // Run against an isolated local Worker or an explicitly selected HTTPS deployment.
 // Session credentials, recovery key and TV link are never printed or written to disk.
 import { setTimeout as sleep } from 'node:timers/promises'
-import { ROWS, type LibraryItem, type Rating, type Status } from '../src/shared/types'
+import { defaults, type LibraryItem, type Rating, type Status } from '../src/shared/types'
 
 class SmokeFailure extends Error {}
 function check(value: unknown, message: string): asserts value {
@@ -182,7 +182,7 @@ async function main() {
       `${ratings.length} synthetic scores persisted and matched in ${initial.fixture ? 'fixture' : 'live metadata'} mode.`,
     )
     const addon = await tv<Manifest>(link)
-    const rows = Object.keys(ROWS)
+    const rows = defaults.rows
     check(
       addon.id && addon.types.includes('movie') && addon.catalogs.length === rows.length,
       'Manifest shape check failed.',
@@ -236,7 +236,7 @@ async function main() {
         (await photo.arrayBuffer()).byteLength > 0,
       'Poster download failed.',
     )
-    console.log('All seven catalogs, skip paging, exclusions and a poster passed.')
+    console.log('All default catalogs, skip paging, exclusions and a poster passed.')
     await api('refresh', {})
     const updated = await waitForRefresh(fresh.lastUpdate, ratings.length)
     const again = await tv<Manifest>(link)

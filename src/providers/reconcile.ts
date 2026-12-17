@@ -1,4 +1,5 @@
 import type { Rating } from '../shared/types'
+import { ratingMilestones } from '../server/feedback'
 import { valid } from '../server/library'
 import { day } from '../server/common'
 
@@ -208,6 +209,7 @@ export async function reconcilePage(
         new SourceUnavailable('incomplete').message,
       ),
       bind(`DELETE FROM source_pages WHERE profile=?1 AND source=?2 AND ${active}`),
+      ratingMilestones(db, profile),
     )
   }
   await db.batch(batch)

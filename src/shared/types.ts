@@ -4,7 +4,7 @@ export const ROWS = {
   'hidden-gems': 'Hidden Gems',
   'new-releases': 'New Releases for You',
   directors: 'From Your Favourite Directors',
-  language: 'Malayalam Movies for You',
+  language: 'Regional Movies',
   explore: 'Outside Your Comfort Zone',
 } as const
 export type RegionId = `lang-${string}` | `country-${string}`
@@ -35,19 +35,21 @@ export interface Movie {
   homeRelease?: string
   theatricalRelease?: string
   premiereOnly?: boolean
+  performanceRecording?: boolean
 }
 export interface Preferences {
   regions?: RegionId[]
-  language: string
+  // Profiles saved before regional catalogs stored a single language instead.
+  language?: string
   exploration: number
   exposeFavorite: boolean
   rows: RowId[]
 }
 export const defaults: Preferences = {
-  language: 'ml',
+  regions: [],
   exploration: 30,
   exposeFavorite: true,
-  rows: (Object.keys(ROWS) as RowId[]).filter((row) => row !== 'directors'),
+  rows: (Object.keys(ROWS) as RowId[]).filter((row) => row !== 'directors' && row !== 'language'),
 }
 export interface PickMovie extends Movie {
   reason: string
@@ -126,6 +128,7 @@ export interface Status {
   preferences: Preferences
   lastUpdate: number | null
   nextDue: number
+  buildingRecommendations?: boolean
   progress: string
   error: string | null
   retryAt: number | null
@@ -172,10 +175,13 @@ export function isRegionId(value: unknown): value is RegionId {
   )
 }
 export function getRegions(p: Preferences): RegionId[] {
-  return p.regions?.length ? p.regions : [`lang-${p.language}`]
+  // An explicit empty list must stay empty even if an older client sent a language.
+  return p.regions ?? (p.language ? [`lang-${p.language}`] : [])
 }
 export function rowOptions(p: Preferences): RowId[] {
-  return [...(Object.keys(ROWS) as RowId[]), ...getRegions(p).slice(1)]
+  const regions = getRegions(p)
+  const rows = (Object.keys(ROWS) as RowId[]).filter((row) => row !== 'language' || regions.length > 0)
+  return [...rows, ...regions.slice(1)]
 }
 export function regionOf(row: RowId, p: Preferences): RegionId | undefined {
   if (row === 'language') return getRegions(p)[0]
@@ -201,6 +207,6 @@ export function rowLabel(row: RowId, p: Preferences) {
 // is scoped to the selection so a newly labeled shelf never serves old films.
 export function shelfKey(id: RowId, p: Preferences): string {
   const area = regionOf(id, p)
-  if (id === 'language' && area !== 'lang-ml') return `language.${area}`
+  if (id === 'language' && area && area !== 'lang-ml') return `language.${area}`
   return id
 }

@@ -14,7 +14,7 @@ import {
   type Vector,
 } from '../src/engine'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { defaults, ROWS, type Movie } from '../src/shared/types'
+import { defaults, ROWS, type Movie, type Preferences } from '../src/shared/types'
 
 const now = Date.UTC(2026, 11, 14)
 const movies = (n: number, start = 1) => Array.from({ length: n }, (_, i) => fixtureMovie(start + i))
@@ -156,7 +156,8 @@ describe('Versioned sparse profile', () => {
 describe('Saved catalog selection', () => {
   const a = aggregate(sample)
   const examples = sample.slice(0, 12)
-  const result = rank(a, candidates, examples, defaults, now)
+  const settings: Preferences = { ...defaults, regions: ['lang-ml'], rows: [...defaults.rows, 'language'] }
+  const result = rank(a, candidates, examples, settings, now)
   it('builds seven eligible rows with real, specific explanations', () => {
     expect(result.mode).toBe('personalized')
     expect(Object.keys(result.rows)).toEqual(Object.keys(ROWS))
@@ -169,7 +170,7 @@ describe('Saved catalog selection', () => {
       expect(item.reason).toContain(examples[0].movie.name)
       const q = features(item)
       const x = features(examples[0].movie)
-      expect(Object.keys(q).some((key) => x[key] && item.reason.includes(key.split(':')[1]))).toBe(true)
+      expect(Object.keys(q).some((key) => x[key] && item.reason.toLowerCase().includes(key.split(':')[1].toLowerCase()))).toBe(true)
     }
     expect(
       result.rows.directors.every((movie) =>
@@ -182,9 +183,9 @@ describe('Saved catalog selection', () => {
   it('gives deterministic ties and identical batch results, with diversity and language controls', () => {
     const first = scoreBatch(a, candidates.slice(0, 45), examples)
     first.items.push(...scoreBatch(a, candidates.slice(45), examples).items)
-    expect(selectRows(first, defaults, now)).toEqual(result)
-    expect(rank(a, [...candidates].reverse(), examples, defaults, now)).toEqual(result)
-    const adventurous = rank(a, candidates, examples, { ...defaults, language: 'fr', exploration: 100 }, now)
+    expect(selectRows(first, settings, now)).toEqual(result)
+    expect(rank(a, [...candidates].reverse(), examples, settings, now)).toEqual(result)
+    const adventurous = rank(a, candidates, examples, { ...settings, regions: ['lang-fr'], exploration: 100 }, now)
     expect(adventurous.rows.language[0].language).toBe('fr')
     expect(adventurous.rows['for-you']).not.toEqual(result.rows['for-you'])
     expect(new Set(result.rows['for-you'].slice(0, 6).map((m) => m.directors[0])).size).toBeGreaterThan(1)

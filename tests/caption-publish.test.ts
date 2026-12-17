@@ -110,8 +110,8 @@ it('publishes language captions from eligible ratings outside the ranking sample
   )
   const ranked = selectSpecificRows(scored, prefs, Date.UTC(2026, 11, 14), prefs.rows)
   for (const [row, pick, reference, link] of [
-    ['language', candidates[0], spanish, /Noa Sol appears in/],
-    ['lang-de', candidates[1], german, /explores polar expedition/],
+    ['language', candidates[0], spanish, /You’ll see Noa Sol here and in/],
+    ['lang-de', candidates[1], german, /features a polar expedition/],
   ] as const) {
     const raw = await sql(
       env,
@@ -171,8 +171,8 @@ it('preserves watch and exploration details, dedicated explanations and other pr
   ).run()
   await applyRatingCaptions(env, profile, rows, items)
   const reason = rows['for-you'][0].reason
-  expect(reason).toContain('Kim appears in this film and in “Imported pick”')
-  expect(reason).toContain('Your recent watches also include actor Lee.')
+  expect(reason).toContain('You’ll see Kim here and in “Imported pick”')
+  expect(reason).toContain('Lee also appears in one of your recent watches.')
   expect(rows['country-IT'][0].reason).toBe(reason)
   expect(rows.explore[0].reason).toBe(`${items[0].stretch} ${reason}`)
   expect(rows.because[0].reason).toContain(watched.name)

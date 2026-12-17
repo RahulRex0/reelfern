@@ -46,7 +46,7 @@ export function RegionPicker({ draft, busy, change }: Props) {
   const regions = getRegions(draft)
   const rowId = (id: RegionId): RowId => (id === regions[0] ? 'language' : id)
   const onlyEnabled = (id: RegionId) => draft.rows.length === 1 && draft.rows[0] === rowId(id)
-  const locked = (id: RegionId) => busy || regions.length === 1 || onlyEnabled(id)
+  const locked = (id: RegionId) => busy || onlyEnabled(id)
 
   function toggle(id: RegionId) {
     const selected = regions.includes(id)
@@ -57,8 +57,7 @@ export function RegionPicker({ draft, busy, change }: Props) {
     const enabled = draft.rows.map((row) => (row === 'language' ? regions[0] : row))
     const visible = selected ? enabled.filter((row) => row !== id) : [...enabled, id]
     const rows: RowId[] = visible.map((row) => (row === next[0] ? 'language' : row))
-    const language = next.find((v) => v.startsWith('lang-'))?.slice(5) ?? 'ml'
-    change({ ...draft, regions: next, language, rows })
+    change({ ...draft, regions: next, language: undefined, rows })
   }
   const query = search.toLowerCase().trim()
   const matches = choices[group].filter(
@@ -74,7 +73,7 @@ export function RegionPicker({ draft, busy, change }: Props) {
           </span>
         </div>
         <p className="small">
-          Choose up to four languages or countries. Each gets a separate row on your TV.
+          Optional. Choose up to four languages or countries for separate rows on your TV.
         </p>
         <div className="line wrapline region-pills">
           {regions.map((id) => {
@@ -178,8 +177,8 @@ export function RegionPicker({ draft, busy, change }: Props) {
             ? 'Enable another TV row before removing your only active row.'
             : regions.length >= 4
               ? 'Remove a selection to add another catalog.'
-              : regions.length === 1
-                ? 'Choose another catalog first to replace this one.'
+              : regions.length === 0
+                ? 'No regional rows selected. You can add one at any time.'
                 : 'Uncheck a catalog in TV row order to hide it without removing it.'}
         </p>
       </div>

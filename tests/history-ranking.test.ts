@@ -52,7 +52,7 @@ it('uses completed watch history alone, with recency, alias deduplication and no
   expect(result.rows.because[0].reason).not.toContain(walk.name)
   expect(result.rows.directors).toEqual([])
   expect(result.rows['for-you'].map((m) => m.id)).toEqual([candidates[1].id, candidates[0].id])
-  expect(result.rows['for-you'][0].reason).toMatch(/piano.*recent watches/)
+  expect(result.rows['for-you'][0].reason).toMatch(/recent watches.*features a piano/)
   const extra = [song, { ...song, tmdb: 444 }, { ...song, id: 'tt9999000' }, walk]
   expect(rank(model, candidates, [], defaults, now, undefined, extra)).toEqual(result)
   const reversed = rank(model, candidates, [], defaults, now, undefined, [walk, song])
@@ -253,7 +253,7 @@ it('fills a sparse Because row to 20 with genuine overlap after stronger matches
   const row = result.rows.because ?? []
   expect(row).toHaveLength(20)
   expect(row[0].id).toBe(strong.id)
-  expect(row.slice(1).every((m) => m.reason.includes('Adventure') && m.reason.includes(favorite.name))).toBe(
+  expect(row.slice(1).every((m) => m.reason.includes('adventure') && m.reason.includes(favorite.name))).toBe(
     true,
   )
   expect(row.some((m) => m.id === genreOnly.id || m.id === eraOnly.id || m.id === favorite.id)).toBe(false)
@@ -291,7 +291,7 @@ it('gives identical single-row and full selections without filling restricted ro
   expect(all.rows.directors).toHaveLength(0)
   expect(all.rows.language).toHaveLength(18)
   expect(all.rows['country-KR']).toHaveLength(4)
-  for (const row of [...defaults.rows, 'country-KR'] as const) {
+  for (const row of [...defaults.rows, 'language', 'country-KR'] as const) {
     const part = selectSpecificRows(batch, prefs, now, [row])
     expect(part).toEqual({ ...all, rows: { [row]: all.rows[row] } })
   }

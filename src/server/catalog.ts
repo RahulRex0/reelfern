@@ -1,4 +1,5 @@
 import { matchesCountry } from '../engine/country'
+import { isPerformanceRecording } from '../engine/performances'
 import { ROW_SIZE } from '../engine'
 import {
   regionOf,
@@ -26,36 +27,50 @@ function label(row: RowId, p: Profile, prefs: Preferences) {
   if (row === 'because' && prefs.exposeFavorite && p.favorite) return `Because You Watched ${p.favorite}`
   return rowLabel(row, prefs)
 }
-// Older snapshots store only display fields. Recheck country rows against the
-// cached metadata in the same query, before counting picks for either page.
+// Snapshots store only display fields. Check at most one shelf (24 picks) against
+// cached recording and origin evidence before either TV or preview pagination.
 export function pickPage(env: Env, p: Profile, prefs: Preferences, row: RowId, skip = 0) {
   const region = regionOf(row, prefs)
   const country = region?.startsWith('country-') ? region.slice(8) : undefined
   const id = "json_extract(j.value,'$.id')"
   const query = sql(
     env,
-    `SELECT j.value pick${country ? ", json_extract(m.data,'$.origins','$.countries','$.language') metadata" : ''}
+    `SELECT j.value pick,
+       json_extract(m.data,'$.origins','$.countries','$.language',
+         '$.performanceRecording','$.keywords','$.runtime','$.genres') metadata,
+       substr(m.data->>'overview',1,100) intro
      FROM shelves s, json_each(s.picks) j
-     ${country ? `JOIN movies m ON m.id=${id} AND m.data IS NOT NULL` : ''}
+     LEFT JOIN movies m ON m.id=${id}
      WHERE s.profile=? AND s.version=? AND s.row=? AND ${excluded(id)}
-     ORDER BY j.key LIMIT ? OFFSET ?`,
+     ORDER BY j.key LIMIT ?`,
     p.id,
     p.active,
     shelfKey(row, prefs),
     p.id,
-    country ? ROW_SIZE : pageSize,
-    country ? 0 : skip,
+    ROW_SIZE,
   )
   function read(result: D1Result<Record<string, unknown>>) {
-    const picks = country
-      ? result.results
-          .filter((item) => {
-            const [origins, countries, language] = JSON.parse(item.metadata as string)
-            return matchesCountry({ origins, countries, language }, country)
-          })
-          .slice(skip, skip + pageSize)
-      : result.results
-    return picks.map((item) => JSON.parse(item.pick as string) as SavedPick)
+    const picks: SavedPick[] = []
+    for (const item of result.results) {
+      const [origins, countries, language, performanceRecording, keywords, runtime, genres] = item.metadata
+        ? JSON.parse(item.metadata as string)
+        : []
+      if (country && !matchesCountry({ origins, countries, language }, country)) continue
+      const pick = JSON.parse(item.pick as string) as SavedPick
+      if (
+        isPerformanceRecording({
+          name: pick.name,
+          genres: genres ?? pick.genres ?? [],
+          performanceRecording,
+          keywords: keywords ?? [],
+          runtime: runtime ?? 0,
+          overview: item.intro as string | undefined,
+        })
+      )
+        continue
+      picks.push(pick)
+    }
+    return picks.slice(skip, skip + pageSize)
   }
   return { query, read }
 }

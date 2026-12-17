@@ -59,6 +59,8 @@ The latest eligible completed or manually marked watch anchors the recent row. A
 
 ## Ranking
 
+ReelFern [filters recordings](../src/engine/performances.ts) before ranking and rechecks saved recommendations against cached details before paging. Concert recordings, music videos and filmed live performances are excluded when the available tags, title or synopsis identify the format. Musicals, music dramas and biographies stay eligible. A Music genre alone never removes a film. Incomplete or incorrect metadata can cause missed or mistaken matches.
+
 These are initial heuristic weights. The signals have different scales and each row can adjust them.
 
 | Signal | Starting weight | How it works |

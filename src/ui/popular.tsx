@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useContext, useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Check, LoaderCircle, RotateCcw, SkipForward, Star, X } from 'lucide-react'
 import type { PopularResponse, SearchResult } from '../shared/types'
+import { Feedback } from './feedback'
 import type { QuickRatings } from './quick-ratings'
 import { api, RequestError, useProfile } from './shared'
 
@@ -167,6 +168,7 @@ export function PopularMovies({
   quick: QuickRatings
 }) {
   const { status, busy } = useProfile()
+  const count = useContext(Feedback)
   const { pending, saved, failures } = quick
   const { movies, loading, checking, error, advance, show, skipped, revisit, retry } = useMovieQueue(
     externalRevision,
@@ -246,7 +248,10 @@ export function PopularMovies({
               aria-label={`Skip ${movie.name}`}
               title="Show another movie without rating"
               disabled={busy}
-              onClick={() => advance(movie, true)}
+              onClick={() => {
+                count('skip')
+                advance(movie, true)
+              }}
             >
               Skip <SkipForward />
             </button>

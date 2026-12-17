@@ -644,7 +644,7 @@ it('fixes explanation prefixes/cache TTL, semantic drift/byte bounds/calibration
   const watchItem = movie(504, { genres: [], directors: [], cast: [], keywords: ['watch-only-tag'], language: 'es', countries: ['ES'], runtime: 0 })
   const mixedBatch = scoreBatch(agg, [candA, candB], [{ movie: likedFilm, score: 10 }], undefined, [watchItem], undefined, now)
   const candBScored = mixedBatch.items.find((x) => x.movie.id === candB.id)
-  expect(candBScored?.reason).toBe('Shares watch-only-tag with your recent watches.')
+  expect(candBScored?.reason).toBe('This film shares a theme with one of your recent watches.')
 
   const customBatch = {
     mode: 'personalized' as const,

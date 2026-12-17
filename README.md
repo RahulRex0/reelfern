@@ -54,7 +54,7 @@ In **My rows → Regional catalogs**, you can mix languages and countries. Each 
 - **Original language** follows the language across borders. Choose Malayalam for films originally made in Malayalam.
 - **Country of origin** keeps films in any language when TMDB lists just one origin. For international co-productions, ReelFern checks whether the original language is local to the country. For example, the India row can include Malayalam, Hindi, Telugu and Tamil films together.
 
-Malayalam is selected by default. To replace it, add another choice first. Uncheck a row under **TV row order** to hide it without removing the selection. Keep at least one row enabled.
+New profiles start with no regional catalogs. ReelFern only adds a language or country when you select it. You can remove all regional catalogs as long as another TV row stays enabled. Uncheck a row under **TV row order** to hide it without removing the selection.
 
 ![Regional settings with Malayalam, Tamil and South Korea selected alongside the TV row order controls.](docs/images/regional-catalogs.webp)
 
@@ -102,7 +102,7 @@ ReelFern skips films it recognizes as rated, watched or hidden when making recom
 | **Hidden Gems** | Matches with fewer audience votes than most other candidates. |
 | **New Releases for You** | Films from the past year that fit your taste. |
 | **From Your Favourite Directors** | More work by directors with at least two films you rated 7/10 or higher. |
-| **Regional catalogs** | One row per language or country, starting with Malayalam. |
+| **Regional catalogs** | Optional. Choose up to four languages or countries, each with its own row. |
 | **Outside Your Comfort Zone** | A change of pace that skips films and franchises in **For You**. |
 | **Letterboxd lists** | Optional TV rows in your list order. Hidden titles stay out. The watchlist also skips watched or rated movies. |
 
@@ -129,6 +129,7 @@ Rows normally refresh daily. Connected history is checked about every 12 hours. 
 - **History** · Your browser sends passwords and any Stremio PIN directly to the provider. **Connect & sync** gives ReelFern a session, which it encrypts in D1. ReelFern reads history without posting changes back. Under **Ratings**, disconnect a service to remove its session and imported watches. [Supported profiles and Stremio Link](docs/sources.md#watch-history)
 - **Storage** · Cloudflare hosts the app. D1 stores profile data, saved rows, job progress and the active TV link. ReelFern stores a hash of your recovery key and uses a secure, HttpOnly cookie for settings. A hash of your IP helps limit repeated sign-in and profile creation attempts. TMDB receives movie IDs and discovery queries and serves poster images.
 - **Setup** · ReelFern records the first time you register, open Install, copy the link, use each Open in app button, request a private manifest and receive a nonempty movie row. It also remembers the first time you left or hid Install while the link was loading. Older profiles can lack these timestamps. A hidden page may simply mean you switched apps.
+- **Recommendation activity** · New profiles record when they first reach one and five distinct rated movies. ReelFern also records the first observed preview build, departure while waiting (including switching apps), and personalized preview, plus whether an install signal preceded it. Popular skips and saved ratings are counted separately. Visible preview cards and successful hides are counted by explanation category. These totals contain no movie IDs or titles. Departures and visibility signals are best-effort.
 - **Delivery** · ReelFern counts each profile once per UTC day across devices. It records up to 31 days ending on the latest delivery and the last return after 14 full inactive days. Automatic loads count. It keeps the first observed opening-page result and which outcomes occurred (preparing, empty, failed or served). Starting a new TV link check, replacing the link or revoking it resets the current check’s manifest, request and delivery times without erasing earlier profile counts.
 - **Optional verification** · If you approve a saved add-on check, ReelFern keeps the latest successful lookup’s time and whether the service listed this link. Replacing or revoking the link clears both services’ results. Disconnecting a service clears its own result. The operator sees aggregate counts. Usage details appear in your export and are deleted with your profile. These counts exclude movie titles, IP addresses and device IDs.
 - **Ratings in ReelFern** · Each saved score includes the screen where you last rated the movie (Popular movies, My rows, Manual or Your library). This lets the operator compare aggregate usage. Editing a score replaces its source, and undoing it removes that source. Older scores can have no recorded source. Skipping a movie doesn’t save a score.

@@ -1,6 +1,7 @@
-import { exploreReason, label, shared, withWatchDetail } from './captions'
+import { directorReason, exploreReason, genreStretch, hasConnection, shared, signalReason, withWatchDetail } from './captions'
 import { matchesCountry } from './country'
 import { interestScorer } from './interests'
+import { isPerformanceRecording } from './performances'
 import {
   buildRowRotationContext,
   MAX_ROTATION_PENALTY,
@@ -207,6 +208,7 @@ export function scoreBatch(
   for (const movie of candidates) {
     if (!verified(movie) || seen.has(movie.id) || seenTmdb.has(movie.tmdb) || excluded?.has(movie.id))
       continue
+    if (isPerformanceRecording(movie)) continue
     seen.add(movie.id)
     seenTmdb.add(movie.tmdb)
     const q = features(movie)
@@ -227,7 +229,7 @@ export function scoreBatch(
     // Keep the title, evidence, and score tied to the same completed watch.
     let direct = false
     if (favorite) {
-      becauseReason = shared(q, favorite.x, favorite.movie.name)
+      becauseReason = shared(q, favorite.x, favorite.movie.name, movie.tmdb)
       if (becauseReason) {
         because = dot(q, favorite.x)
         let genres = 0
@@ -246,7 +248,7 @@ export function scoreBatch(
 
       nearest = Math.max(nearest, sim)
       const value = (exemplar.score - b) * sim
-      if (value > contribution && shared(q, exemplar.x, exemplar.movie.name)) {
+      if (value > contribution && hasConnection(q, exemplar.x)) {
         contribution = value
         match = exemplar
       }
@@ -279,11 +281,11 @@ export function scoreBatch(
     }
     let reason: string
     if (mode === 'discovery') reason = 'Discovery pick while you build your rating history.'
-    else if (watchDetail && explicit === 0) reason = `Shares ${label(watchDetail)} with your recent watches.`
+    else if (watchDetail && explicit === 0) reason = signalReason(watchDetail, true)
     else if (mode === 'exploration') reason = 'Exploratory pick with little overlap with your low ratings.'
     else if (score <= 0) reason = 'Exploratory pick outside your strongest matches.'
-    else if (match) reason = shared(q, match.x, match.movie.name)
-    else if (detail) reason = `Your higher scores favor ${label(detail)}.`
+    else if (match) reason = shared(q, match.x, match.movie.name, movie.tmdb)
+    else if (detail) reason = signalReason(detail, false)
     else if (explicit === 0 && bonus > 0) reason = 'Matches your recent watch language.'
     else reason = 'A small positive match across your ratings.'
     const ratingCaption =
@@ -295,7 +297,7 @@ export function scoreBatch(
     const stretch = !positive.length
       ? undefined
       : freshGenre
-        ? `Try a genre beyond your usual picks · ${freshGenre}.`
+        ? genreStretch(freshGenre)
         : movie.language && !usualLanguages.has(movie.language)
           ? 'A change from the languages of your favourites.'
           : !usualDecades.has(movie.release.slice(0, 3))
@@ -435,8 +437,8 @@ function selectGreedy(
         ? exploreReason(item.reason, item.stretch)
         : row === 'because'
           ? item.becauseReason
-          : row === 'directors'
-            ? `You rated multiple films by ${item.director} at least 7 out of 10.`
+          : row === 'directors' && item.director
+            ? directorReason(item.director, item.movie.tmdb)
             : item.reason
     selected.push({ ...item.movie, affinity: item.affinity, reason })
   }

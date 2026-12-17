@@ -19,6 +19,7 @@ import {
 } from './common'
 
 import { exportLetterboxdLists } from './letterboxd-lists'
+import { ratingMilestones } from './feedback'
 import { emptyRowBits, outcomeBits, type InstallRecord } from './install'
 
 const ratingOrigins = new Set(['popular', 'rows', 'manual', 'library'])
@@ -114,6 +115,7 @@ export async function edit(env: Env, p: string, b: Record<string, unknown>) {
       targetId,
     ),
     dirty(env, p),
+    ...(score != null ? [ratingMilestones(env.DB, p)] : []),
   )
   await env.DB.batch(writes)
   return { id: targetId, ...(resolvedName ? { name: resolvedName } : {}) }
@@ -262,6 +264,7 @@ export async function ingest(env: Env, p: string, b: Record<string, unknown>) {
   // Serialized by D1. Only the chunk closing the set can release the upload and queue work.
   const all = await env.DB.batch([
     ...ops,
+    ratingMilestones(env.DB, p),
     sql(
       env,
       'INSERT INTO chunks VALUES(?,?,?,?,?,?,?)',
@@ -437,7 +440,9 @@ export async function exportData(env: Env, p: string) {
         catalog_tracked,catalog_first,catalog_flags,install_started_at,install_manifest_at,
         install_attempt_at,install_outcome,install_row_at,registered_at,journey_open_at,
         journey_copy_at,journey_stremio_at,journey_nuvio_at,journey_manifest_at,journey_row_at,
-        journey_left_at,reactivated_day,verified_stremio,verified_nuvio FROM profiles WHERE id=?`,
+        journey_left_at,reactivated_day,verified_stremio,verified_nuvio,
+        first_rating_at,five_ratings_at,first_build_at,left_build_at,first_preview_at,preview_before_install,picks_counts
+        FROM profiles WHERE id=?`,
       p,
     ),
     sql(
@@ -451,6 +456,13 @@ export async function exportData(env: Env, p: string) {
   const profileRow = parts[3].results[0] as
     | (InstallRecord & {
         preferences: string
+        first_rating_at: number | null
+        five_ratings_at: number | null
+        first_build_at: number | null
+        left_build_at: number | null
+        first_preview_at: number | null
+        preview_before_install: number | null
+        picks_counts: string
         registered_day: number | null
         installed_day: number | null
         first_row_day: number | null
@@ -469,6 +481,15 @@ export async function exportData(env: Env, p: string) {
       overrides: parts[1].results,
       imdb: parts[2].results[0]?.imdb ?? null,
       preferences: JSON.parse(profileRow.preferences),
+      recommendationActivity: {
+        firstRatingAt: profileRow.first_rating_at,
+        fiveRatingsAt: profileRow.five_ratings_at,
+        firstBuildShownAt: profileRow.first_build_at,
+        leftWhileBuildingAt: profileRow.left_build_at,
+        firstPersonalizedPreviewAt: profileRow.first_preview_at,
+        previewBeforeInstallSignal: profileRow.preview_before_install,
+        counts: JSON.parse(profileRow.picks_counts),
+      },
       installJourney: {
         registeredAt: profileRow.registered_at,
         firstInstallTabAt: profileRow.journey_open_at,

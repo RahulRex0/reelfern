@@ -78,15 +78,17 @@ export function check(ok: unknown, msg = 'Invalid input.', status = 400): assert
 }
 export function preferences(v: Record<string, unknown>): Preferences {
   const { rows, language, exploration, exposeFavorite, regions } = v
-  check(typeof language === 'string' && languageCodes.includes(language), 'Select a valid language.')
+  check(
+    language === undefined || (typeof language === 'string' && languageCodes.includes(language)),
+    'Select a valid language.',
+  )
   check(
     regions === undefined ||
       (Array.isArray(regions) &&
-        regions.length >= 1 &&
         regions.length <= 4 &&
         new Set(regions).size === regions.length &&
         regions.every(isRegionId)),
-    'Choose one to four unique language or country catalogs.',
+    'Choose up to four unique language or country catalogs.',
   )
   const options = rowOptions({ language, regions, exploration: 0, exposeFavorite: false, rows: [] })
   check(

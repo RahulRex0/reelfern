@@ -224,7 +224,7 @@ describe('Conservative day-to-day recommendation rotation', () => {
     }))
     const batch = scoreBatch(agg, [...strong, ...weak], [{ movie: fav, score: 10 }])
     const eligibleIds = new Set(batch.items.map((item) => item.movie.id))
-    const settings: Preferences = { ...defaults, rows: ['for-you', 'language'], language: 'ml' }
+    const settings: Preferences = { ...defaults, rows: ['for-you', 'language'], regions: ['lang-ml'] }
     const history = new Map<string, RowRotationHistory>()
     const startDay = Math.floor(baseNow / day)
 
@@ -255,7 +255,7 @@ describe('Conservative day-to-day recommendation rotation', () => {
     const candidates = Array.from({ length: 160 }, (_, i) => fixtureMovie(2001 + i))
     const batch = scoreBatch(agg, candidates, rated)
     const rows: RowId[] = ['explore', 'language', 'for-you', 'hidden-gems', 'new-releases']
-    const prefs: Preferences = { ...defaults, rows }
+    const prefs: Preferences = { ...defaults, rows, regions: ['lang-ml'] }
     const startDay = Math.floor(baseNow / day)
     const history = new Map<string, RowRotationHistory>()
 

@@ -28,6 +28,7 @@ import { pickPage } from './catalog'
 import { matchLetterboxd } from './letterboxd-match'
 import { letterboxdLists, updateLetterboxdList } from './letterboxd-lists'
 import { importLetterboxd } from './letterboxd'
+import { recordFeedback } from './feedback'
 import { popular } from './popular'
 
 const cookie = (sid = '') =>
@@ -88,6 +89,7 @@ async function status(env: Env, p: Profile & InstallRecord, csrf: string, origin
     preferences: prefs,
     lastUpdate: p.last_update,
     nextDue: p.next_due,
+    buildingRecommendations: !!job && job.phase !== 'explain' && !p.retry_at && !p.error && counts.movies > 0,
     progress: job ? `${stages[String(job.phase)]} · step ${Number(job.steps) + 1}` : '',
     error: p.error,
     retryAt: p.retry_at,
@@ -249,8 +251,8 @@ export async function api(req: Request, env: Env, url: URL) {
       id = crypto.randomUUID()
       await sql(
         env,
-        `INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day,registered_at,catalog_tracked)
-         VALUES(?,?,?,?,?,?,?,?,?,1)`,
+        `INSERT INTO profiles(id,recovery,token,link_token,preferences,fixture,next_due,registered_day,registered_at,catalog_tracked,picks_tracked)
+         VALUES(?,?,?,?,?,?,?,?,?,1,?)`,
         id,
         await digest(key),
         await digest(token),
@@ -260,6 +262,7 @@ export async function api(req: Request, env: Env, url: URL) {
         now,
         fixture(env) ? null : Math.floor(now / day),
         fixture(env) ? null : now,
+        Number(!fixture(env)),
       ).run()
     } else {
       check(typeof b.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(b.key), 'Invalid recovery key.', 401)
@@ -331,6 +334,7 @@ export async function api(req: Request, env: Env, url: URL) {
     return Response.json(token ? { manifest: manifest(url.origin, token) } : { ok: true })
   }
   // Best-effort observations must not consume the profile editing budget.
+  if (path === '/api/feedback') return recordFeedback(env, p, b, now)
   if (path === '/api/journey') return recordJourney(env, p, b.event, now)
   if (path === '/api/letterboxd/match') return Response.json(await matchLetterboxd(env, p.id, b))
   const importing = path === '/api/import'

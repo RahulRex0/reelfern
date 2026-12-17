@@ -69,7 +69,7 @@ it('reserves leading cards across checkpoints even when Explore comes first on T
     votes: 100,
   }))
   const rows: RowId[] = ['explore', 'language', 'for-you', 'new-releases']
-  const prefs = { ...defaults, language: 'en', rows }
+  const prefs = { ...defaults, regions: ['lang-en'] as ['lang-en'], rows }
   const batch = scoreBatch(a, pool, [positive])
   const all = selectSpecificRows(batch, prefs, now, rows)
   const prior: PriorRows = {}

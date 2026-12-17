@@ -581,6 +581,9 @@ it('records an internal catalog failure without exposing details or counting a d
 
 it('separates core and optional empty rows without extra writes on repeated empty hits', async () => {
   const h = await setup()
+  const { preferences } = await h.current()
+  const rows = [...preferences.rows, 'language']
+  expect((await h.post('preferences', { ...preferences, rows, regions: ['lang-ml'] })).status).toBe(200)
   await h.publish()
   // Optional row (because) sets empty (2) + emptyOptional (32) = 34.
   await h.catalog('because')
