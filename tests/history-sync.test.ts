@@ -68,6 +68,7 @@ async function setup() {
     ],
     stremioMeta: undefined as [string, number][] | undefined,
     stremioFailure: null as Response | null,
+    stremioCalls: [] as string[],
     fetched: [] as string[][],
     partial: false,
     locked: false as boolean | undefined,
@@ -100,6 +101,7 @@ async function setup() {
       return Response.json({ results: Array.from({ length: 20 }, (_, i) => ({ id: 8000001 + i })) })
     }
     if (u.origin === 'https://api.strem.io') {
+      provider.stremioCalls.push(u.pathname)
       const body = JSON.parse(String(init.body))
       if (body.authKey !== 'synthetic-stremio-session') throw Error('Wrong session')
       if (u.pathname === '/api/getUser')
@@ -957,6 +959,43 @@ it('verifies a committed lock and token write when D1 loses each first acknowled
   expect(await nuvioSave()).toEqual({ state: 'saved', savedAt: Date.now() })
   await h.tick(13)
   expect(h.provider.refreshes).toEqual([cred.refresh, 'rotated.refresh.1'])
+})
+
+it('pauses on a Stremio 403 challenge before reading the library and respects the provider delay', async () => {
+  const h = await setup()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  await h.api('stremio/connect', stremioSession)
+  const { lastSync } = (await h.finish()).stremio
+  h.provider.stremioCalls.length = 0
+  h.provider.stremioFailure = new Response('<html>private challenge</html>', {
+    status: 403,
+    headers: { 'cf-mitigated': 'challenge', 'cf-ray': 'private-id', 'Retry-After': '86400' },
+  })
+  const { stremio } = await h.tick(12)
+  const code = 'stremio:user:http_403_challenge'
+  expect(stremio).toMatchObject({ watched: 2, lastSync, retryAt: Date.now() + day })
+  expect(stremio.error).toContain('retry automatically')
+  expect(stremio.error).not.toContain('stremio:')
+  const current = await sql(
+    env,
+    "SELECT error,attempts,claim FROM history_accounts WHERE source='stremio'",
+  ).first()
+  expect(current).toEqual({ error: `${stremio.error} [${code}]`, attempts: 1, claim: null })
+  const event = await sql(env, "SELECT code,reason,count FROM error_events WHERE phase='stremio'").first()
+  expect(event).toEqual({ code, reason: diagnostics[code], count: 1 })
+  expect(JSON.stringify([warn.mock.calls, log.mock.calls, current, event])).not.toMatch(
+    /private|synthetic-stremio-session/,
+  )
+  h.provider.stremioFailure = new Response(null, { status: 403 })
+  expect((await h.tick(12)).stremio.lastSync).toBe(lastSync)
+  expect(h.provider.stremioCalls).toEqual(['/api/getUser'])
+  const second = await h.tick(12)
+  expect(second.stremio).toMatchObject({ watched: 2, lastSync, retryAt: Date.now() + day / 2 })
+  expect(h.provider.stremioCalls).toEqual(['/api/getUser', '/api/getUser'])
+  h.provider.stremioFailure = null
+  const recovered = await h.tick(12)
+  expect(recovered.stremio).toMatchObject({ watched: 2, lastSync: Date.now(), error: null, retryAt: null })
 })
 
 it('keeps a Stremio database failure separate from a rejected session and recovers only after verification', async () => {

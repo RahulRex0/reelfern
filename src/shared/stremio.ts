@@ -116,13 +116,17 @@ export async function stremioRequest(
     received = true
     if (response.status !== 200) {
       let diagnostic = httpDiagnostic(stage, response.status)
-      if (method === 'user' && response.status === 540 && inspectProfileFailure)
+      const refused = method === 'user' && response.status === 403
+      if ((refused || (method === 'user' && response.status === 540)) && inspectProfileFailure)
         diagnostic = (await inspectProfileFailure(response).catch(() => undefined)) ?? diagnostic
       else await response.body?.cancel().catch(() => {})
-      if (response.status === 429 || response.status >= 500 || response.status === 408) {
+      if (refused || response.status === 429 || response.status >= 500 || response.status === 408) {
         const after = response.headers.get('retry-after') ?? ''
         const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
-        const reason = diagnostic === 'stremio:user:http_540_session' ? 'credentials' : 'temporary'
+        const reason =
+          diagnostic === 'stremio:user:http_540_session' || diagnostic === 'stremio:user:http_403_session'
+            ? 'credentials'
+            : 'temporary'
         throw new StremioError(reason, Number.isSafeInteger(delay) && delay > 0 ? delay : 0, diagnostic)
       }
       throw new StremioError(method === 'profile' ? 'locked' : 'credentials', 0, diagnostic)

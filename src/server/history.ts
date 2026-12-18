@@ -36,6 +36,9 @@ type HistoryAccount = {
   attempts: number
 }
 
+const refusedProfile =
+  'Stremio refused the profile check. Saved watches are preserved. ReelFern will retry automatically.'
+
 // Never record a provider body, header, status text or thrown message.
 const stremioChecks = {
   user: 'profile check',
@@ -196,12 +199,15 @@ export function historyStatus(
   data: Record<string, unknown> | undefined,
   active: boolean,
 ): Status['nuvio'] {
+  // Older Stremio 403s did not record the cause. Do not advise disconnecting
+  // (which removes imported watches) based on an ambiguous status alone.
+  let error = data?.error
+  if (source === 'stremio' && typeof error === 'string' && error.endsWith(' [stremio:user:http_403]'))
+    error = refusedProfile
   // Older Nuvio pauses used the same message for a lock and a failed session check.
-  const error =
-    source === 'nuvio' &&
-    data?.error === 'Reconnect your profile to resume sync. Saved watches are preserved.'
-      ? 'Nuvio sync paused. ReelFern will check the profile and session again automatically. Saved watches are preserved.'
-      : data?.error
+  if (source === 'nuvio' && error === 'Reconnect your profile to resume sync. Saved watches are preserved.')
+    error =
+      'Nuvio sync paused. ReelFern will check the profile and session again automatically. Saved watches are preserved.'
   return {
     enabled: enabled(env, source),
     name: typeof data?.name === 'string' ? data.name : null,
@@ -461,10 +467,13 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
         ? nuvioPause(error, backoff)
         : error.reason === 'locked' || error.reason === 'credentials'
           ? { wait: interval, message: 'Reconnect your profile to resume sync. Saved watches are preserved.' }
-          : {
-              wait: backoff,
-              message: 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.',
-            }
+          : code?.startsWith('stremio:user:http_403')
+            ? // Keep the normal 12-hour interval. A refusal should not increase request frequency.
+              { wait: interval, message: refusedProfile }
+            : {
+                wait: backoff,
+                message: 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.',
+              }
     const retry = Date.now() + Math.max(wait, error.retryAfter)
     const writes = guardedUpdate(
       env,
