@@ -59,7 +59,7 @@ The latest eligible completed or manually marked watch anchors the recent row. A
 For each enabled language, [discovery](../src/providers/tmdb.ts) aims for 200 distinct movie IDs before personal exclusions and full detail checks. Each source contributes up to two 20-film pages.
 
 - Popular films reuse the first two pages from the base pool.
-- Highly rated films need at least 20 TMDB votes.
+- Highly rated films need at least 200 TMDB votes for English and 20 for other languages.
 - Recent films come from the last 180 days, ordered by popularity.
 - Genre searches use the top two genres among the profile’s favourites in that language.
 - Related films come from up to two favourites in that language. ReelFern checks the original language of each result.

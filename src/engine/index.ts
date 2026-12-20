@@ -342,8 +342,7 @@ export function confidence(movie: Movie) {
   return Math.max(0, Math.min(1, 0.5 + ((avg - 6.5) * n) / (n + 100) / 4))
 }
 
-// Keep little-reviewed films eligible. Phase in the obscurity bonus up to
-// the same 20-vote threshold used for discovery of highly rated titles.
+// Keep little-reviewed films eligible. The Hidden Gems bonus phases in over the first 20 votes.
 function obscurityBonus(votes: number) {
   if (!(votes > 0)) return 0
   return (0.015 * Math.min(1, votes / 20)) / (1 + Math.log1p(votes))

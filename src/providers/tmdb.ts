@@ -508,7 +508,8 @@ export async function languagePool(
   if (!isRegionId(area)) throw new Error('Expected a valid language.')
   const now = Date.now()
   const popular = popularRegion(area)
-  const rated = `/discover/movie?with_original_language=${language}&sort_by=vote_average.desc&vote_count.gte=20`
+  const minVotes = language === 'en' ? 200 : 20
+  const rated = `/discover/movie?with_original_language=${language}&sort_by=vote_average.desc&vote_count.gte=${minVotes}`
   const recent = `${popular}&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`
   const genres = taste.genres.filter(validId).map((id) => `${popular}&with_genres=${id}`)
   const related = taste.seeds.filter(validId).map((id) => `/movie/${id}/recommendations`)

@@ -24,6 +24,27 @@ async function discover(language: string, interests: typeof taste = empty) {
   throw Error('Language discovery failed to stop')
 }
 
+it('requires 200 votes only for highly rated English films on both discovery pages', async () => {
+  const rated: (string | null)[][] = []
+  vi.stubGlobal('fetch', async (input: string) => {
+    const params = new URL(input).searchParams
+    if (params.get('sort_by') === 'vote_average.desc') {
+      rated.push([params.get('with_original_language'), params.get('page') ?? '1', params.get('vote_count.gte')])
+    } else {
+      expect(params.has('vote_count.gte')).toBe(false)
+    }
+    return Response.json({ results: [] })
+  })
+  await discover('en')
+  await discover('ml')
+  expect(rated).toEqual([
+    ['en', '1', '200'],
+    ['en', '2', '200'],
+    ['ml', '1', '20'],
+    ['ml', '2', '20'],
+  ])
+})
+
 it('shares query pages across different tastes and expires them at UTC midnight', async () => {
   let now = Date.UTC(2026, 11, 14, 23, 59, 59)
   vi.spyOn(Date, 'now').mockImplementation(() => now)
