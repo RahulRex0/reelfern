@@ -1,7 +1,7 @@
 import { isRegionId, type Movie, type RegionId, type SearchResult } from '../shared/types'
 import { movieSignature } from '../engine/semantic'
 import { isPerformanceRecording } from '../engine/performances'
-import { day, sql, tt } from '../server/common'
+import { day, markMovieMissing, sql, tt } from '../server/common'
 
 const API = 'https://api.themoviedb.org/3'
 const MAX_BYTES = 1024 * 1024
@@ -104,10 +104,18 @@ function parseReleaseDates(raw: unknown) {
   }
 }
 
-export async function details(env: Env, tmdb: number): Promise<Movie | null> {
+export async function details(env: Env, tmdb: number, writes?: D1PreparedStatement[]): Promise<Movie | null> {
   if (!validId(tmdb)) return null
   const data = await get(env, `/movie/${tmdb}?append_to_response=credits,keywords,release_dates`)
-  if (!data || data.id !== tmdb || typeof data.imdb_id !== 'string' || !tt.test(data.imdb_id)) return null
+  // Only a 404 from the movie endpoint confirms removal. Keep ambiguous
+  // matches and incomplete responses separate. Refreshes commit atomically.
+  if (data === null) {
+    const missing = markMovieMissing(env, tmdb)
+    if (writes) writes.push(missing)
+    else await missing.run()
+    return null
+  }
+  if (data.id !== tmdb || typeof data.imdb_id !== 'string' || !tt.test(data.imdb_id)) return null
   const credits = object(data.credits)
   const directors = records(credits.crew)
     .filter((x) => x.job === 'Director')
@@ -158,14 +166,14 @@ export async function details(env: Env, tmdb: number): Promise<Movie | null> {
   return movie
 }
 
-export async function find(env: Env, id: string): Promise<Movie | null> {
+export async function find(env: Env, id: string, writes?: D1PreparedStatement[]): Promise<Movie | null> {
   if (!tt.test(id)) return null
   const data = await get(env, `/find/${id}?external_source=imdb_id`)
   if (!data) return null
   if (!Array.isArray(data.movie_results)) throw new Error('Missing movie search results.')
   const results = records(data.movie_results)
   if (results.length !== 1 || !validId(results[0].id)) return null
-  const movie = await details(env, results[0].id)
+  const movie = await details(env, results[0].id, writes)
   return movie?.id === id ? movie : null
 }
 

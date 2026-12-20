@@ -1,6 +1,7 @@
 import {
   baseline,
   emptyAggregate,
+  isWatchableRelease,
   scoreBatch,
   selectSpecificRows,
   update,
@@ -161,7 +162,9 @@ export function evaluateChronological(
     ].slice(0, 5)
     if (signal.length) foldsWithWatches++
     for (const movie of signal) used.add(movie.id)
-    const candidates = cache.filter(({ movie }) => movie.release <= day && !rated(movie) && !seen(movie))
+    const candidates = cache.filter(
+      ({ movie }) => !rated(movie) && !seen(movie) && isWatchableRelease(movie, cutoff),
+    )
     candidateSlots += candidates.length
 
     const aggregate = emptyAggregate()
@@ -210,7 +213,7 @@ export function evaluateChronological(
         excludedWatched++
         continue
       }
-      if (!verified(entry.movie) || !calendarDay(entry.movie.release) || entry.movie.release > day) continue
+      if (!verified(entry.movie) || !isWatchableRelease(entry.movie, cutoff)) continue
       eligible++
       if (entry.score >= 8) favorites++
       if (entry.score <= 3) dislikes++

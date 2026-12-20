@@ -2,6 +2,7 @@ import {
   advanceRowHistory,
   FEATURE_VERSION,
   HOME_RELEASE_WAIT_DAYS,
+  isWatchableRelease,
   publishingOrder,
   ROTATION_MEMORY_DAYS,
   selectSpecificRows,
@@ -237,7 +238,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         env,
         `SELECT l.id FROM library l LEFT JOIN movies m ON l.id=m.id
    WHERE l.profile=? AND l.id>? AND l.kind='movie' AND (l.score IS NOT NULL OR l.watched=1) AND (m.expires IS NULL OR m.expires<=?
-     OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL))
+     OR (? AND m.data IS NOT NULL AND (m.data->>'tmdbMissing') IS NOT 1 AND json_type(m.data,'$.overview') IS NULL))
    ORDER BY l.id LIMIT ?`,
         p.id,
         j.cursor,
@@ -247,7 +248,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       ).all<{ id: string }>()
       for (const { id } of rows.results) {
         const n = Number(id.slice(2))
-        const m = local ? (n >= 989 && n <= 1000 ? null : fixtureMovie(n)) : await find(env, id)
+        const m = local ? (n >= 989 && n <= 1000 ? null : fixtureMovie(n)) : await find(env, id, writes)
         if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, id))
         writes.push(store(env, m, id, m?.tmdb ?? null))
       }
@@ -286,7 +287,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         Date.now(),
       ).all<{ id: string | null; tmdb: number | null; pos: number }>()
       for (const { id, tmdb } of watches.results) {
-        const movie = tmdb ? await details(env, tmdb) : id ? await find(env, id) : null
+        const movie = tmdb ? await details(env, tmdb, writes) : id ? await find(env, id, writes) : null
         const targetId = movie?.id ?? id ?? `missing-${tmdb}`
         if (movie) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', movie.tmdb, targetId))
         else if (tmdb && id)
@@ -352,8 +353,9 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const missing = await sql(
         env,
         `SELECT k.key pos,k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
-    WHERE m.expires IS NULL OR m.expires<=? OR (? AND m.data IS NOT NULL AND json_type(m.data,'$.overview') IS NULL)
-      OR (m.data IS NOT NULL AND json_extract(m.data,'$.release')>? AND json_type(m.data,'$.homeRelease') IS NULL)
+    WHERE m.expires IS NULL OR m.expires<=? OR (m.data IS NOT NULL AND (m.data->>'tmdbMissing') IS NOT 1
+      AND ((? AND json_type(m.data,'$.overview') IS NULL)
+        OR (json_extract(m.data,'$.release')>? AND json_type(m.data,'$.homeRelease') IS NULL)))
     ORDER BY k.key LIMIT ?`,
         start ? JSON.stringify(ids.slice(start)) : j.candidates,
         Date.now(),
@@ -362,7 +364,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         size,
       ).all<{ tmdb: number; pos: number }>()
       for (const { tmdb } of missing.results) {
-        const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb)
+        const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb, writes)
         const targetId = m?.id ?? `missing-${tmdb}`
         if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, targetId))
         writes.push(store(env, m, targetId, tmdb))
@@ -409,10 +411,15 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         : { phase: 'publish', writes }
     }
     case 'publish': {
-      const start = Number(j.cursor)
+      // Freeze eligibility across all slices of one publication, including
+      // retries that cross midnight. Older jobs have only a numeric offset.
+      const [offset, timestamp] = j.cursor.split(':')
+      const start = Number(offset)
+      const publishTime = timestamp ? Number(timestamp) : Date.now()
+      const rankingTime = local ? Date.UTC(2026, 11, 14) : publishTime
       const order = publishingOrder(prefs.rows)
       const requested = order.slice(start, start + 4)
-      const today = Math.floor(Date.now() / day)
+      const today = Math.floor(publishTime / day)
       const readBatch = [
         sql(
           env,
@@ -427,10 +434,16 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           p.id,
           today - ROTATION_MEMORY_DAYS,
         ),
+        // Recover the last visible page from the active shelf for pre-migration rows.
         sql(
           env,
-          `SELECT row,started_day,last_rotated_day,last_publish_day,prev_last_rotated_day,prev_last_publish_day
-           FROM recommendation_rows WHERE profile=? AND last_publish_day>=?`,
+          `SELECT r.row,started_day,last_rotated_day,last_publish_day,prev_last_rotated_day,prev_last_publish_day,
+             coalesce(r.latest_page, (
+               SELECT (SELECT json_group_array(value->>'id') FROM json_each(s.picks) WHERE key<20)
+               FROM shelves s WHERE s.profile=r.profile AND s.version=? AND s.row=r.row
+             )) latest_page, r.prev_page
+           FROM recommendation_rows r WHERE r.profile=? AND last_publish_day>=?`,
+          p.active,
           p.id,
           today - ROTATION_MEMORY_DAYS,
         ),
@@ -484,15 +497,19 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         started_day: number
         last_rotated_day: number | null
         last_publish_day: number
+        latest_page: string | null
         prev_last_rotated_day: number | null
         prev_last_publish_day: number | null
+        prev_page: string | null
       }[]) {
         rowStates.set(row.row, {
           startedDay: Number(row.started_day),
           lastRotatedDay: row.last_rotated_day === null ? null : Number(row.last_rotated_day),
           lastPublishDay: Number(row.last_publish_day),
+          latestPage: row.latest_page === null ? null : JSON.parse(row.latest_page),
           prevLastRotatedDay: row.prev_last_rotated_day === null ? null : Number(row.prev_last_rotated_day),
           prevLastPublishDay: row.prev_last_publish_day === null ? null : Number(row.prev_last_publish_day),
+          prevPage: row.prev_page === null ? null : JSON.parse(row.prev_page),
         })
       }
       const rotation = new Map<string, RowRotationHistory>()
@@ -514,12 +531,14 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           if (previous) prior[key] = JSON.parse(previous)
         }
       }
-      const items = batches.flatMap((b) => b.items)
+      // Unavailable titles would change the mean and spread for every
+      // eligible movie, even though row selection later discards them.
+      const items = batches.flatMap((b) => b.items.filter(({ movie }) => isWatchableRelease(movie, rankingTime)))
       const semantic = calibrate(items)
       const ranked = selectSpecificRows(
         { ...batches[0], items },
         prefs,
-        local ? Date.UTC(2026, 11, 14) : Date.now(),
+        rankingTime,
         requested,
         prior,
         rotation,
@@ -551,13 +570,13 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       }
       // Keep the previous snapshot visible until every enabled row is saved.
       const cursor = start + requested.length
-      if (cursor < prefs.rows.length) return { phase: 'publish', cursor: String(cursor), writes }
+      if (cursor < prefs.rows.length) return { phase: 'publish', cursor: `${cursor}:${publishTime}`, writes }
       const eligibleIds = new Set(items.map((item) => item.movie.id))
       const filmUpdates: FilmHistoryUpdate[] = []
       const rowUpdates: RowStateUpdate[] = []
       for (const key of order) {
         const picks = ranked.rows[key] ?? prior[key]
-        if (!picks?.length) continue
+        if (!picks) continue
         const storageRow = shelfKey(key, prefs)
         const next = advanceRowHistory(storageRow, rotation.get(storageRow), picks, today, eligibleIds)
         filmUpdates.push(...next.films)
@@ -591,17 +610,20 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           sql(
             env,
             `INSERT INTO recommendation_rows(
-               profile,row,started_day,last_rotated_day,last_publish_day,prev_last_rotated_day,prev_last_publish_day
+               profile,row,started_day,last_rotated_day,last_publish_day,prev_last_rotated_day,prev_last_publish_day,
+               latest_page,prev_page
              )
              SELECT ?,value->>'row',value->>'startedDay',value->>'lastRotatedDay',value->>'lastPublishDay',
-                    value->>'prevLastRotatedDay',value->>'prevLastPublishDay'
+                    value->>'prevLastRotatedDay',value->>'prevLastPublishDay',value->>'latestPage',value->>'prevPage'
              FROM json_each(?) WHERE true
              ON CONFLICT(profile,row) DO UPDATE SET
                started_day=excluded.started_day,
                last_rotated_day=excluded.last_rotated_day,
                last_publish_day=excluded.last_publish_day,
                prev_last_rotated_day=excluded.prev_last_rotated_day,
-               prev_last_publish_day=excluded.prev_last_publish_day`,
+               prev_last_publish_day=excluded.prev_last_publish_day,
+               latest_page=excluded.latest_page,
+               prev_page=excluded.prev_page`,
             p.id,
             JSON.stringify(rowUpdates),
           ),

@@ -91,7 +91,54 @@ it('keeps a strong IMDb rating above forty watches and never cancels a negative 
   expect(negative).toBeLessThan(0)
   const after = scoreBatch(model, candidates, rated, undefined, watches).items[1]
   expect(after.affinity).toBe(negative)
+  expect(after.bonus).toBe(0)
   expect(after.reason).not.toContain('recent watches')
+})
+
+it('keeps 200 watch matches when the only rated overlap is a disliked film’s runtime or decade', () => {
+  const watched = { ...song, language: 'ml' }
+  const films = Array.from({ length: 200 }, (_, i) => ({
+    ...film(2100 + i, 'piano'),
+    language: 'ml',
+    runtime: 109,
+    // Include genuine creative links and weaker language-only watch matches.
+    keywords: i < 58 ? ['piano'] : [`unrelated ${i}`],
+  }))
+  const scores = (runtime: number, release: string) => {
+    const model = emptyAggregate()
+    update(model, walk, 10)
+    update(model, { ...film(3, 'hiking'), language: 'en', runtime, release }, 1)
+    return scoreBatch(model, films, [{ movie: walk, score: 10 }], undefined, [watched])
+  }
+  const prefs = { ...defaults, regions: ['lang-ml'] as ['lang-ml'] }
+  const control = scores(125, '2001-01-01')
+  const affinities = control.items.map((item) => item.affinity)
+  expect(affinities).toHaveLength(200)
+  expect(affinities.every((value) => value > 0 && value <= 0.03)).toBe(true)
+  expect(affinities[0]).toBeGreaterThan(affinities[58])
+  for (const batch of [scores(95, '2001-01-01'), scores(125, '2014-01-01')]) {
+    expect(batch.items.map((item) => item.affinity)).toEqual(affinities)
+    expect(batch.items[58].reason).toBe('Matches your recent watch language.')
+    const row = selectSpecificRows(batch, prefs, now, ['language']).rows.language
+    expect(row?.slice(0, 20)).toHaveLength(20)
+  }
+})
+
+it('rescues watch matches before sparse exploration filtering without overriding a neutral rating signal', () => {
+  const sparse = emptyAggregate()
+  const candidate = { ...candidates[1], runtime: 100 }
+  update(sparse, { ...film(3, 'piano'), keywords: [], runtime: 100 }, 1)
+  expect(scoreBatch(sparse, [candidate], []).items).toHaveLength(0)
+  expect(scoreBatch(sparse, [candidate], [], undefined, [walk]).items).toHaveLength(0)
+  const result = scoreBatch(sparse, [candidate], [], undefined, [song])
+  expect(result.mode).toBe('exploration')
+  expect(result.items[0].affinity).toBeGreaterThan(0)
+
+  const balanced = emptyAggregate()
+  update(balanced, film(4, 'piano'), 1)
+  update(balanced, film(5, 'piano'), 10)
+  const neutral = scoreBatch(balanced, [candidates[1]], [], undefined, [song])
+  expect(neutral.items[0]).toMatchObject({ affinity: 0, bonus: 0 })
 })
 
 async function seed(movies: Movie[]) {

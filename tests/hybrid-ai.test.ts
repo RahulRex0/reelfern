@@ -29,7 +29,7 @@ import {
 import { embeddings, modelKey, tastePage } from '../src/server/semantic'
 import { defaults, type Movie, type SavedPick } from '../src/shared/types'
 import worker, { RefreshWorkflow } from '../src/worker'
-import type { Payload } from '../src/server/jobs'
+import { advance, type Payload } from '../src/server/jobs'
 
 const now = Date.UTC(2026, 11, 14, 12)
 const utc = Math.floor(now / day)
@@ -42,6 +42,67 @@ afterEach(() => {
 function movieWithPlot(n: number, overview: string, extra?: Partial<Movie>): Movie {
   return { ...fixtureMovie(n), overview, ...extra }
 }
+
+it('calibrates only watchable films using the same release cutoff across publish checkpoints', async () => {
+  const midnight = Date.UTC(2026, 11, 15)
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(midnight - 1000)
+  const bindings = { ...env, FIXTURES: undefined, AI: undefined, TMDB_READ_TOKEN: 'unused' }
+  const prefs = {
+    ...defaults,
+    regions: ['lang-ml'],
+    rows: ['for-you', 'because', 'directors', 'explore', 'language'],
+  }
+  const profile = 'release-calibration'
+  const payload = { job: 'publish-release', owner: 'worker' }
+  // These 20 weak matches are almost identical. The extra 20 strong plot
+  // matches only become available tomorrow and would skew today's scores.
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    movie: {
+      ...fixtureMovie(i + 1),
+      language: 'ml',
+      release: '2024-01-01',
+      homeRelease: i < 20 ? '2024-02-01' : '2026-12-15',
+    },
+    affinity: 0.004,
+    semantic: i < 20 ? 0.5 + 0.001 * i : 0.65,
+    novelty: 0.3,
+    because: 0,
+    becauseReason: '',
+    linked: false,
+    reason: '',
+  }))
+  const expected = items.slice(0, 20).map((item) => ({ ...item }))
+  expect(calibrate(expected)).toBe(true)
+  const ids = expected.filter((item) => item.affinity > 0).map((item) => item.movie.id).sort()
+  expect(ids).toHaveLength(14)
+  await env.DB.batch([
+    sql(
+      env,
+      'INSERT INTO profiles(id,recovery,preferences,next_due) VALUES(?,?,?,0)',
+      profile, profile, JSON.stringify(prefs),
+    ),
+    sql(
+      env,
+      "INSERT INTO jobs(id,profile,revision,phase,owner,lease) VALUES(?,?,0,'publish',?,?)",
+      payload.job, profile, payload.owner, now + day,
+    ),
+    sql(
+      env,
+      "INSERT INTO shelves VALUES(?,?,'_0',?)",
+      profile, payload.job, JSON.stringify({ mode: 'personalized', items }),
+    ),
+  ])
+  async function picks(row: string) {
+    const saved = await sql(env, 'SELECT picks FROM shelves WHERE profile=? AND row=?', profile, row)
+      .first<string>('picks')
+    return (JSON.parse(saved ?? '[]') as SavedPick[]).map((pick) => pick.id).sort()
+  }
+  expect(await advance(bindings, payload)).toBe(true)
+  expect(await picks('for-you')).toEqual(ids)
+  clock.mockReturnValue(midnight + 1000)
+  await advance(bindings, payload)
+  expect(await picks('language')).toEqual(ids)
+})
 
 it('builds positive and negative semantic taste profiles and rejects incomplete vectors', async () => {
   const liked = Array.from({ length: EMBED_DIMENSIONS }, (_, i) => (i === 0 ? 1 : 0))

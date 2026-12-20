@@ -39,7 +39,9 @@ it('keeps tied days intact, separates candidate coverage and leaves unknown film
 it('only uses prior watches, matches either ID, and skips unavailable targets', () => {
   const future = rating(5)
   future.movie.release = '2024-02-13'
-  const history = [rating(1, 9, early), rating(2), rating(3), rating(4), future]
+  const theatrical = rating(6)
+  theatrical.movie.release = '2024-02-01'
+  const history = [rating(1, 9, early), rating(2), rating(3), rating(4), future, theatrical]
   const pool = [...history, { ...rating(10), movie: { ...rating(10).movie, tmdb: history[0].movie.tmdb } }]
   const watches = [
     { movie: history[0].movie, watchedAt: cutoff - 20 },
@@ -54,7 +56,7 @@ it('only uses prior watches, matches either ID, and skips unavailable targets', 
     foldsWithWatches: 1,
     signalMovies: 1,
     excludedWatched: 1,
-    heldOut: 4,
+    heldOut: 5,
     eligible: 2,
     inPool: 2,
     meanCandidates: 2,

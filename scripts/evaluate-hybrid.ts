@@ -4,6 +4,7 @@ import {
   baseline,
   emptyAggregate,
   features,
+  isWatchableRelease,
   scoreBatch,
   selectSpecificRows,
   update,
@@ -61,9 +62,8 @@ export function evaluateHybrid(history: readonly EmbeddedRating[], weight = DEFA
   const training = ordered.slice(0, split)
   const heldOut = ordered.slice(split)
   const cutoff = heldOut[0]?.date ?? '1970-01-01'
-  const eligible = heldOut.filter(
-    ({ movie }) => verified(movie) && calendarDay(movie.release) && movie.release <= cutoff,
-  )
+  const asOf = Date.parse(cutoff)
+  const eligible = heldOut.filter(({ movie }) => verified(movie) && isWatchableRelease(movie, asOf))
   const current = emptyAggregate(),
     legacy = emptyAggregate()
   for (const { movie, score } of training) {
@@ -109,7 +109,7 @@ export function evaluateHybrid(history: readonly EmbeddedRating[], weight = DEFA
   )
   const byId = new Map(candidates.map((x) => [x.movie.id, x.semantic]))
   const forYou = () =>
-    selectSpecificRows(batch, defaults, Date.parse(cutoff), ['for-you']).rows['for-you'] ?? []
+    selectSpecificRows(batch, defaults, asOf, ['for-you']).rows['for-you'] ?? []
   const metadataRow = forYou()
   for (const item of batch.items) item.semantic = byId.get(item.movie.id)
   calibrate(batch.items, weight)

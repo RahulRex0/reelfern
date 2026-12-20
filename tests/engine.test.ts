@@ -158,6 +158,19 @@ describe('Saved catalog selection', () => {
   const examples = sample.slice(0, 12)
   const settings: Preferences = { ...defaults, regions: ['lang-ml'], rows: [...defaults.rows, 'language'] }
   const result = rank(a, candidates, examples, settings, now)
+  it('does not reward an absence of votes over well-reviewed Hidden Gems with the same personal fit', () => {
+    const pool = [0, 1, 50, 120, 150, 160, 180].map((votes, i) => ({
+      ...candidates[0],
+      id: candidates[i].id,
+      tmdb: candidates[i].tmdb,
+      votes,
+      voteAverage: votes === 0 ? 0 : 8,
+    }))
+    const batch = scoreBatch(a, pool, examples)
+    const gems = selectRows(batch, { ...defaults, rows: ['hidden-gems'] }, now).rows['hidden-gems']
+    expect(gems.map((movie) => movie.votes)).toEqual([50, 1, 0])
+  })
+
   it('builds seven eligible rows with real, specific explanations', () => {
     expect(result.mode).toBe('personalized')
     expect(Object.keys(result.rows)).toEqual(Object.keys(ROWS))

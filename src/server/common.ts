@@ -127,6 +127,18 @@ export const visible = `(l.score IS NOT NULL OR l.watched=1 OR l.hidden=1 OR ${s
 export const excluded = (id: string) =>
   `NOT EXISTS(SELECT 1 FROM library l WHERE l.profile=? AND l.id=${id} AND ${visible})`
 
+// Keep historical metadata for ratings and watch history. A successful
+// storeMovie replaces the entire JSON document, clearing the missing flag.
+export function markMovieMissing(env: Env, tmdb: number) {
+  return sql(
+    env,
+    `UPDATE movies SET data=json_set(data,'$.tmdbMissing',1),expires=?
+     WHERE tmdb=? AND data IS NOT NULL AND (data->>'tmdbMissing') IS NOT 1`,
+    Date.now() + day,
+    tmdb,
+  )
+}
+
 export function storeMovie(env: Env, m: Movie | null, id: string, tmdb: number | null) {
   return sql(
     env,

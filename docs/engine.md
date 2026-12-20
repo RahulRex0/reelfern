@@ -45,7 +45,8 @@ For a candidate `q`, let `r` be the explicit affinity above and `s = 0.03 × sqr
 | --- | --- |
 | No shared features | `s` |
 | Shared features and positive affinity | `r + min(s, r / 4)` |
-| Shared features and neutral or negative affinity | `r` |
+| Only runtime or decade overlaps, affinity is neutral or negative and a watch matches | `s` |
+| Other shared features and neutral or negative affinity | `r` |
 
 History can add at most 0.03 to a score. Where a candidate has a positive match from ratings, those ratings supply at least 80% of the combined affinity. The separate exploration and diversity adjustments still apply. The weights are design choices. Watches never create scores, alter the rating baseline or qualify a film as a favorite. A profile with only watch history can get personalized picks. The private preview identifies an actual shared feature when a watch contributed.
 
@@ -71,6 +72,8 @@ ReelFern caches each public TMDB page in D1 until midnight UTC. People with diff
 
 ## Ranking
 
+All rows in one refresh use the same release cutoff. ReelFern excludes unavailable movies before calculating the average and spread of semantic scores. A TMDB movie detail lookup that returns HTTP 404 removes the film from recommendations and saved previews until a successful lookup restores it. Ratings and watch history stay intact.
+
 ReelFern [filters recordings](../src/engine/performances.ts) before ranking and rechecks saved recommendations against cached details before paging. Concert recordings, music videos and filmed live performances are excluded when the available tags, title or synopsis identify the format. Musicals, music dramas and biographies stay eligible. A Music genre alone never removes a film. Incomplete or incorrect metadata can cause missed or mistaken matches.
 
 These are initial heuristic weights. The signals have different scales and each row can adjust them.
@@ -92,11 +95,14 @@ The [selector](../src/engine/index.ts) uses 0.30 as the scale for auxiliary sign
 
 Each row aims for 20 eligible movies and can retain four alternates. Strict filters can leave a shorter row. For You is scored first even when the user places another row first on TV. Other rows discount titles selected earlier, especially in their first five slots. The saved order of catalogs stays unchanged. Resume checkpoints carry the prior selections forward.
 
-To reduce day-to-day repetition without churning recommendations abruptly, ReelFern remembers each profile's first-page (top 20) picks per row over a 30-day window in `recommendation_history` and `recommendation_rows` (recorded during `publish`, never on TV catalog reads). Rows stay unchanged during the initial 7-day period, Top 5 recommendations keep extra protection for 14 days, and rotation is capped at most 1 movie per row every 3 days thereafter. Repeated refreshes on the same UTC day cause no additional rotation. The repetition penalty is bounded (`max 0.045`) so poor-quality replacements are never forced and limited regional catalogs retain their existing recommendations; previously rotated-out films gradually regain their original score over the 30-day memory window. The Exploration slider remains independent.
+ReelFern tracks each row for 30 days. During publication, `recommendation_history` records each film shown in the first 20 positions once per UTC day. If a row changes several times that day, `recommendation_rows` keeps the final page of up to 20 IDs as the starting point for the next day. Reading the TV catalog leaves this history unchanged.
+
+Rotation starts after a 7-day grace period. The top five get 14 days of protection. At most one movie per row rotates every 3 days. The repetition penalty is capped at 0.045 and fades over 30 days. New ratings and changes in availability can still change a row independently of rotation. The Exploration slider remains independent.
 
 - **Because You Watched** requires the named film's director, actor, meaningful keyword or two genres. Prefer similarity of at least 0.10. Broaden to 0.03 with the same evidence rule if needed.
 - **Outside Your Comfort Zone** excludes all For You films and their collections, including alternates. It rewards novelty with a familiar creative connection and highlights a change in genre, decade or language when supported.
-- **Hidden Gems** uses below-median vote counts and rewards quality. **New Releases** favours recency within 365 days. **Directors** requires at least two ratings of 7 or higher for that director.
+- **Hidden Gems** uses below-median vote counts and rewards quality. Films with zero votes remain eligible and receive no obscurity bonus. The bonus grows up to 20 votes and then tapers off.
+- **New Releases** favours recency within 365 days. **Directors** requires at least two ratings of 7 or higher for that director.
 - Regional rows filter by original language or country of origin. Each of up to four choices has its own catalog. Regional overlap is allowed when eligible choices are scarce.
 
 [Country matching](../src/engine/country.ts) uses TMDB's country of origin list. Only legacy records without that field fall back to production countries. A sole origin qualifies in any language. For multiple origins, the original language must match the country through `Intl.Locale` likely subtags or the extra regional languages listed in the matcher. Where several origins share the language, only those with production credits qualify if at least one of them has that credit. For example, an English-language film with Canadian, Indian and US origins and Indian and US production credits qualifies for the US row.

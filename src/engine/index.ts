@@ -212,10 +212,21 @@ export function scoreBatch(
     seen.add(movie.id)
     seenTmdb.add(movie.tmdb)
     const q = features(movie)
-    const overlap = dot(q, aggregate.A)
-    if (mode === 'exploration' && overlap / aggregate.n >= 0.3) continue
-    const explicit = affinity(aggregate, q)
+    let overlap = dot(q, aggregate.A)
+    let explicit = affinity(aggregate, q)
     const watched = signal ? Math.sqrt(Math.min(1, dot(q, signal))) : 0
+    // A shared duration or decade alone cannot veto a watch match. Treat
+    // it exactly like a watch-only candidate, including in sparse profiles.
+    if (
+      watched > 0 &&
+      overlap > 0 &&
+      explicit <= 0 &&
+      Object.keys(q).every((key) => !aggregate.A[key] || key.startsWith('era:') || key.startsWith('runtime:'))
+    ) {
+      overlap = 0
+      explicit = 0
+    }
+    if (mode === 'exploration' && overlap / aggregate.n >= 0.3) continue
     // When ratings speak to this candidate, history can reinforce a positive
     // match by at most a quarter. Never offset a dislike or a neutral verdict.
     const bonus = Math.min(WATCH_CAP * watched, overlap > 0 ? Math.max(0, explicit) / 4 : WATCH_CAP)
@@ -331,6 +342,13 @@ export function confidence(movie: Movie) {
   return Math.max(0, Math.min(1, 0.5 + ((avg - 6.5) * n) / (n + 100) / 4))
 }
 
+// Keep little-reviewed films eligible. Phase in the obscurity bonus up to
+// the same 20-vote threshold used for discovery of highly rated titles.
+function obscurityBonus(votes: number) {
+  if (!(votes > 0)) return 0
+  return (0.015 * Math.min(1, votes / 20)) / (1 + Math.log1p(votes))
+}
+
 function personalScore(item: Scored, exploration: number) {
   if (item.affinity <= 0) return item.affinity
   const bonus = item.bonus ?? 0
@@ -393,7 +411,7 @@ function selectGreedy(
           : row === 'because'
             ? 0.4 * fit + 0.6 * item.because
             : row === 'hidden-gems'
-              ? fit + 0.06 * quality + 0.015 / (1 + Math.log1p(movie.votes))
+              ? fit + 0.06 * quality + obscurityBonus(movie.votes)
               : row === 'new-releases'
                 ? fit + 0.012 * (1 - (now - Date.parse(movie.release)) / 31536000000)
                 : fit

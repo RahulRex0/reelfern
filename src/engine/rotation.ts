@@ -20,8 +20,10 @@ export interface RotationRowState {
   startedDay: number
   lastRotatedDay: number | null
   lastPublishDay: number
+  latestPage: readonly string[] | null
   prevLastRotatedDay: number | null
   prevLastPublishDay: number | null
+  prevPage: readonly string[] | null
 }
 
 export interface RowRotationHistory {
@@ -76,7 +78,7 @@ export function resolveFilmBeforeDay(entry: RotationFilmEntry, today: number): R
 export function resolveRowBeforeDay(
   state: RotationRowState | undefined,
   today: number,
-): { startedDay: number; lastRotatedDay: number | null; lastPublishDay: number } | null {
+): Pick<RotationRowState, 'startedDay' | 'lastRotatedDay' | 'lastPublishDay' | 'latestPage'> | null {
   if (!state) return null
   if (state.lastPublishDay >= today) {
     if (state.prevLastPublishDay === null) return null
@@ -84,12 +86,14 @@ export function resolveRowBeforeDay(
       startedDay: state.startedDay,
       lastRotatedDay: state.prevLastRotatedDay,
       lastPublishDay: state.prevLastPublishDay,
+      latestPage: state.prevPage,
     }
   }
   return {
     startedDay: state.startedDay,
     lastRotatedDay: state.lastRotatedDay,
     lastPublishDay: state.lastPublishDay,
+    latestPage: state.latestPage,
   }
 }
 
@@ -161,8 +165,12 @@ export function buildRowRotationContext(
   const cooldownAnchor = priorRow?.lastRotatedDay ?? graceEndDay
   const canRotate = today - cooldownAnchor >= ROTATION_STEP_DAYS
 
+  // Same-day publishes can replace the whole page. Keep the exposure of
+  // dropped films, but only consider the final page active. Older rows
+  // without a saved page fall back to the last known publication day.
+  const published = priorRow?.latestPage ? new Set(priorRow.latestPage) : null
   for (const [id, state] of resolved) {
-    if (state.lastDay === lastPublishDay) {
+    if (state.lastDay === lastPublishDay && (!published || published.has(id))) {
       previousPage.add(id)
       daysShown.set(id, state.daysShown)
       const penalty = activeRotationPenalty(state.daysShown, state.bestRank)
@@ -193,13 +201,9 @@ export interface FilmHistoryUpdate {
   prevBestRank: number
 }
 
-export interface RowStateUpdate {
+export interface RowStateUpdate extends RotationRowState {
   row: string
-  startedDay: number
-  lastRotatedDay: number | null
-  lastPublishDay: number
-  prevLastRotatedDay: number | null
-  prevLastPublishDay: number | null
+  latestPage: readonly string[]
 }
 
 /**
@@ -215,10 +219,10 @@ export function advanceRowHistory(
   eligibleIds?: ReadonlySet<string>,
 ): { films: FilmHistoryUpdate[]; row: RowStateUpdate | null } {
   const firstPage = picks.slice(0, 20)
-  if (!firstPage.length) return { films: [], row: null }
-
   const existingFilms = history?.films ?? new Map<string, RotationFilmEntry>()
   const existingRow = history?.row
+  if (!firstPage.length && (!existingRow || existingRow.latestPage?.length === 0))
+    return { films: [], row: null }
   const priorRow = resolveRowBeforeDay(existingRow, today)
   const context = buildRowRotationContext(history, today)
 
@@ -312,14 +316,15 @@ export function advanceRowHistory(
       existingRow.lastRotatedDay === today || nextRotatedDay === today
         ? today
         : existingRow.lastRotatedDay
-    if (mergedRotated !== existingRow.lastRotatedDay) {
+    const changedPage =
+      existingRow.latestPage?.length !== firstPage.length ||
+      existingRow.latestPage.some((id, index) => id !== firstPage[index].id)
+    if (changedPage || mergedRotated !== existingRow.lastRotatedDay) {
       rowUpdate = {
+        ...existingRow,
         row: rowKey,
-        startedDay: existingRow.startedDay,
         lastRotatedDay: mergedRotated,
-        lastPublishDay: existingRow.lastPublishDay,
-        prevLastRotatedDay: existingRow.prevLastRotatedDay,
-        prevLastPublishDay: existingRow.prevLastPublishDay,
+        latestPage: [...pageIds],
       }
     }
   } else {
@@ -328,8 +333,10 @@ export function advanceRowHistory(
       startedDay: priorRow?.startedDay ?? today,
       lastRotatedDay: nextRotatedDay,
       lastPublishDay: today,
+      latestPage: [...pageIds],
       prevLastRotatedDay: priorRow?.lastRotatedDay ?? null,
       prevLastPublishDay: priorRow?.lastPublishDay ?? null,
+      prevPage: priorRow?.latestPage ?? null,
     }
   }
 

@@ -221,7 +221,7 @@ export async function score(
       env,
       `SELECT m.data,e.vector FROM json_each(?) keys JOIN movies m ON keys.value=m.tmdb
     LEFT JOIN movie_embeddings e ON e.id=m.id AND e.signature=m.data->>'semanticKey' AND e.model=?
-    WHERE m.data IS NOT NULL AND ${excluded('m.id')} ORDER BY keys.key`,
+    WHERE m.data IS NOT NULL AND (m.data->>'tmdbMissing') IS NOT 1 AND ${excluded('m.id')} ORDER BY keys.key`,
       JSON.stringify(ids),
       taste ? modelKey : '',
       p,

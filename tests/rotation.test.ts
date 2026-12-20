@@ -55,20 +55,74 @@ function applyUpdates(
       prevBestRank: f.prevBestRank,
     })
   }
-  const nextRow = row
-    ? {
-        startedDay: row.startedDay,
-        lastRotatedDay: row.lastRotatedDay,
-        lastPublishDay: row.lastPublishDay,
-        prevLastRotatedDay: row.prevLastRotatedDay,
-        prevLastPublishDay: row.prevLastPublishDay,
-      }
-    : current?.row
-  store.set(rowKey, { row: nextRow, films: nextFilms })
+  store.set(rowKey, { row: row ?? current?.row, films: nextFilms })
   return { films, row }
 }
 
 describe('Conservative day-to-day recommendation rotation', () => {
+  it('keeps only the last page active across same-day refreshes without losing earlier exposure', () => {
+    const history = new Map<string, RowRotationHistory>()
+    const row = 'language'
+    const first = Array.from({ length: 20 }, (_, i) => fixtureMovie(i + 1))
+    const last = [first[0], ...Array.from({ length: 23 }, (_, i) => fixtureMovie(i + 21))]
+    const page = (day: number) => buildRowRotationContext(history.get(row), day).previousPage
+    applyUpdates(history, row, first, 1)
+    applyUpdates(history, row, last, 1)
+    const visible = new Set(last.slice(0, 20).map((m) => m.id))
+    expect(page(2)).toEqual(visible)
+    expect(history.get(row)?.films.size).toBe(39)
+    expect(history.get(row)?.films.get(first[0].id)?.daysShown).toBe(1)
+    expect(applyUpdates(history, row, last, 1)).toEqual({ films: [], row: null })
+
+    // Repeated publishes must still rank against yesterday, even as today's page shrinks.
+    applyUpdates(history, row, first, 2)
+    applyUpdates(history, row, first.slice(0, 4), 2)
+    expect(page(2)).toEqual(visible)
+    expect(page(3)).toEqual(new Set(first.slice(0, 4).map((m) => m.id)))
+    applyUpdates(history, row, [], 2)
+    expect(page(2)).toEqual(visible)
+    expect(page(3).size).toBe(0)
+    expect(applyUpdates(history, row, [], 2)).toEqual({ films: [], row: null })
+  })
+
+  it('reloads page membership from D1 and recovers legacy rows from the active shelf', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(baseNow)
+    const bindings = { ...env, FIXTURES: 'local' }
+    await sql(
+      env,
+      "INSERT INTO profiles(id,recovery,preferences,next_due,fixture) VALUES('pages','pages',?,0,1)",
+      JSON.stringify({ ...defaults, rows: ['for-you'] }),
+    ).run()
+    async function publish(offset: number) {
+      const job = crypto.randomUUID()
+      const movies = Array.from({ length: 24 }, (_, i) => fixtureMovie(offset + i))
+      const batch = scoreBatch(emptyAggregate(), movies, [])
+      await env.DB.batch([
+        sql(env, "INSERT INTO jobs(id,profile,revision,phase,owner) VALUES(?,'pages',0,'publish','test')", job),
+        sql(env, "INSERT INTO shelves VALUES('pages',?,'_0',?)", job, JSON.stringify(batch)),
+      ])
+      expect(await advance(bindings, { job, owner: 'test' })).toBe(false)
+      const picks = await sql(env, "SELECT picks FROM shelves WHERE version=? AND row='for-you'", job)
+        .first<string>('picks')
+      const ids = (JSON.parse(picks ?? '[]') as { id: string }[]).slice(0, 20).map((m) => m.id)
+      expect(ids).toHaveLength(20)
+      const pages = await sql(env, "SELECT latest_page,prev_page FROM recommendation_rows WHERE row='for-you'")
+        .first<{ latest_page: string; prev_page: string | null }>()
+      expect(JSON.parse(pages?.latest_page ?? '[]')).toEqual(ids)
+      return { ids, prior: JSON.parse(pages?.prev_page ?? 'null') }
+    }
+    await publish(1)
+    const last = await publish(101)
+    expect(last.prior).toBeNull()
+    clock.mockReturnValue(baseNow + day)
+    expect((await publish(201)).prior).toEqual(last.ids)
+    const next = await publish(301)
+    expect(next.prior).toEqual(last.ids)
+    await sql(env, 'UPDATE recommendation_rows SET latest_page=NULL,prev_page=NULL').run()
+    clock.mockReturnValue(baseNow + 2 * day)
+    expect((await publish(401)).prior).toEqual(next.ids)
+  })
+
   it('enforces 7-day grace, 14-day Top-5 protection, bounded penalty, and 30-day recovery', () => {
     // Positions 6-20: zero penalty during first 7 days, ramps gently after, capped at MAX_ROTATION_PENALTY.
     for (let d = 0; d < ROTATION_GRACE_DAYS; d++) expect(activeRotationPenalty(d, 10)).toBe(0)

@@ -41,7 +41,7 @@ export function pickPage(env: Env, p: Profile, prefs: Preferences, row: RowId, s
        substr(m.data->>'overview',1,100) intro
      FROM shelves s, json_each(s.picks) j
      LEFT JOIN movies m ON m.id=${id}
-     WHERE s.profile=? AND s.version=? AND s.row=? AND ${excluded(id)}
+     WHERE s.profile=? AND s.version=? AND s.row=? AND (m.data->>'tmdbMissing') IS NOT 1 AND ${excluded(id)}
      ORDER BY j.key LIMIT ?`,
     p.id,
     p.active,

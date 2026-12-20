@@ -31,6 +31,7 @@ export async function embeddings(env: Env, j: Job) {
       SELECT m.id,m.data,e.vector,chosen.priority FROM (SELECT id, min(priority) priority FROM chosen GROUP BY id) chosen JOIN movies m ON m.id=chosen.id
       LEFT JOIN movie_embeddings e ON e.id=m.id AND e.model=? AND e.signature=m.data->>'semanticKey'
       WHERE m.data IS NOT NULL AND m.data->>'semanticKey' IS NOT NULL
+        AND (chosen.priority=0 OR (m.data->>'tmdbMissing') IS NOT 1)
     )`
   const args = [j.profile, j.candidates, modelKey]
   const read = sql(
@@ -145,7 +146,7 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
     windowed AS (SELECT k FROM upper_page UNION ALL SELECT k FROM lower_page LIMIT 512)
     SELECT m.tmdb,e.vector FROM windowed w CROSS JOIN movies m ON m.rowid=w.k
     CROSS JOIN movie_embeddings e ON e.id=m.id AND e.model=?
-    WHERE m.expires>? AND e.signature=m.data->>'semanticKey'
+    WHERE m.expires>? AND e.signature=m.data->>'semanticKey' AND (m.data->>'tmdbMissing') IS NOT 1
     AND length(m.data->>'release')=10 AND (m.data->>'release')<=? AND length(m.data->>'poster')>0 AND m.tmdb IS NOT NULL
     AND coalesce(m.data->>'status','Released')='Released'
     AND coalesce(json_extract(m.data,'$.premiereOnly'),0)=0
