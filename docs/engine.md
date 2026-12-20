@@ -53,7 +53,19 @@ History can add at most 0.03 to a score. Where a candidate has a positive match 
 
 The [reference query](../src/server/references.ts) takes up to 64 positive ratings in rounds across languages. Deterministic tie breaks avoid favouring the earliest IMDb numbers. [Representative selection](../src/engine/interests.ts) then chooses up to 12 examples. High scores help, while a repeated franchise and close resemblance to a previous choice reduce priority. This smaller sample gives less common interests a chance without discarding the full rating history.
 
-The latest eligible completed or manually marked watch anchors the recent row. A positive rating date stands in when no matching watch is available. Low scores and hidden titles cannot anchor the row. One related-film request goes to that film and the other rotates daily among different favourites when available. Lists for regions, recent releases, directors, popularity and high community scores also feed the 340-film TMDB pool.
+The latest eligible completed or manually marked watch anchors the recent row. A positive rating date stands in when no matching watch is available. Low scores and hidden titles cannot anchor the row. One related-film request goes to that film and the other rotates daily among different favourites when available. Lists for regions, recent releases, directors, popularity and high community scores feed a base pool of up to 340 films.
+
+For each enabled language, [discovery](../src/providers/tmdb.ts) aims for 200 distinct movie IDs before personal exclusions and full detail checks. Each source contributes up to two 20-film pages.
+
+- Popular films reuse the first two pages from the base pool.
+- Highly rated films need at least 20 TMDB votes.
+- Recent films come from the last 180 days, ordered by popularity.
+- Genre searches use the top two genres among the profile’s favourites in that language.
+- Related films come from up to two favourites in that language. ReelFern checks the original language of each result.
+
+[Language preferences](../src/server/language-taste.ts) use all visible movies rated 7–10 in that language. Each genre receives one point for a 7, up to four for a 10. The two highest-rated films guide related searches, with recency and variety breaking ties. A single genre or favourite supplies two pages. Missing sources, duplicate IDs and filtered results leave space for more popular films, up to page 20 or the end of the catalog.
+
+ReelFern caches each public TMDB page in D1 until midnight UTC. People with different tastes can reuse any matching query. The profile’s selection of genres and favourites, exclusions and final order stay private. The refresh combines each language with the base pool, removes duplicate IDs and scores all eligible films in batches of 180. Country rows retain their two original discovery pages. Other rows can also draw from the larger pool.
 
 [EmbeddingGemma 2](../src/server/semantic.ts) embeds public plot and film metadata in 128 dimensions. A movie, model and metadata signature identify reusable vectors. Rated films take priority over new candidates. A rotating window of 512 movie records supplies up to 192 eligible cached vectors. Each interest nominates nearby unseen titles in turn, up to 40 additional films. These require no new TMDB lookups or inference.
 

@@ -42,6 +42,21 @@ function reply(url: URL) {
     })
   }
   if (path.startsWith('/person/')) return Response.json({ crew: [] })
+  if (url.searchParams.has('with_original_language')) {
+    // Two popular pages, two top-rated, two recent and heavily overlapping
+    // genre results. Pull more popular pages to reach 200 distinct IDs.
+    const offset = url.searchParams.has('vote_count.gte')
+      ? 10
+      : url.searchParams.has('primary_release_date.gte')
+        ? 12
+        : 0
+    const page = Number(url.searchParams.get('page') ?? 1)
+    const results = Array.from({ length: 20 }, (_, i) => {
+      const movie = fixtureMovie(3001 + ((offset + page - 1) * 20 + i) * 5)
+      return { id: movie.tmdb, original_language: movie.language }
+    })
+    return Response.json({ results, page, total_pages: 50 })
+  }
   const list =
     path === '/movie/popular'
       ? 0
@@ -49,11 +64,9 @@ function reply(url: URL) {
         ? 1
         : url.searchParams.has('with_crew')
           ? 2
-          : url.searchParams.has('with_original_language')
+          : url.searchParams.has('primary_release_date.gte')
             ? 3
-            : url.searchParams.has('primary_release_date.gte')
-              ? 4
-              : 5
+            : 4
   return Response.json({ results: Array.from({ length: 20 }, (_, i) => ({ id: 8002001 + list * 20 + i })) })
 }
 
@@ -166,7 +179,8 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
     }>()
   await upload()
   const cold = report('cold')
-  expect(cold.upstream).toBe(62 * 2 + 12 + 120)
+  const discoveryRequests = 12 + 4 + 2 + 1 + 4 // base, top/recent, genres, uncached related, backfill
+  expect(cold.upstream).toBe(62 * 2 + discoveryRequests + 100 + 200)
   expect(cold.writes).toBeGreaterThan(62)
   const first = await current()
   expect(first?.error).toBeNull()
@@ -195,10 +209,10 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
   }
   for (let i = 0; i < 24; i++) await tick(1)
   const normal = report('day')
-  expect(normal.upstream).toBe(12)
+  expect(normal.upstream).toBe(discoveryRequests)
   expect(normal.cron).toBe(24)
-  expect(normal.workflows).toBe(1)
-  expect(normal.steps).toBeLessThanOrEqual(8)
+  expect(normal.workflows).toBe(2)
+  expect(normal.steps).toBeLessThanOrEqual(12)
   const published = await current()
   expect(published?.active).not.toBe(second?.active)
   expect(published?.last_update).toBe(now)
@@ -212,7 +226,13 @@ it('measures a cold import, repeat import and one scheduled day, then preserves 
   expect(((await catalog.json()) as { metas: unknown[] }).metas).toHaveLength(20)
   expect(report('first tv row')).toMatchObject({ upstream: 0, writes: 1, workflows: 0, steps: 0 })
   await worker.fetch(new Request(`https://example.test/a/${tvToken}/catalog/movie/for-you.json`), instance)
-  expect(report('repeat tv row')).toMatchObject({ upstream: 0, writes: 0, statements: 2, workflows: 0, steps: 0 })
+  expect(report('repeat tv row')).toMatchObject({
+    upstream: 0,
+    writes: 0,
+    statements: 2,
+    workflows: 0,
+    steps: 0,
+  })
 
   rateLimited = true
   await tick(24)

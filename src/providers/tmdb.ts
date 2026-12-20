@@ -289,7 +289,8 @@ export async function searchMovies(env: Env, query: string): Promise<SearchResul
 }
 
 const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
-const maxCandidates = 340
+const baseLimit = 340
+const languageLimit = 200
 
 // Count separate films rather than credit entries. Duplicate credits and
 // repeated exemplars cannot turn a one-off director into a recurring favorite.
@@ -311,15 +312,17 @@ function creators(favorites: Movie[], minimum: number) {
     .map(([id]) => id)
 }
 
+function popularRegion(area: RegionId) {
+  const filter = area.startsWith('lang-') ? 'with_original_language' : 'with_origin_country'
+  return `/discover/movie?${filter}=${area.split('-')[1]}&sort_by=popularity.desc`
+}
+
 // Up to four regions plus recent releases and one related-title query.
 function pagedQueries(regions: RegionId[], favorites: Movie[], now: number, expand = false) {
   if (regions.length > 4 || !regions.every(isRegionId)) throw new Error('Expected valid regional catalogs.')
   const paths = [
     `/discover/movie?sort_by=popularity.desc&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`,
-    ...regions.map((area) => {
-      const filter = area.startsWith('lang-') ? 'with_original_language' : 'with_origin_country'
-      return `/discover/movie?${filter}=${area.split('-')[1]}&sort_by=popularity.desc`
-    }),
+    ...regions.map(popularRegion),
   ]
   if (expand) {
     for (const [i, path] of paths.entries()) paths[i] = `${path}&page=2`
@@ -335,15 +338,20 @@ function pagedQueries(regions: RegionId[], favorites: Movie[], now: number, expa
   return paths
 }
 
-function listIds(path: string, response: Data | null, today: string): number[] {
+type DiscoveryPage = { ids: number[]; last?: boolean; languages?: Record<number, string> }
+
+function discoveryPage(path: string, response: Data | null, today: string): DiscoveryPage {
   // A deleted title or missing second page must not discard the other lists.
-  if (!response) return []
+  if (!response) return { ids: [], last: true }
   const credits = path.startsWith('/person/')
   const data = credits ? response.crew : response.results
   if (!Array.isArray(data)) throw new Error('Missing TMDB discovery results.')
+  const language = new URLSearchParams(path.split('?')[1]).get('with_original_language')
   const entries = records(credits ? data : data.slice(0, 20)).filter((movie) => {
     if (movie.adult || movie.video || movie.poster_path === null || !validId(movie.id)) return false
     if (credits && movie.job !== 'Director') return false
+    if (language && movie.original_language !== undefined && movie.original_language !== language)
+      return false
     // Some endpoints omit dates. Full details remain mandatory before ranking.
     return (
       movie.release_date === undefined ||
@@ -355,44 +363,69 @@ function listIds(path: string, response: Data | null, today: string): number[] {
   // Credits can contain a long, unordered filmography and unrelated crew jobs.
   if (credits)
     entries.sort((a, b) => numeric(b.vote_count) - numeric(a.vote_count) || numeric(a.id) - numeric(b.id))
-  return [...new Set(entries.map((movie) => movie.id).filter(validId))].slice(0, credits ? 80 : 20)
+  const ids = [...new Set(entries.map((movie) => movie.id).filter(validId))].slice(0, credits ? 80 : 20)
+  const last =
+    !data.length ||
+    (typeof response.total_pages === 'number' && numeric(response.page) >= response.total_pages)
+  // A related page can be reused globally and in different languages.
+  // Keep just the public language code needed to filter its movie IDs.
+  const languages = path.includes('/recommendations')
+    ? Object.fromEntries(entries.map((movie) => [movie.id, text(movie.original_language, 2)]))
+    : undefined
+  return { ids, last, languages }
 }
 
-// Store public ID lists only. No profile identifiers, ratings or credentials.
-// Serialize calls so a 429 stops the batch and retries can reuse earlier lists.
+// Public query pages survive retries and are shared across profiles. A new
+// namespace keeps the language metadata separate from older ID-only lists.
+async function pageReader(
+  env: Env,
+  paths: string[],
+  now: number,
+  stats: { fetched: number },
+  max = Infinity,
+) {
+  const key = (path: string) => `discovery:2:${path}`
+  const cached = await sql(
+    env,
+    'SELECT key,ids FROM pools WHERE key IN (SELECT value FROM json_each(?)) AND expires > ?',
+    JSON.stringify(paths.map(key)),
+    now,
+  ).all<{ key: string; ids: string }>()
+  const pages = new Map(cached.results.map((row) => [row.key, JSON.parse(row.ids) as DiscoveryPage]))
+  return async (path: string) => {
+    const hit = pages.get(key(path))
+    if (hit) return hit
+    if (stats.fetched >= max) return null
+    stats.fetched++
+    const page = discoveryPage(path, await get(env, path), iso(now))
+    await sql(
+      env,
+      `INSERT INTO pools(key,ids,expires) VALUES(?,?,?) ON CONFLICT(key)
+      DO UPDATE SET ids=excluded.ids,expires=excluded.expires WHERE pools.expires<=excluded.expires`,
+      key(path),
+      JSON.stringify(page),
+      (Math.floor(now / day) + 1) * day,
+    ).run()
+    pages.set(key(path), page)
+    return page
+  }
+}
+
 async function collect(
   env: Env,
   paths: string[],
   existing: number[],
   limit: number,
   now: number,
-  stats?: { fetched: number },
+  stats = { fetched: 0 },
 ) {
   const ids = new Set(existing.filter(validId).slice(0, limit))
   if (!paths.length || ids.size >= limit) return [...ids]
-  const cached = await sql(
-    env,
-    'SELECT key,ids FROM pools WHERE key IN (SELECT value FROM json_each(?)) AND expires > ?',
-    JSON.stringify(paths),
-    now,
-  ).all<{ key: string; ids: string }>()
-  const byPath = new Map(cached.results.map((row) => [row.key, JSON.parse(row.ids) as number[]]))
-  for (const path of paths) {
-    if (byPath.has(path)) continue
-    if (stats) stats.fetched++
-    const additions = listIds(path, await get(env, path), iso(now))
-    byPath.set(path, additions)
-    await sql(
-      env,
-      `INSERT INTO pools(key,ids,expires) VALUES(?,?,?) ON CONFLICT(key)
-      DO UPDATE SET ids=excluded.ids,expires=excluded.expires`,
-      path,
-      JSON.stringify(additions),
-      (Math.floor(now / day) + 1) * day,
-    ).run()
-  }
-  // Round robin gives each source room when the combined pool approaches the cap.
-  const lists = paths.map((path) => byPath.get(path) ?? [])
+  const read = await pageReader(env, paths, now, stats)
+  // Serialize calls so a 429 stops the batch. Round robin gives each
+  // source room when the combined pool approaches the cap.
+  const lists: number[][] = []
+  for (const path of paths) lists.push((await read(path))?.ids ?? [])
   const depth = Math.max(...lists.map((list) => list.length))
   for (let i = 0; i < depth; i++) {
     for (const list of lists) {
@@ -436,7 +469,7 @@ export async function expandPool(
 ) {
   const now = Date.now()
   const paths = pagedQueries(regions, favorites, now, true)
-  return collect(env, paths, existing, maxCandidates, now, stats)
+  return collect(env, paths, existing, baseLimit, now, stats)
 }
 
 export async function directorPool(
@@ -447,5 +480,52 @@ export async function directorPool(
 ) {
   const paths = creators(favorites, 2).map((id) => `/person/${id}/movie_credits`)
   // Leave room to filter out rated films, overlaps, and missing IMDb references.
-  return collect(env, paths, existing, Math.min(maxCandidates, existing.length + 60), Date.now(), stats)
+  return collect(env, paths, existing, Math.min(baseLimit, existing.length + 60), Date.now(), stats)
+}
+
+function pair(first: string, second?: string) {
+  return [first, second ?? `${first}${first.includes('?') ? '&' : '?'}page=2`]
+}
+
+// Aim for two 20-title pages from each source. The first two are already
+// cached by pool and expandPool. Missing interests and overlap are filled
+// with deeper popular pages, bounded even on a repeating TMDB response.
+export async function languagePool(
+  env: Env,
+  language: string,
+  taste: { genres: number[]; seeds: number[] },
+  stats = { fetched: 0 },
+) {
+  const area = `lang-${language}` as const
+  if (!isRegionId(area)) throw new Error('Expected a valid language.')
+  const now = Date.now()
+  const popular = popularRegion(area)
+  const rated = `/discover/movie?with_original_language=${language}&sort_by=vote_average.desc&vote_count.gte=20`
+  const recent = `${popular}&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`
+  const genres = taste.genres.filter(validId).map((id) => `${popular}&with_genres=${id}`)
+  const related = taste.seeds.filter(validId).map((id) => `/movie/${id}/recommendations`)
+  const sources = [
+    ...pair(popular),
+    ...pair(rated),
+    ...pair(recent),
+    ...(genres.length ? pair(genres[0], genres[1]) : []),
+    ...(related.length ? pair(related[0], related[1]) : []),
+  ]
+  const extra = Array.from({ length: 18 }, (_, i) => `${popular}&page=${i + 3}`)
+  const read = await pageReader(env, [...sources, ...extra], now, stats, 6)
+  const ids = new Set<number>()
+  let exhausted = false
+  for (const path of [...sources, ...extra]) {
+    if (exhausted && extra.includes(path)) break
+    const page = await read(path)
+    // Checkpoint the same language and resume from the shared cache.
+    if (!page) return null
+    if (page.last && (path === popular || path.startsWith(`${popular}&page=`))) exhausted = true
+    for (const id of page.ids) {
+      if (page.languages && page.languages[id] !== language) continue
+      ids.add(id)
+      if (ids.size === languageLimit) return [...ids]
+    }
+  }
+  return [...ids]
 }

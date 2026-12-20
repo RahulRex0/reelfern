@@ -23,7 +23,7 @@ import { historyPage, resolveHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
 import { traktEnabled } from '../providers/trakt'
-import { details, find, pool, expandPool, directorPool, ProviderDelay } from '../providers/tmdb'
+import { details, find, pool, expandPool, directorPool, languagePool, ProviderDelay } from '../providers/tmdb'
 import { regionOf, shelfKey, type Preferences, type SavedPick } from '../shared/types'
 import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
 import {
@@ -41,6 +41,7 @@ import {
   type Profile,
 } from './common'
 import { recordError } from './errors'
+import { languageTaste } from './language-taste'
 
 const leaseMs = 8 * 60000
 const budgetMessage =
@@ -199,6 +200,15 @@ export async function scheduled(env: Env) {
     ),
   ])
 }
+
+function enabledRegions(prefs: Preferences) {
+  return prefs.rows.flatMap((row) => regionOf(row, prefs) ?? [])
+}
+
+function enabledLanguages(prefs: Preferences) {
+  return [...new Set(enabledRegions(prefs).filter((r) => r.startsWith('lang-')).map((r) => r.slice(5)))]
+}
+
 async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
   const local = fixture(env)
   const ids: number[] = JSON.parse(j.candidates)
@@ -294,25 +304,15 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const tmdb = { fetched: 0 }
       const ids = local
         ? Array.from({ length: 160 }, (_, i) => 8002001 + i)
-        : await pool(
-            env,
-            prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
-            await seedMovies(env, p.id),
-            tmdb,
-          )
+        : await pool(env, enabledRegions(prefs), await seedMovies(env, p.id), tmdb)
       return { phase: local ? 'details' : 'expand', ids, external: tmdb.fetched > 0 }
     }
     case 'expand': {
       const tmdb = { fetched: 0 }
-      const expanded = await expandPool(
-        env,
-        prefs.rows.flatMap((row) => regionOf(row, prefs) ?? []),
-        await seedMovies(env, p.id),
-        ids,
-        tmdb,
-      )
+      const expanded = await expandPool(env, enabledRegions(prefs), await seedMovies(env, p.id), ids, tmdb)
+      const afterDirectors = enabledLanguages(prefs).length ? 'regional' : 'details'
       return {
-        phase: prefs.rows.includes('directors') && p.has_contrib ? 'directors' : 'details',
+        phase: prefs.rows.includes('directors') && p.has_contrib ? 'directors' : afterDirectors,
         ids: expanded,
         external: tmdb.fetched > 0,
       }
@@ -320,8 +320,25 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
     case 'directors': {
       const tmdb = { fetched: 0 }
       return {
-        phase: 'details',
+        phase: enabledLanguages(prefs).length ? 'regional' : 'details',
         ids: await directorPool(env, await directorExamples(env, p.id), ids, tmdb),
+        external: tmdb.fetched > 0,
+      }
+    }
+    case 'regional': {
+      const languages = enabledLanguages(prefs)
+      const index = Number(j.cursor)
+      const language = languages[index]
+      if (!language) return { phase: 'details' }
+      const tmdb = { fetched: 0 }
+      const taste = p.has_contrib ? await languageTaste(env, p.id, language) : { genres: [], seeds: [] }
+      const found = await languagePool(env, language, taste, tmdb)
+      if (!found) return { phase: 'regional', cursor: j.cursor, external: true }
+      const more = index + 1 < languages.length
+      return {
+        phase: more ? 'regional' : 'details',
+        cursor: more ? String(index + 1) : '',
+        ids: [...new Set([...ids, ...found])],
         external: tmdb.fetched > 0,
       }
     }
@@ -693,6 +710,7 @@ function isGuardAbort(error: unknown) {
 }
 function mutationCost(env: Env, phase: string) {
   if (phase === 'publish') return 28
+  if (phase === 'regional') return 24
   if (phase === 'explain') return 16
   if (fixture(env) && (phase === 'match' || phase === 'details')) return 140
   if (phase === 'match' || phase === 'recent' || phase === 'details') return 24
@@ -736,7 +754,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
   }
   let current: Job = j
   try {
-    const tmdbPhases = new Set(['match', 'recent', 'pool', 'expand', 'directors', 'details'])
+    const tmdbPhases = new Set(['match', 'recent', 'pool', 'expand', 'directors', 'regional', 'details'])
     let checkedPause = false
     let next: Stage = { phase: current.phase }
     // Chain consecutive zero-I/O, zero-write cached stages within a single

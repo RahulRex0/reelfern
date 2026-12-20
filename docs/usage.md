@@ -8,13 +8,13 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 
 | Scenario | HTTP calls | Cron calls | Workflow instances | Steps | External calls | D1 reads | D1 writes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First import, cold caches | 2 | 0 | 8 | 58 | 256 | 9,521 | 1,821 |
-| Same export again | 2 | 0 | 1 | 4 | 0 | 6,200 | 75 |
-| One day with one due profile | 0 | 24 | 1 | 7 | 12 | 6,321 | 394 |
+| First import, cold caches | 2 | 0 | 12 | 95 | 447 | 25,244 | 2,566 |
+| Same export again | 2 | 0 | 1 | 5 | 0 | 8,650 | 83 |
+| One day with one due profile | 0 | 24 | 2 | 11 | 23 | 9,278 | 437 |
 | First nonempty For You page that UTC day, 20 films | 1 | 0 | 0 | 0 | 0 | 76 | 1 |
 | Same page again that day | 1 | 0 | 0 | 0 | 0 | 75 | 0 |
 
-The first import starts from an existing empty profile with all seven rows enabled, including Malayalam, and no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 12 list and credit requests and 120 candidate detail requests. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest step on the first import makes 14 D1 calls, counting a SQL batch once. The first import executes 1,039 SQL statements in 401 D1 calls across the HTTP requests and workflows.
+The first import starts from an existing empty profile with all seven rows enabled, including Malayalam, and no cached metadata. A signed-in client posts 40 then 22 ratings. The workflow makes 62 IMDb-ID lookups against TMDB, 62 details requests for those ratings, 23 list and credit requests and 300 candidate detail requests. The synthetic lists include 200 unique Malayalam candidates after backfilling overlap. It publishes all seven rows. The busiest instance makes 42 external calls. The busiest step on the first import makes 14 D1 calls, counting a SQL batch once. The first import executes 1,718 SQL statements in 649 D1 calls across the HTTP requests and workflows.
 
 When a group of up to four rows has picks that can cite ratings, [caption selection](../src/server/references.ts) reads their cached details together and scans eligible favourites in pages of 256. Only the strongest alternatives for each selected card are kept in memory. Large libraries increase reads and CPU time within the publish step. The lookup adds no TMDB requests or TV page queries.
 
@@ -63,7 +63,7 @@ Each dashboard preview matched the first eight TV results or all films on shorte
 ## What changes the totals
 
 - A new profile starts with discovery even before the CSV arrives. Users share cached film details and public list responses. Movie details normally expire after seven days. Failed matches are retried after one day. A new or stale title may require two external calls. New candidates require a details call each.
-- The benchmark profile includes one language. New profiles start with no regional rows. Each active regional row can add a list request in both the first and second discovery passes, with up to four regions and nine requests in the first pass. TMDB can contribute up to 340 candidates. Each workflow instance runs up to seven processing checkpoints before handing off.
+- The benchmark profile includes one language. New profiles start with no regional rows. Each active regional row can add a list request in both the first and second discovery passes, with up to four regions and nine requests in the first pass. Each enabled language expands the base pool of up to 340 films to include up to 200 distinct candidates in that language. Its first two popular pages count toward both totals. Public TMDB pages expire at midnight UTC and the next profile to need a page reloads it for everyone. Each workflow instance runs up to seven processing checkpoints before handing off.
 - More unique cast, director and keyword names mean more sparse features and more writes. Edits, removals and metadata corrections reverse prior contributions. New snapshots require temporary storage until publication.
 - The hourly trigger is shared. Adding users increases the due work, while the number of hourly triggers stays fixed. The dispatcher selects up to 50 due profiles per hour. Connected Nuvio, Stremio or Trakt profiles can refresh twice per day. Retries also compete for dispatch slots.
 - Failed steps, deferrals and retries cost resources. The test also simulates HTTP 429 and an exhausted work budget. Both preserve the last published rows. The hourly dispatcher can resume eligible jobs. Cloudflare hard limits can prevent even a status response or catalog lookup until capacity returns.
@@ -86,24 +86,27 @@ Allow headroom for all account traffic. If usage approaches a hard limit, pause 
 
 ## Hybrid ranking and linked refreshes
 
-Run `npx tsx scripts/benchmark-capacity.ts` locally with the project dependencies installed. The script uses 62 synthetic ratings, 20 timestamped watches, 380 candidates and nine rows. Distinct 128-dimensional synthetic vectors exercise multiple taste centers. The script fails if calibration leaves every affinity unchanged. Earlier runs used identical vectors and could skip the blend.
+Run `npx tsx scripts/benchmark-capacity.ts` locally with the project dependencies installed. The script uses 62 synthetic ratings, 20 timestamped watches and all ten rows, including Malayalam, English, Tamil and French. Distinct 128-dimensional synthetic vectors exercise multiple taste centers. The script fails if calibration leaves every affinity unchanged.
 
-The script times scoring and serializing 180 candidates, then loading all three scoring checkpoints, recalibrating and publishing up to four rows at a time with prior exposures. Timings are local Node wall time. They exclude D1, network and inference. They cannot establish edge CPU headroom. Serialized byte counts exclude database and index overhead.
+The sample contains 1,020 candidates. It assumes each language contributes 200 distinct movies, including its first 40 popular titles already counted in the 340-film base pass. That leaves 180 other base candidates, plus 40 cached semantic neighbors. Real lists can overlap, have fewer titles or lose candidates to eligibility checks.
+
+The script times scoring and serializing 180 candidates, then loading all six scoring checkpoints, recalibrating and publishing up to four rows at a time with prior exposures. Timings are local Node wall time. They exclude D1, network and inference. They cannot establish edge CPU headroom. Serialized byte counts exclude database and index overhead.
 
 ### Where the work goes
 
-- [Embedding and neighbor lookup](../src/server/semantic.ts) gives rated titles priority. A job admits at most 18 batches of 24 missing vectors and processes ratings in pages of 160. Semantic ranking needs at least 60% rating coverage. A rotating window of up to 512 cached movies supplies up to 192 eligible vectors for comparison. At most 40 additional movies join the TMDB pool, for a combined ceiling of 380.
+- [Language discovery](../src/providers/tmdb.ts) reads shared public pages and makes up to six new requests per regional checkpoint. Each language in this sample needs eight more pages after the two popular pages, assuming full pages without further overlap. Duplicate or missing results can require extra pages. If all 980 TMDB titles lack cached details, fetching six per checkpoint takes 164 detail checkpoints alone.
+- [Embedding and neighbor lookup](../src/server/semantic.ts) gives rated titles priority. A job admits at most 18 batches of 24 missing vectors and processes ratings in pages of 160. Semantic ranking needs at least 60% rating coverage. A rotating window of up to 512 cached movies supplies up to 192 eligible vectors for comparison. At most 40 additional movies join the TMDB pool.
 - [Wording selection](../src/server/explanations.ts) considers the first five cards per row. An explanation checkpoint handles up to three batches of eight choices. Cached choices, repeated evidence and movies without an eligible alternative reduce demand. Deterministic text remains available when inference stops. The [shared AI ledger](ai-budget.md) reserves up to 9,500 estimated Neurons per UTC day.
 - [Refresh processing](../src/server/jobs.ts) can combine cached phases in one checkpoint. It reserves the largest phase cost in that chain plus any additional writes identified by the final phase. A [workflow handoff](../src/worker.ts) adds one step after every seven processing checkpoints if work remains. The hourly dispatcher limit describes dispatch attempts. It cannot predict completed refreshes.
 
 ### Daily demand for one profile
 
-The following arithmetic assumes warm movie metadata and embeddings, one page per source, no retries and the full nine-row sample. The last scenario assumes 45 distinct eligible wording choices per run, each successfully saved. Mutation reservations include phase costs and those fresh choices only. Updates to existing shelves, history changes, cleanup and other work can increase usage.
+The table assumes all ten rows, cached discovery pages, metadata and embeddings, unchanged ratings, one page per linked history source and no retries. The first refresh to request a discovery page after midnight UTC needs to fetch it again. The last scenario assumes 50 distinct eligible wording choices per run, each successfully saved. Mutation reservations include phase costs and those fresh choices only. Updates to existing shelves, history changes, cleanup and other work can increase usage.
 
 | Scenario | Runs per day | Processing checkpoints per day | Steps including handoffs | Minimum mutation reservations |
 | --- | ---: | ---: | ---: | ---: |
-| Unlinked, cached wording | 1 | 8 | 9 | 154 |
-| One linked history service, cached wording | 2 | 20 | 22 | 356 |
-| One linked history service, 45 fresh choices per run | 2 | 22 | 24 | 478 |
+| Unlinked, cached wording | 1 | 14 | 15 | 256 |
+| One linked history service, cached wording | 2 | 30 | 34 | 536 |
+| One linked history service, 50 fresh choices per run | 2 | 34 | 38 | 700 |
 
-At 100 linked profiles the cached scenario requests 2,000 checkpoints (2,200 Workflows steps including handoffs) and at least 35,600 mutation reservations a day. Cold metadata, fresh AI wording, or retries can still trigger deferrals. The benchmark reports demand before deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.
+At 100 linked profiles the cached scenario requests 3,000 checkpoints (3,400 Workflows steps including handoffs) and at least 53,600 mutation reservations a day. Cold metadata, fresh AI wording, or retries can still trigger deferrals. The benchmark reports demand before deferrals. It does not estimate monthly users, AI token volume, storage growth or actual D1 row counts for linked accounts. Use the [operator report](ai-budget.md#operator-report) and account dashboards before increasing access.

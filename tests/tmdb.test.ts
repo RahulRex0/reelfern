@@ -154,7 +154,7 @@ it('interleaves six sources, deduplicates and reuses fresh D1 entries across pro
   expect(paths).toHaveLength(6)
   await pool(live, 'ta', favorites)
   expect(paths).toHaveLength(7)
-  await env.DB.prepare("UPDATE pools SET expires=0 WHERE key='/movie/popular'").run()
+  await env.DB.prepare("UPDATE pools SET expires=0 WHERE key='discovery:2:/movie/popular'").run()
   await pool(live, 'ml', [])
   expect(paths).toHaveLength(8)
   expect(paths[7].pathname).toBe('/3/movie/popular')

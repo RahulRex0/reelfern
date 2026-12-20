@@ -23,17 +23,23 @@ import {
 } from '../src/engine/semantic'
 import { AI_DAILY_NEURONS, EMBED_DIMENSIONS } from '../src/providers/ai'
 import { day, mutationBudget, stepBudget } from '../src/server/common'
-import { defaults, type Movie, type Preferences, type SavedPick } from '../src/shared/types'
+import { defaults, rowOptions, type Movie, type Preferences, type SavedPick } from '../src/shared/types'
 
 // Offline workload probe. No network, inference, D1, personal data or writes.
 const now = Date.UTC(2026, 11, 14)
 const scoreSize = 180
 const publishSize = 4
+const languages = [
+  ['ml', 'IN'],
+  ['en', 'CA'],
+  ['ta', 'IN'],
+  ['fr', 'FR'],
+] as const
 const settings: Preferences = {
   ...defaults,
-  regions: ['lang-ml', 'lang-en', 'country-IN'],
-  rows: [...defaults.rows, 'language', 'lang-en', 'country-IN'],
+  regions: languages.map(([language]) => `lang-${language}` as const),
 }
+settings.rows = rowOptions(settings)
 const order = publishingOrder(settings.rows)
 
 function measure(fn: () => unknown) {
@@ -75,7 +81,18 @@ const history: Rated[] = Array.from({ length: 62 }, (_, i) => ({
   movie: movie(i + 1),
   score: [10, 9, 8, 7, 9, 8, 5, 3, 1, 10, 7][i % 11],
 }))
-const candidates = Array.from({ length: 380 }, (_, i) => movie(2001 + i))
+// Model full, distinct discovery pages. Each language's first two popular
+// pages are already counted in the base pass. Other sources can overlap too.
+const perLanguage = 200
+const baseOther = 340 - languages.length * 2 * 20
+const neighbors = 40
+const candidateCount = baseOther + languages.length * perLanguage + neighbors
+const candidates = Array.from({ length: candidateCount }, (_, i) => {
+  const film = movie(2001 + i)
+  if (i < baseOther || i >= candidateCount - neighbors) return film
+  const [language, country] = languages[Math.floor((i - baseOther) / perLanguage)]
+  return { ...film, language, origins: [country], countries: [country] }
+})
 const watches = Array.from({ length: 20 }, (_, i) => ({ ...movie(900 + i), watchedAt: now - i * day }))
 const vectors = new Map(candidates.map((m) => [m.id, packed(m)]))
 const agg = emptyAggregate()
@@ -152,16 +169,21 @@ for (let start = 0; start < order.length; start += publishSize) {
 // Lower bounds for the specific warm scenario below. Mirror nextStage and
 // advance, including explicit checkpoints for cache checks. Handoffs consume
 // workflow steps but do not spend the application's checkpoint reservations.
-const appLimits = { checkpoints: stepBudget, mutationReservations: mutationBudget, aiNeurons: AI_DAILY_NEURONS }
+const appLimits = {
+  checkpoints: stepBudget,
+  mutationReservations: mutationBudget,
+  aiNeurons: AI_DAILY_NEURONS,
+}
 function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
   const runsPerProfile = linked ? 2 : 1
   const phases = [
     ...(linked ? ['nuvio'] : []),
-    // One warm checkpoint starts at match and reserves the largest cost
-    // in the chain. With history, resolve is hop eight, leaving embed and
-    // taste for a second checkpoint. Without history, taste is hop eight.
+    // Match chains through the first language. Repeating the regional
+    // phase ends the checkpoint. The last language chains through details,
+    // optional history resolution, cached embeddings and taste.
     'match',
-    ...(linked ? ['embed'] : []),
+    ...languages.slice(1, -1).map(() => 'regional'),
+    'details',
     ...checkpoints.map(() => 'score'),
     ...publishGroups.map(() => 'publish'),
     ...Array.from({ length: Math.max(1, Math.ceil(freshChoices / 24)) }, () => 'explain'),
@@ -173,7 +195,7 @@ function warmDay(profiles: number, linked: boolean, freshChoices = 0) {
         ? 28
         : phase === 'explain'
           ? 16
-          : ['match', 'recent', 'details'].includes(phase)
+          : ['match', 'regional', 'details'].includes(phase)
             ? 24
             : phase === 'score'
               ? 10
@@ -204,6 +226,7 @@ console.log(
         ratings: history.length,
         watches: watches.length,
         candidates: candidates.length,
+        discovery: { baseOther, languages: languages.map(([code]) => code), perLanguage, neighbors },
         dimensions: EMBED_DIMENSIONS,
         tasteCenters: taste.centers?.length,
         scoreBatchSize: scoreSize,
@@ -216,7 +239,7 @@ console.log(
       },
       appDailyLimits: appLimits,
       warmDayAssumptions:
-        'Warm metadata and embeddings, one page per source, no retries. Linked means one history source. Fresh choices model validated wording writes. Further write costs, AI consumption, storage and D1 row usage are unmodeled.',
+        'Cached discovery pages, metadata and embeddings. One page per linked history source, no retries or rating changes. Linked means one history source. Fresh choices model validated wording writes. Further write costs, AI consumption, storage and D1 row usage are unmodeled.',
       warmDayDemand: [1, 100].flatMap((n) => [
         warmDay(n, false),
         warmDay(n, true),

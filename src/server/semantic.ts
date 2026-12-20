@@ -133,7 +133,7 @@ export async function tastePage(env: Env, j: Job) {
 // The window only provides candidates. User-specific exclusions still apply.
 export async function neighbors(env: Env, j: Job, taste: Taste) {
   const ids: number[] = JSON.parse(j.candidates)
-  if (!taste.centers?.length || ids.length >= 380) return ids
+  if (!taste.centers?.length) return ids
   const now = Date.now()
   const today = new Date(now).toISOString().slice(0, 10)
   const homeCutoff = new Date(now - HOME_RELEASE_WAIT_DAYS * day).toISOString().slice(0, 10)
@@ -180,7 +180,7 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
       }))
       .sort((a, b) => b.value - a.value || a.id - b.id),
   )
-  const total = Math.min(380, ids.length + 40)
+  const total = ids.length + 40
   const result = new Set(ids)
   for (let i = 0; i < options.length && result.size < total; i++) {
     for (const list of lists) {

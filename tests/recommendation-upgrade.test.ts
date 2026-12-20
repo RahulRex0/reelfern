@@ -174,6 +174,10 @@ it('retrieves new cached neighbors for distinct interests and rejects hidden, st
     [0, 1].map((axis) => ({ score: 10, embedding: vector(axis) })),
   )
   const ids = await neighbors(env, { profile, candidates: JSON.stringify([films[5].tmdb]) } as Job, taste)
+  const expanded = Array.from({ length: 800 }, (_, i) => 9000000 + i)
+  const extended = await neighbors(env, { profile, candidates: JSON.stringify(expanded) } as Job, taste)
+  expect(extended.slice(0, expanded.length)).toEqual(expanded)
+  expect(extended.slice(expanded.length).toSorted()).toEqual(ids.toSorted())
   expect(ids[0]).toBe(films[5].tmdb)
   expect(ids.toSorted()).toEqual(
     films

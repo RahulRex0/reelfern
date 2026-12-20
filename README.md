@@ -54,6 +54,8 @@ In **My rows → Regional catalogs**, you can mix languages and countries. Each 
 - **Original language** follows the language across borders. Choose Malayalam for films originally made in Malayalam.
 - **Country of origin** keeps films in any language when TMDB lists just one origin. For international co-productions, ReelFern checks whether the original language is local to the country. For example, the India row can include Malayalam, Hindi, Telugu and Tamil films together.
 
+Each enabled language row looks for up to **200 distinct films** across popular titles, highly rated films, recent releases, genres you like and movies related to your favourites in that language. Smaller catalogs may return fewer films. ReelFern shares public movie data across users and applies your ratings, watch history and hidden titles separately.
+
 New profiles start with no regional catalogs. ReelFern only adds a language or country when you select it. You can remove all regional catalogs as long as another TV row stays enabled. Uncheck a row under **TV row order** to hide it without removing the selection.
 
 ![Regional settings with Malayalam, Tamil and South Korea selected alongside the TV row order controls.](docs/images/regional-catalogs.webp)
@@ -223,7 +225,7 @@ ReelFern uses the [Stremio](https://github.com/Stremio/stremio-addon-sdk/blob/ma
 
 The [Stremio Addons listing](https://stremio-addons.net/addons/reelfern) reads the [public manifest](https://reelfern.me/manifest.json) daily. The [workers.dev manifest](https://reelfern.rahulrex551.workers.dev/manifest.json) and private Stremio and Nuvio installs share the same [add-on name and version](src/server/catalog.ts). When renaming the add-on, also update the [homepage and social preview](index.html), [setup page](configure.html), README and GitHub About description.
 
-A refresh can consider up to 340 TMDB candidates plus 40 films from cached embeddings. Each recommendation row saves up to 24 picks and returns at most 20 per page. The [hourly trigger](wrangler.jsonc) checks up to ten due profiles per run. Workflows save checkpoints to D1, resume interrupted jobs and discard stale work when a profile changes.
+A refresh expands the initial pool of up to 340 TMDB candidates with [language discovery](docs/engine.md#finding-films) and up to 40 films from cached embeddings. Each recommendation row saves up to 24 picks and returns at most 20 per page. The [hourly trigger](wrangler.jsonc) checks up to 50 due profiles per run. Workflows save checkpoints to D1, resume interrupted jobs and discard stale work when a profile changes.
 
 See the [integration tests](tests), [browser tests](e2e) and [evaluation and deployment scripts](scripts).
 
