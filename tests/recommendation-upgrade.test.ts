@@ -19,10 +19,11 @@ import {
   semanticAffinity,
 } from '../src/engine/semantic'
 import { EMBED_DIMENSIONS } from '../src/providers/ai'
-import { sql, type Job } from '../src/server/common'
+import { pickPage } from '../src/server/catalog'
+import { sql, type Job, type Profile } from '../src/server/common'
 import { ingest } from '../src/server/library'
 import { neighbors, modelKey } from '../src/server/semantic'
-import { defaults, type RowId } from '../src/shared/types'
+import { defaults, type Preferences, type RowId } from '../src/shared/types'
 
 const now = Date.UTC(2026, 11, 14)
 const vector = (axis: number) => Array.from({ length: EMBED_DIMENSIONS }, (_, i) => Number(i === axis))
@@ -57,6 +58,62 @@ it('never fills a personalized or all-negative page with strong negative matches
   }
 })
 
+it('filters English For You matches and neutral fill before selection, without filtering other rows', () => {
+  const films = [199, 200, 20, 20, 200].map((votes, i) => ({
+    ...fixtureMovie(21 + i),
+    language: i === 2 ? 'ml' : 'en',
+    votes,
+  }))
+  const batch = scoreBatch(emptyAggregate(), films, [])
+  expect(batch.items).toHaveLength(5)
+  for (const [i, item] of batch.items.entries()) item.affinity = i < 3 ? 1 : 0
+  const prefs: Preferences = { ...defaults, regions: ['lang-en'], rows: ['for-you', 'language'] }
+  for (const mode of ['personalized', 'discovery', 'exploration'] as const) {
+    const { rows } = selectSpecificRows({ ...batch, mode }, prefs, now, prefs.rows)
+    expect(rows['for-you']?.map((m) => m.id).toSorted()).toEqual([films[1].id, films[2].id, films[4].id])
+    expect(rows.language?.some((m) => m.id === films[0].id)).toBe(true)
+  }
+})
+
+it('filters English cache additions and rechecks published For You picks before paging', async () => {
+  const profile = 'english-votes'
+  const viewer = { id: profile, active: 'saved' } as Profile
+  const films = Array.from({ length: 23 }, (_, i) => ({
+    ...fixtureMovie(101 + i),
+    language: i === 2 ? 'ml' : 'en',
+    votes: [20, 199, 20][i] ?? 200,
+    semanticKey: `key${i}`,
+  }))
+  const x = vector(0)
+  const saved = JSON.stringify(films.map(({ id, name }) => ({ id, name, genres: [] })))
+  await env.DB.batch([
+    sql(
+      env,
+      'INSERT INTO profiles(id,recovery,preferences,next_due) VALUES(?,?,?,0)',
+      profile,
+      profile,
+      JSON.stringify(defaults),
+    ),
+    ...films.flatMap((m) => [
+      sql(env, 'INSERT INTO movies VALUES(?,?,?,?)', m.id, m.tmdb, JSON.stringify(m), Date.now() + 86400000),
+      sql(env, 'INSERT INTO movie_embeddings VALUES(?,?,?,?)', m.id, modelKey, m.semanticKey, pack(x)),
+    ]),
+    ...['for-you', 'hidden-gems'].map((row) =>
+      sql(env, 'INSERT INTO shelves VALUES(?,?,?,?)', profile, viewer.active, row, saved),
+    ),
+  ])
+  const read = async (row: RowId, skip = 0) => {
+    const page = pickPage(env, viewer, defaults, row, skip)
+    return page.read(await page.query.all()).map((m) => m.id)
+  }
+  expect(await read('for-you')).toEqual(films.slice(2, 22).map((m) => m.id))
+  expect(await read('for-you', 20)).toEqual([films[22].id])
+  expect(await read('hidden-gems')).toEqual(films.slice(0, 20).map((m) => m.id))
+  const taste = { sum: x, mass: 1, total: 1, count: 1, centers: [{ vector: x, weight: 1 }] }
+  const ids = await neighbors(env, { profile, candidates: '[]' } as Job, taste)
+  expect(ids).toEqual(films.slice(2).map((m) => m.tmdb))
+})
+
 it('reserves leading cards across checkpoints even when Explore comes first on TV', () => {
   const a = emptyAggregate()
   const positive = { movie: movie(20, 'forest'), score: 10 }
@@ -66,7 +123,7 @@ it('reserves leading cards across checkpoints even when Explore comes first on T
     language: 'en',
     genres: ['Action'],
     collection: `series${i % 40}`,
-    votes: 100,
+    votes: 200,
   }))
   const rows: RowId[] = ['explore', 'language', 'for-you', 'new-releases']
   const prefs = { ...defaults, regions: ['lang-en'] as ['lang-en'], rows }

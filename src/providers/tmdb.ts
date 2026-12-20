@@ -1,6 +1,7 @@
 import { isRegionId, type Movie, type RegionId, type SearchResult } from '../shared/types'
 import { movieSignature } from '../engine/semantic'
 import { isPerformanceRecording } from '../engine/performances'
+import { ENGLISH_MIN_VOTES } from '../engine/votes'
 import { day, markMovieMissing, sql, tt } from '../server/common'
 
 const API = 'https://api.themoviedb.org/3'
@@ -508,7 +509,7 @@ export async function languagePool(
   if (!isRegionId(area)) throw new Error('Expected a valid language.')
   const now = Date.now()
   const popular = popularRegion(area)
-  const minVotes = language === 'en' ? 200 : 20
+  const minVotes = language === 'en' ? ENGLISH_MIN_VOTES : 20
   const rated = `/discover/movie?with_original_language=${language}&sort_by=vote_average.desc&vote_count.gte=${minVotes}`
   const recent = `${popular}&primary_release_date.gte=${iso(now - 180 * day)}&primary_release_date.lte=${iso(now)}`
   const genres = taste.genres.filter(validId).map((id) => `${popular}&with_genres=${id}`)

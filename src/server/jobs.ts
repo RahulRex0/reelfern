@@ -16,6 +16,7 @@ import {
 } from '../engine'
 import { aiEnabled } from '../providers/ai'
 import { calibrate, type Taste } from '../engine/semantic'
+import { eligibleForYou } from '../engine/votes'
 import { embeddings, modelKey, tastePage } from './semantic'
 import {explainShelves} from './explanations'
 import { applyRatingCaptions } from './references'
@@ -585,7 +586,11 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         const picks = ranked.rows[key] ?? prior[key]
         if (!picks) continue
         const storageRow = shelfKey(key, prefs)
-        const next = advanceRowHistory(storageRow, rotation.get(storageRow), picks, today, eligibleIds)
+        // Dropping a film that no longer qualifies should not consume a rotation.
+        const eligible = key === 'for-you'
+          ? new Set(items.filter(({ movie }) => eligibleForYou(movie)).map(({ movie }) => movie.id))
+          : eligibleIds
+        const next = advanceRowHistory(storageRow, rotation.get(storageRow), picks, today, eligible)
         filmUpdates.push(...next.films)
         if (next.row) rowUpdates.push(next.row)
       }

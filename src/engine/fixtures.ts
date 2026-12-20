@@ -1,4 +1,5 @@
 import type { Movie, SearchResult } from '../shared/types'
+import { ENGLISH_MIN_VOTES } from './votes'
 
 // Invented titles and IDs for local, offline development only.
 const themes = [
@@ -46,7 +47,8 @@ export function fixtureMovie(n: number): Movie {
     countries: [language === 'fr' ? 'FR' : language === 'en' ? 'CA' : 'IN'],
     runtime: 80 + ((ordinal * 13) % 90),
     popularity: 1 + ((ordinal * 37) % 150),
-    votes: 100 + ((ordinal * 71) % 2000),
+    // Default fixtures qualify for For You. Vote-boundary tests supply explicit counts.
+    votes: Math.max(language === 'en' ? ENGLISH_MIN_VOTES : 0, 100 + ((ordinal * 71) % 2000)),
     collection: ordinal % 3 === 0 ? title : undefined,
   }
 }

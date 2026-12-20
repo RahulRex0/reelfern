@@ -2,6 +2,7 @@ import { directorReason, exploreReason, genreStretch, hasConnection, shared, sig
 import { matchesCountry } from './country'
 import { interestScorer } from './interests'
 import { isPerformanceRecording } from './performances'
+import { eligibleForYou } from './votes'
 import {
   buildRowRotationContext,
   MAX_ROTATION_PENALTY,
@@ -583,11 +584,13 @@ export function selectSpecificRows(
     let primary: Scored[] = []
     let fill: Scored[] = []
     switch (row) {
-      case 'for-you':
-        primary = mode === 'personalized' ? matches : pool
+      case 'for-you': {
+        const eligible = pool.filter(({ movie }) => eligibleForYou(movie))
+        primary = mode === 'personalized' ? eligible.filter((item) => item.affinity > 0) : eligible
         if (mode === 'personalized' && primary.length < FILL_TARGET)
-          fill = pool.filter((item) => item.affinity === 0)
+          fill = eligible.filter((item) => item.affinity === 0)
         break
+      }
       case 'because': {
         if (!favorite) break
         const related = mode === 'discovery' ? pool : matches

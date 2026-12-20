@@ -1,5 +1,6 @@
 import { matchesCountry } from '../engine/country'
 import { isPerformanceRecording } from '../engine/performances'
+import { eligibleForYou } from '../engine/votes'
 import { ROW_SIZE } from '../engine'
 import {
   regionOf,
@@ -37,7 +38,7 @@ export function pickPage(env: Env, p: Profile, prefs: Preferences, row: RowId, s
     env,
     `SELECT j.value pick,
        json_extract(m.data,'$.origins','$.countries','$.language',
-         '$.performanceRecording','$.keywords','$.runtime','$.genres') metadata,
+         '$.performanceRecording','$.keywords','$.runtime','$.genres','$.votes') metadata,
        substr(m.data->>'overview',1,100) intro
      FROM shelves s, json_each(s.picks) j
      LEFT JOIN movies m ON m.id=${id}
@@ -52,9 +53,10 @@ export function pickPage(env: Env, p: Profile, prefs: Preferences, row: RowId, s
   function read(result: D1Result<Record<string, unknown>>) {
     const picks: SavedPick[] = []
     for (const item of result.results) {
-      const [origins, countries, language, performanceRecording, keywords, runtime, genres] = item.metadata
+      const [origins, countries, language, performanceRecording, keywords, runtime, genres, votes] = item.metadata
         ? JSON.parse(item.metadata as string)
         : []
+      if (row === 'for-you' && !eligibleForYou({ language, votes })) continue
       if (country && !matchesCountry({ origins, countries, language }, country)) continue
       const pick = JSON.parse(item.pick as string) as SavedPick
       if (

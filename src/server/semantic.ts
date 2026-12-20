@@ -1,6 +1,7 @@
 import { exemplars } from './references'
 import { HOME_RELEASE_WAIT_DAYS } from '../engine'
 import { baseline } from '../engine/scoring'
+import { ENGLISH_MIN_VOTES } from '../engine/votes'
 import {
   centerTaste,
   emptyTaste,
@@ -147,6 +148,7 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
     SELECT m.tmdb,e.vector FROM windowed w CROSS JOIN movies m ON m.rowid=w.k
     CROSS JOIN movie_embeddings e ON e.id=m.id AND e.model=?
     WHERE m.expires>? AND e.signature=m.data->>'semanticKey' AND (m.data->>'tmdbMissing') IS NOT 1
+    AND ((m.data->>'language') IS NOT 'en' OR CAST(m.data->>'votes' AS INTEGER)>=?)
     AND length(m.data->>'release')=10 AND (m.data->>'release')<=? AND length(m.data->>'poster')>0 AND m.tmdb IS NOT NULL
     AND coalesce(m.data->>'status','Released')='Released'
     AND coalesce(json_extract(m.data,'$.premiereOnly'),0)=0
@@ -161,6 +163,7 @@ export async function neighbors(env: Env, j: Job, taste: Taste) {
     Math.floor(now / day),
     modelKey,
     now,
+    ENGLISH_MIN_VOTES,
     today,
     today,
     homeCutoff,

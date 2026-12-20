@@ -70,7 +70,7 @@ ReelFern caches each public TMDB page in D1 until midnight UTC. People with diff
 
 [Qwen3 Embedding 0.6B](../src/providers/ai.ts) converts each film’s [public title, overview, genres and themes](../src/engine/semantic.ts) into a 1,024-dimensional vector. ReelFern uses the same description format for rated films and candidates. Ratings and watch times stay out of the embedding request.
 
-The [shared cache](../src/server/semantic.ts) reuses vectors when the movie, model, dimensions and metadata signature match. Rated films take priority over new candidates. A rotating window of 512 movie records supplies up to 192 eligible cached vectors. Each interest nominates nearby unseen titles in turn, up to 40 additional films. These require no new TMDB lookups or inference.
+The [shared cache](../src/server/semantic.ts) reuses vectors when the movie, model, dimensions and metadata signature match. Rated films take priority over new candidates. A rotating window of 512 movie records supplies up to 192 eligible cached vectors. English films need at least 200 TMDB votes to enter through this similarity search. Each interest nominates nearby unseen titles in turn, up to 40 additional films. These require no new TMDB lookups or inference.
 
 ## Ranking
 
@@ -101,6 +101,7 @@ ReelFern tracks each row for 30 days. During publication, `recommendation_histor
 
 Rotation starts after a 7-day grace period. The top five get 14 days of protection. At most one movie per row rotates every 3 days. The repetition penalty is capped at 0.045 and fades over 30 days. New ratings and changes in availability can still change a row independently of rotation. The Exploration slider remains independent.
 
+- **For You** requires at least 200 TMDB votes for every film whose original language is English, including alternates and neutral picks. The preview and TV catalog recheck saved picks before pagination. Other languages keep their existing rules.
 - **Because You Watched** requires the named film's director, actor, meaningful keyword or two genres. Prefer similarity of at least 0.10. Broaden to 0.03 with the same evidence rule if needed.
 - **Outside Your Comfort Zone** excludes all For You films and their collections, including alternates. It rewards novelty with a familiar creative connection and highlights a change in genre, decade or language when supported.
 - **Hidden Gems** uses below-median vote counts and rewards quality. Films with zero votes remain eligible and receive no obscurity bonus. The bonus grows up to 20 votes and then tapers off.
