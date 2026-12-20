@@ -45,7 +45,7 @@ const stages: Record<string, string> = {
   pool: 'Finding candidates',
   expand: 'Finding more regional and related films',
   directors: 'Checking directing credits',
-  regional: 'Finding films in your selected languages',
+  regional: 'Finding films for your selected languages and countries',
   details: 'Checking movie details',
   embed: 'Matching movie themes',
   taste: 'Learning from your ratings',

@@ -1,8 +1,10 @@
 import { expect, it } from 'vitest'
-import { emptyAggregate, rank } from '../src/engine'
+import { emptyAggregate, rank, scoreBatch, selectSpecificRows } from '../src/engine'
 import { matchesCountry } from '../src/engine/country'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { countryCodes, defaults } from '../src/shared/types'
+import { prepareRankingPools } from '../src/engine/pools'
+import { calibrate } from '../src/engine/semantic'
+import { countryCodes, defaults, type Preferences } from '../src/shared/types'
 
 const clock = {
   ...fixtureMovie(12),
@@ -11,6 +13,73 @@ const clock = {
   origins: ['CA', 'IN', 'US'],
   countries: ['IN', 'US'],
 }
+
+it('keeps language-only films out of sparse and empty country rows, including the primary row', () => {
+  const prefs: Preferences = {
+    ...defaults,
+    regions: ['country-IN', 'lang-ml', 'country-CA'],
+    rows: ['language', 'lang-ml', 'country-CA'],
+  }
+  const films = ['IN', 'IN', 'CA', 'IN', 'IN'].map((code, i) => ({
+    ...fixtureMovie(i + 1),
+    language: 'ml',
+    origins: [code],
+  }))
+  const scored = scoreBatch(emptyAggregate(), films, [])
+  scored.items.forEach((item, i) => {
+    item.affinity = i === 4 ? -1 : 1
+  })
+  const ids = films.map((m) => m.tmdb)
+  const pools = prepareRankingPools(
+    scored.items,
+    new Map([
+      ['country-IN', { ids: [ids[0], ids[3], ids[4]], added: ids.slice(3) }],
+      ['country-CA', { ids: [], added: [] }],
+    ]),
+  )
+  const { rows } = selectSpecificRows(
+    { ...pools, mode: 'personalized' },
+    prefs,
+    Date.UTC(2026, 11, 14),
+    prefs.rows,
+  )
+  expect(rows.language?.map((m) => m.id).sort()).toEqual([films[0].id, films[3].id])
+  expect(rows['lang-ml']?.map((m) => m.id).sort()).toEqual(films.slice(0, 3).map((m) => m.id))
+  expect(rows['country-CA']).toEqual([])
+})
+
+it('calibrates a co-production independently in both countries and the shared pool', () => {
+  const films = [['FR', 'CA'], ['FR'], ['CA'], ['IN']].map((origins, i) => ({
+    ...fixtureMovie(i + 1),
+    language: 'fr',
+    origins,
+    countries: origins,
+  }))
+  const raw = scoreBatch(emptyAggregate(), films, []).items.map((item, i) => ({
+    ...item,
+    affinity: 0.1 + i / 10,
+    semantic: [0.5, 0.9, 0.1, 0.2][i],
+    reliability: 1,
+  }))
+  const ids = films.map((m) => m.tmdb)
+  const { items, countryItems, semantic } = prepareRankingPools(
+    structuredClone(raw),
+    new Map([
+      ['country-FR', { ids: [ids[0], ids[1], ids[3]], added: [ids[1]] }],
+      ['country-CA', { ids: [ids[0], ids[2]], added: [ids[2]] }],
+    ]),
+  )
+  expect(semantic).toBe(true)
+  for (const [index, group] of [
+    [1, countryItems.get('country-FR')],
+    [2, countryItems.get('country-CA')],
+    [3, items],
+  ] as const) {
+    const expected = structuredClone([raw[0], raw[index]])
+    calibrate(expected)
+    expect(group).toEqual(expected)
+  }
+})
 
 it('keeps the English-language co-production in the US row regardless of TMDB origin order', () => {
   for (const origins of [clock.origins, [...clock.origins].reverse()]) {

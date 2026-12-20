@@ -15,7 +15,8 @@ import {
   type ScoredBatch,
 } from '../engine'
 import { aiEnabled } from '../providers/ai'
-import { calibrate, type Taste } from '../engine/semantic'
+import type { Taste } from '../engine/semantic'
+import { prepareRankingPools, type CountrySnapshot } from '../engine/pools'
 import { eligibleForYou } from '../engine/votes'
 import { embeddings, modelKey, tastePage } from './semantic'
 import {explainShelves} from './explanations'
@@ -25,7 +26,9 @@ import { historyPage, resolveHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
 import { traktEnabled } from '../providers/trakt'
-import { details, find, pool, expandPool, directorPool, languagePool, ProviderDelay } from '../providers/tmdb'
+import {
+  countryPool, details, find, pool, expandPool, directorPool, languagePool, ProviderDelay,
+} from '../providers/tmdb'
 import { regionOf, shelfKey, type Preferences, type SavedPick } from '../shared/types'
 import { changes, seedMovies, directorExamples, resetAggregate, score } from './aggregate'
 import {
@@ -207,8 +210,11 @@ function enabledRegions(prefs: Preferences) {
   return prefs.rows.flatMap((row) => regionOf(row, prefs) ?? [])
 }
 
-function enabledLanguages(prefs: Preferences) {
-  return [...new Set(enabledRegions(prefs).filter((r) => r.startsWith('lang-')).map((r) => r.slice(5)))]
+function discoveryRegions(prefs: Preferences) {
+  const regions = [...new Set(enabledRegions(prefs))]
+  // Finish the original shared pool before adding any country-only titles.
+  // This also keeps language cursors valid across a deployment.
+  return [...regions.filter((r) => r.startsWith('lang-')), ...regions.filter((r) => r.startsWith('country-'))]
 }
 
 async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
@@ -319,7 +325,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
     case 'expand': {
       const tmdb = { fetched: 0 }
       const expanded = await expandPool(env, enabledRegions(prefs), await seedMovies(env, p.id), ids, tmdb)
-      const afterDirectors = enabledLanguages(prefs).length ? 'regional' : 'details'
+      const afterDirectors = enabledRegions(prefs).length ? 'regional' : 'details'
       return {
         phase: prefs.rows.includes('directors') && p.has_contrib ? 'directors' : afterDirectors,
         ids: expanded,
@@ -329,25 +335,44 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
     case 'directors': {
       const tmdb = { fetched: 0 }
       return {
-        phase: enabledLanguages(prefs).length ? 'regional' : 'details',
+        phase: enabledRegions(prefs).length ? 'regional' : 'details',
         ids: await directorPool(env, await directorExamples(env, p.id), ids, tmdb),
         external: tmdb.fetched > 0,
       }
     }
     case 'regional': {
-      const languages = enabledLanguages(prefs)
+      const regions = discoveryRegions(prefs)
       const index = Number(j.cursor)
-      const language = languages[index]
-      if (!language) return { phase: 'details' }
+      const region = regions[index]
+      if (!region) return { phase: 'details' }
       const tmdb = { fetched: 0 }
-      const taste = p.has_contrib ? await languageTaste(env, p.id, language) : { genres: [], seeds: [] }
-      const found = await languagePool(env, language, taste, tmdb)
+      const code = region.split('-')[1]
+      const country = region.startsWith('country-')
+      const found = country
+        ? await countryPool(env, code, tmdb)
+        : await languagePool(
+            env,
+            code,
+            p.has_contrib ? await languageTaste(env, p.id, code) : { genres: [], seeds: [] },
+            tmdb,
+          )
       if (!found) return { phase: 'regional', cursor: j.cursor, external: true }
-      const more = index + 1 < languages.length
+      // Fetch details and score overlapping films once. Keep the exact country
+      // membership with this job, even if public pages expire before publication.
+      const combined = new Set(ids)
+      if (country) {
+        const snapshot: CountrySnapshot = { ids: found, added: found.filter((id) => !combined.has(id)) }
+        writes.push(
+          sql(env, 'INSERT OR REPLACE INTO shelves VALUES(?,?,?,?)', p.id, j.id, `_${region}`, JSON.stringify(snapshot)),
+        )
+      }
+      for (const id of found) combined.add(id)
+      const more = index + 1 < regions.length
       return {
         phase: more ? 'regional' : 'details',
         cursor: more ? String(index + 1) : '',
-        ids: [...new Set([...ids, ...found])],
+        ids: [...combined],
+        writes,
         external: tmdb.fetched > 0,
       }
     }
@@ -357,33 +382,43 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       // so a displaced mapping cannot cause an endless fetch loop.
       const size = local ? 40 : 6
       const start = Number(j.cursor)
-      const recentCutoff = new Date(Date.now() - HOME_RELEASE_WAIT_DAYS * day).toISOString().slice(0, 10)
-      const missing = await sql(
-        env,
-        `SELECT k.key pos,k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
-    WHERE m.expires IS NULL OR m.expires<=? OR (m.data IS NOT NULL AND (m.data->>'tmdbMissing') IS NOT 1
-      AND ((? AND json_type(m.data,'$.overview') IS NULL)
-        OR (json_extract(m.data,'$.release')>? AND json_type(m.data,'$.homeRelease') IS NULL)))
-    ORDER BY k.key LIMIT ?`,
-        start ? JSON.stringify(ids.slice(start)) : j.candidates,
-        Date.now(),
-        Number(aiEnabled(env)),
-        recentCutoff,
-        size,
-      ).all<{ tmdb: number; pos: number }>()
-      for (const { tmdb } of missing.results) {
+      const now = Date.now()
+      const recentCutoff = new Date(now - HOME_RELEASE_WAIT_DAYS * day).toISOString().slice(0, 10)
+      // ORDER BY scans the entire input even with LIMIT. Probe a short window
+      // on cold runs, then scan the rest once if cache hits leave spare slots.
+      const missing: { tmdb: number; pos: number }[] = []
+      const windowEnd = Math.min(start + size * 4, ids.length)
+      for (const [from, to] of [[start, windowEnd], [windowEnd, ids.length]]) {
+        if (from >= to || missing.length === size) break
+        const page = await sql(
+          env,
+          `SELECT k.key + ? pos,k.value tmdb FROM json_each(?) k LEFT JOIN movies m ON k.value=m.tmdb
+           WHERE m.expires IS NULL OR m.expires<=? OR (m.data IS NOT NULL AND (m.data->>'tmdbMissing') IS NOT 1
+             AND ((? AND json_type(m.data,'$.overview') IS NULL)
+               OR (json_extract(m.data,'$.release')>? AND json_type(m.data,'$.homeRelease') IS NULL)))
+           ORDER BY k.key LIMIT ?`,
+          from,
+          JSON.stringify(ids.slice(from, to)),
+          now,
+          Number(aiEnabled(env)),
+          recentCutoff,
+          size - missing.length,
+        ).all<{ tmdb: number; pos: number }>()
+        missing.push(...page.results)
+      }
+      for (const { tmdb } of missing) {
         const m = local ? fixtureMovie(tmdb - 8000000) : await details(env, tmdb, writes)
         const targetId = m?.id ?? `missing-${tmdb}`
         if (m) writes.push(sql(env, 'DELETE FROM movies WHERE tmdb=? AND id<>?', m.tmdb, targetId))
         writes.push(store(env, m, targetId, tmdb))
       }
-      const next = missing.results.length === size ? start + missing.results[size - 1].pos + 1 : ids.length
+      const next = missing.length === size ? missing[size - 1].pos + 1 : ids.length
       const more = next < ids.length
       return {
         phase: more ? 'details' : p.nuvio || p.stremio ? 'resolve' : afterDetails,
         cursor: more ? String(next) : '',
         writes,
-        external: !local && missing.results.length > 0,
+        external: !local && missing.length > 0,
       }
     }
     case 'resolve':
@@ -431,7 +466,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const readBatch = [
         sql(
           env,
-          "SELECT picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)='_' ORDER BY CAST(substr(row,2) AS INTEGER)",
+          "SELECT row,picks FROM shelves WHERE profile=? AND version=? AND substr(row,1,1)='_' ORDER BY CAST(substr(row,2) AS INTEGER)",
           p.id,
           j.id,
         ),
@@ -467,9 +502,12 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
           : []),
       ]
       const readResults = await env.DB.batch(readBatch)
-      const batches = (readResults[0].results as { picks: string }[]).map(
-        (r) => JSON.parse(r.picks) as ScoredBatch,
-      )
+      const batches: ScoredBatch[] = []
+      const countries = new Map<string, CountrySnapshot>()
+      for (const { row, picks } of readResults[0].results as { row: string; picks: string }[]) {
+        if (row.startsWith('_country-')) countries.set(row.slice(1), JSON.parse(picks))
+        else batches.push(JSON.parse(picks))
+      }
       if (!batches.length) throw new Error('Missing scoring checkpoint.')
       const filmsByRow = new Map<string, Map<string, RotationFilmEntry>>()
       for (const row of readResults[1].results as {
@@ -541,10 +579,10 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       }
       // Unavailable titles would change the mean and spread for every
       // eligible movie, even though row selection later discards them.
-      const items = batches.flatMap((b) => b.items.filter(({ movie }) => isWatchableRelease(movie, rankingTime)))
-      const semantic = calibrate(items)
+      const all = batches.flatMap((b) => b.items.filter(({ movie }) => isWatchableRelease(movie, rankingTime)))
+      const { items, countryItems, semantic } = prepareRankingPools(all, countries)
       const ranked = selectSpecificRows(
-        { ...batches[0], items },
+        { ...batches[0], items, countryItems },
         prefs,
         rankingTime,
         requested,
@@ -552,7 +590,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         rotation,
         today,
       )
-      if (ranked.mode === 'personalized') await applyRatingCaptions(env, p.id, ranked.rows, items)
+      if (ranked.mode === 'personalized') await applyRatingCaptions(env, p.id, ranked.rows, all)
       for (const key of requested) {
         const movies = ranked.rows[key]
         if (!movies) throw new Error('Missing ranked row.')
@@ -587,9 +625,12 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
         if (!picks) continue
         const storageRow = shelfKey(key, prefs)
         // Dropping a film that no longer qualifies should not consume a rotation.
-        const eligible = key === 'for-you'
-          ? new Set(items.filter(({ movie }) => eligibleForYou(movie)).map(({ movie }) => movie.id))
-          : eligibleIds
+        const group = countryItems.get(regionOf(key, prefs) ?? '')
+        const eligible = group
+          ? new Set(group.map(({ movie }) => movie.id))
+          : key === 'for-you'
+            ? new Set(items.filter(({ movie }) => eligibleForYou(movie)).map(({ movie }) => movie.id))
+            : eligibleIds
         const next = advanceRowHistory(storageRow, rotation.get(storageRow), picks, today, eligible)
         filmUpdates.push(...next.films)
         if (next.row) rowUpdates.push(next.row)

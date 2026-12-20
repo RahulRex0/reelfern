@@ -78,6 +78,7 @@ type Scored = {
   linked: boolean
 }
 export type ScoredBatch = { mode: Mode; favorite?: string; items: Scored[] }
+type RankingPools = ScoredBatch & { countryItems?: ReadonlyMap<string, Scored[]> }
 export const ROW_SIZE = 24
 const FILL_TARGET = 20
 const FAVORITE_MATCH = 0.1
@@ -539,7 +540,7 @@ function diversify(
 
 /** Evaluate only requested rows so a durable job can publish in bounded slices. */
 export function selectSpecificRows(
-  batch: ScoredBatch,
+  batch: RankingPools,
   settings: Preferences,
   now: number,
   requested: readonly RowId[],
@@ -549,15 +550,18 @@ export function selectSpecificRows(
 ): { mode: Mode; favorite?: string; rows: Partial<RankResult['rows']> } {
   const { mode, favorite } = batch
   const lastYear = new Date(now - 365 * 86_400_000).toISOString().slice(0, 10)
-  const ids = new Set<string>()
-  const tmdb = new Set<number>()
-  const pool = batch.items.filter(({ movie, affinity }) => {
-    if (mode === 'exploration' && affinity < -0.05) return false
-    if (!isWatchableRelease(movie, now) || ids.has(movie.id) || tmdb.has(movie.tmdb)) return false
-    ids.add(movie.id)
-    tmdb.add(movie.tmdb)
-    return true
-  })
+  function eligiblePool(items: Scored[]) {
+    const ids = new Set<string>()
+    const tmdb = new Set<number>()
+    return items.filter(({ movie, affinity }) => {
+      if (mode === 'exploration' && affinity < -0.05) return false
+      if (!isWatchableRelease(movie, now) || ids.has(movie.id) || tmdb.has(movie.tmdb)) return false
+      ids.add(movie.id)
+      tmdb.add(movie.tmdb)
+      return true
+    })
+  }
+  const pool = eligiblePool(batch.items)
   const rows: Partial<RankResult['rows']> = {}
   const exploration = Math.min(1, Math.max(0, settings.exploration / 100))
   const matches = pool.filter((x) => x.affinity > 0)
@@ -638,7 +642,13 @@ export function selectSpecificRows(
         const area = regionOf(row, settings)
         if (!area) break
         const code = area.split('-')[1]
-        primary = (mode === 'personalized' ? matches : pool).filter(({ movie }) =>
+        // An empty discovery still owns its row. Only fixtures and jobs already
+        // past discovery at deployment lack a country snapshot.
+        const dedicated = batch.countryItems?.get(area)
+        const candidates = dedicated
+          ? eligiblePool(dedicated).filter((item) => mode !== 'personalized' || item.affinity > 0)
+          : mode === 'personalized' ? matches : pool
+        primary = candidates.filter(({ movie }) =>
           area.startsWith('lang-')
             ? movie.language === code
             : matchesCountry(movie, code),

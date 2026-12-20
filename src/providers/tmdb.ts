@@ -300,6 +300,7 @@ export async function searchMovies(env: Env, query: string): Promise<SearchResul
 const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
 const baseLimit = 340
 const languageLimit = 200
+export const COUNTRY_LIMIT = 300
 
 // Count separate films rather than credit entries. Duplicate credits and
 // repeated exemplars cannot turn a one-off director into a recurring favorite.
@@ -494,6 +495,27 @@ export async function directorPool(
 
 function pair(first: string, second?: string) {
   return [first, second ?? `${first}${first.includes('?') ? '&' : '?'}page=2`]
+}
+
+// Reuse the base pool's first two popular pages, but keep membership specific
+// to this country. Allow five extra pages for duplicate or filtered results.
+export async function countryPool(env: Env, country: string, stats = { fetched: 0 }): Promise<number[] | null> {
+  const area = `country-${country}` as const
+  if (!isRegionId(area)) throw new Error('Expected a valid country.')
+  const popular = popularRegion(area)
+  const paths = [popular, ...Array.from({ length: 19 }, (_, i) => `${popular}&page=${i + 2}`)]
+  const read = await pageReader(env, paths, Date.now(), stats, 6)
+  const ids = new Set<number>()
+  for (const path of paths) {
+    const page = await read(path)
+    if (!page) return null // Resume this country from cached pages on the next checkpoint.
+    for (const id of page.ids) {
+      ids.add(id)
+      if (ids.size === COUNTRY_LIMIT) return [...ids]
+    }
+    if (page.last) break
+  }
+  return [...ids]
 }
 
 // Aim for two 20-title pages from each source. The first two are already

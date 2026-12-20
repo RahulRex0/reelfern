@@ -8,9 +8,9 @@ Run `npm test -- tests/tmdb-usage.test.ts --reporter=verbose`. The test calls th
 
 | Scenario | HTTP calls | Cron calls | Workflow instances | Steps | External calls | D1 reads | D1 writes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First import, cold caches | 2 | 0 | 12 | 95 | 447 | 25,244 | 2,566 |
-| Same export again | 2 | 0 | 1 | 5 | 0 | 8,650 | 83 |
-| One day with one due profile | 0 | 24 | 2 | 11 | 23 | 9,278 | 437 |
+| First import, cold caches | 2 | 0 | 12 | 95 | 447 | 12,272 | 2,566 |
+| Same export again | 2 | 0 | 1 | 5 | 0 | 8,651 | 83 |
+| One day with one due profile | 0 | 24 | 2 | 11 | 23 | 9,279 | 437 |
 | First nonempty For You page that UTC day, 20 films | 1 | 0 | 0 | 0 | 0 | 76 | 1 |
 | Same page again that day | 1 | 0 | 0 | 0 | 0 | 75 | 0 |
 
@@ -21,6 +21,22 @@ When a group of up to four rows has picks that can cite ratings, [caption select
 The repeat sends the same ratings under a different import ID. The day includes 24 manual invocations of the hourly dispatcher, with one scheduled refresh after the daily list cache expires. The TMDB responses return the same candidates. A TV page uses two D1 read queries. The second checks cached metadata for up to 24 movies to exclude recordings before pagination, including on previously saved rows. The first nonempty response per profile each UTC day schedules a conditional update. Concurrent requests can issue multiple attempts but change one row at most. The current version also writes once for a newly observed opening-page outcome or a fresh link verification. Repeated loads of an already recorded outcome need no separate event log. The signed-in Install screen reads a small status record about every three seconds while visible, pauses in the background and slows down after three minutes. These counts exclude poster requests. Registration, the initial discovery refresh, setup polling, Trakt, and other TV activity are outside this sample.
 
 [The D1 meter](../tests/meter.ts) sums `meta.rows_read` and `meta.rows_written` for each result, including each statement in batches. This incorporates index maintenance reported by local D1. Reads may vary slightly with generated keys. [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) explains how index changes count. [The engine notes](engine.md) record local computation timings. No per-invocation Cloudflare CPU measurements or production workflow storage figures are available from this harness.
+
+## Country discovery
+
+Each enabled country looks for 300 distinct IDs. With full 20-film pages, this uses 15 list requests, including the two pages already read for general discovery. The [provider](../src/providers/tmdb.ts) stops at page 20 even if duplicates or missing fields leave the pool short. Each film missing from the details cache needs one more request. With no overlap and empty caches, the increase over the previous two pages is 13 list calls and 260 detail calls per country.
+
+Run `npm test -- tests/country-usage.test.ts --reporter=verbose` to reproduce the local D1 measurements. The test uses synthetic data, four enabled countries with 300 distinct films each, and 80 other titles from four general pages. It disables AI and connected history. Each subsequent profile reuses the public caches.
+
+| Scenario | TMDB list calls | Detail calls | Workflow steps including handoffs | D1 reads | D1 writes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four countries, empty cache | 64 | 1,280 | 271 | 17,157 | 5,524 |
+| Same day, another profile | 0 | 0 | 18 | 7,195 | 349 |
+| Same day, one quarter of details expired | 0 | 320 | 77 | 22,136 | 1,255 |
+| Next UTC day, unchanged films | 64 | 0 | 28 | 7,734 | 527 |
+| Only one country enabled, expired lists and details | 19 | 380 | 83 | 7,358 | 1,288 |
+
+The busiest workflow instance made 42 TMDB calls. Country discovery and detail lookups each make up to six sequential external requests per checkpoint. Details normally remain cached for seven days. New titles, expired details, simultaneous cache misses and retries increase demand. [TMDB can rate limit requests](https://developer.themoviedb.org/docs/rate-limiting) across profiles. A 429 pauses further TMDB work and keeps saved rows available.
 
 ## Historical checks on 14 December 2026
 
