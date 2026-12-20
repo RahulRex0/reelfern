@@ -576,13 +576,11 @@ it('fixes explanation prefixes/cache TTL, semantic drift/byte bounds/calibration
       ...env,
       FIXTURES: undefined,
       AI: {
-        run: async (model: string, body: { input: string[] }) => {
+        run: async (model: string, body: { text: string[] }) => {
           expect(model).toBe(EMBED_MODEL)
           return {
-            data: body.input.map((_, index) => ({
-              index,
-              embedding: Array.from({ length: EMBED_DIMENSIONS }, (__, d) => (d === 0 ? 1 : 0)),
-            })),
+            shape: [body.text.length, EMBED_DIMENSIONS],
+            data: body.text.map(() => Array.from({ length: EMBED_DIMENSIONS }, (_, d) => Number(d === 0))),
             usage: { prompt_tokens: 50, total_tokens: 50 },
           }
         },

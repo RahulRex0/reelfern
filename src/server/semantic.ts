@@ -78,8 +78,7 @@ export async function embeddings(env: Env, j: Job) {
   }
 }
 
-export async function tastePage(env: Env, j: Job) {
-  const taste: Taste = j.taste ? JSON.parse(j.taste) : emptyTaste()
+export async function tastePage(env: Env, j: Job, taste: Taste = emptyTaste()) {
   const [counts, items] = await env.DB.batch([
     sql(env, 'SELECT count(*) n, coalesce(sum(score),0) total FROM contributions WHERE profile=?', j.profile),
     sql(
@@ -125,7 +124,8 @@ export async function tastePage(env: Env, j: Job) {
     ids,
     cursor: more ? String(rows.at(-1)?.id ?? '') : '',
     writes: [
-      sql(env, 'UPDATE jobs SET taste=? WHERE id=?', more || ready ? JSON.stringify(taste) : null, j.id),
+      sql(env, 'UPDATE jobs SET taste=? WHERE id=?',
+        more || ready ? JSON.stringify({ ...taste, model: modelKey }) : null, j.id),
     ],
   }
 }

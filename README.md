@@ -115,7 +115,7 @@ Every matched movie rating counts. ReelFern compares directors, cast, keywords, 
 
 Up to 40 recent, matched, unrated watches from connected services and your imported Letterboxd diary give similar films a small boost. Each film counts once. Older watches stay excluded. Partial plays, series and episodes don’t shape movie picks. When there’s no eligible watch, **Because You Watched…** can use a film you recently rated 7 or higher.
 
-When available, Cloudflare Workers AI compares plot descriptions and can help choose between two explanations supported by the same evidence. Rating and metadata matching still work without AI. Your TV reads saved rows directly, so opening a catalog never waits for a model.
+During a refresh, ReelFern uses Qwen3 Embedding 0.6B on Cloudflare Workers AI to compare plots and themes across films. Qwen receives only public movie details. A separate model, IBM Granite, can choose between two explanations supported by the same evidence. Rating and metadata matching still work without AI. Your TV reads saved rows directly, so opening a catalog never waits for a model.
 
 Rows normally refresh daily. Connected history is checked about every 12 hours. **Refresh** requests an earlier check, with a five-minute cooldown. Provider limits can delay updates.
 

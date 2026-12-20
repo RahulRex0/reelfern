@@ -86,7 +86,7 @@ Allow headroom for all account traffic. If usage approaches a hard limit, pause 
 
 ## Hybrid ranking and linked refreshes
 
-Run `npx tsx scripts/benchmark-capacity.ts` locally with the project dependencies installed. The script uses 62 synthetic ratings, 20 timestamped watches and all ten rows, including Malayalam, English, Tamil and French. Distinct 128-dimensional synthetic vectors exercise multiple taste centers. The script fails if calibration leaves every affinity unchanged.
+Run `npx tsx scripts/benchmark-capacity.ts` locally with the project dependencies installed. The script uses 62 synthetic ratings, 20 timestamped watches and all ten rows, including Malayalam, English, Tamil and French. Synthetic vectors use the [configured embedding size](../src/providers/ai.ts) of 1,024 dimensions and exercise multiple taste centers. The script fails if calibration leaves every affinity unchanged.
 
 The sample contains 1,020 candidates. It assumes each language contributes 200 distinct movies, including its first 40 popular titles already counted in the 340-film base pass. That leaves 180 other base candidates, plus 40 cached semantic neighbors. Real lists can overlap, have fewer titles or lose candidates to eligibility checks.
 

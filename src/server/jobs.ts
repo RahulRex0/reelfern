@@ -15,8 +15,8 @@ import {
   type ScoredBatch,
 } from '../engine'
 import { aiEnabled } from '../providers/ai'
-import {calibrate} from '../engine/semantic'
-import {embeddings,tastePage} from './semantic'
+import { calibrate, type Taste } from '../engine/semantic'
+import { embeddings, modelKey, tastePage } from './semantic'
 import {explainShelves} from './explanations'
 import { applyRatingCaptions } from './references'
 import { DeferredNuvioSave } from './nuvio-save'
@@ -217,6 +217,13 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
   const writes: D1PreparedStatement[] = []
   const afterHistory = p.has_library || p.has_contrib ? 'match' : p.nuvio || p.stremio ? 'recent' : 'pool'
   const afterDetails = aiEnabled(env) && p.has_contrib ? 'embed' : 'score'
+  const taste: (Taste & { model?: string }) | undefined =
+    j.taste && (j.phase === 'taste' || j.phase === 'score') ? JSON.parse(j.taste) : undefined
+  // A workflow can resume on a newer release. Rebuild from the same candidates
+  // and overwrite staged score pages from page zero before publishing.
+  if (taste && taste.model !== modelKey) {
+    return { phase: afterDetails, writes: [sql(env, 'UPDATE jobs SET taste=NULL WHERE id=?', j.id)] }
+  }
   switch (j.phase) {
     case 'sync': {
       const done = await syncPage(env, p.id, j.id)
@@ -383,11 +390,11 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
     case 'embed':
       return embeddings(env,j)
     case 'taste':
-      return tastePage(env,j)
+      return tastePage(env, j, taste)
     case 'score': {
       const start = Number(j.cursor)
       const size = 180
-      const scored = await score(env,p.id,ids.slice(start,start+size), j.taste?JSON.parse(j.taste):undefined,true)
+      const scored = await score(env, p.id, ids.slice(start, start + size), taste, true)
       // The final pass needs only ranking, diversity and public display fields.
       for (const { movie } of scored.items) {
         movie.cast = []

@@ -41,7 +41,21 @@ export function pack(x: number[]) {
 }
 export function unpack(value: string) {
   try {
-    return unit(Array.from(atob(value), (c) => c.charCodeAt(0) - 128))
+    // A scoring page can contain 180 Qwen vectors. Decode and normalize
+    // in one buffer instead of copying each 1,024-element array twice.
+    const bytes = atob(value)
+    if (bytes.length > 1024) return []
+    const vector = new Array<number>(bytes.length)
+    let squares = 0
+    for (let i = 0; i < bytes.length; i++) {
+      const n = bytes.charCodeAt(i) - 128
+      vector[i] = n
+      squares += n * n
+    }
+    if (!squares) return []
+    const length = Math.sqrt(squares)
+    for (let i = 0; i < vector.length; i++) vector[i] /= length
+    return vector
   } catch {
     return []
   }

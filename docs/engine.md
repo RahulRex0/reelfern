@@ -68,7 +68,9 @@ For each enabled language, [discovery](../src/providers/tmdb.ts) aims for 200 di
 
 ReelFern caches each public TMDB page in D1 until midnight UTC. People with different tastes can reuse any matching query. The profile’s selection of genres and favourites, exclusions and final order stay private. The refresh combines each language with the base pool, removes duplicate IDs and scores all eligible films in batches of 180. Country rows retain their two original discovery pages. Other rows can also draw from the larger pool.
 
-[EmbeddingGemma 2](../src/server/semantic.ts) embeds public plot and film metadata in 128 dimensions. A movie, model and metadata signature identify reusable vectors. Rated films take priority over new candidates. A rotating window of 512 movie records supplies up to 192 eligible cached vectors. Each interest nominates nearby unseen titles in turn, up to 40 additional films. These require no new TMDB lookups or inference.
+[Qwen3 Embedding 0.6B](../src/providers/ai.ts) converts each film’s [public title, overview, genres and themes](../src/engine/semantic.ts) into a 1,024-dimensional vector. ReelFern uses the same description format for rated films and candidates. Ratings and watch times stay out of the embedding request.
+
+The [shared cache](../src/server/semantic.ts) reuses vectors when the movie, model, dimensions and metadata signature match. Rated films take priority over new candidates. A rotating window of 512 movie records supplies up to 192 eligible cached vectors. Each interest nominates nearby unseen titles in turn, up to 40 additional films. These require no new TMDB lookups or inference.
 
 ## Ranking
 

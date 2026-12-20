@@ -17,7 +17,7 @@ const utc = Math.floor(now / day)
 const cap = AI_DAILY_NEURONS * 1e6
 const schema = { type: 'object', properties: { reason: { type: 'string' } }, required: ['reason'] }
 const vector = [3, 4, ...Array(EMBED_DIMENSIONS - 2).fill(0)]
-const response = { data: [{ index: 0, embedding: vector }] }
+const response = { shape: [1, EMBED_DIMENSIONS], data: [vector] }
 const meter = async (d = utc) =>
   (await sql(env, 'SELECT * FROM ai_usage WHERE utc_day=?', d).first<Record<string, number>>()) ?? {}
 function service(run: (model: string, body: Record<string, unknown>) => Promise<unknown>): Env {
@@ -47,9 +47,11 @@ it('sends the supported schemas, unit normalizes batches and reconciles input an
   const answer = { reason: 'synthetic' }
   const run = vi.fn(async (model: string, body: Record<string, unknown>) => {
     if (model === EMBED_MODEL) {
-      expect(body).toEqual({ input: ['a', 'b'], dimensions: 128, encoding_format: 'float' })
+      expect(model).toBe('@cf/qwen/qwen3-embedding-0.6b')
+      expect(body).toEqual({ text: ['a', 'b'] })
       return {
-        data: [...response.data, { index: 1, embedding: vector }],
+        shape: [2, 1024],
+        data: [vector, [-4, 3, ...Array(1022).fill(0)]],
         usage: { prompt_tokens: 32, total_tokens: 32 },
       }
     }
@@ -68,7 +70,7 @@ it('sends the supported schemas, unit normalizes batches and reconciles input an
   const vectors = await embed(e, ['a', 'b'])
   expect(vectors?.map((v) => v.slice(0, 2))).toEqual([
     [0.6, 0.8],
-    [0.6, 0.8],
+    [-0.8, 0.6],
   ])
   expect(await explain(e, 'evidence', schema, 100)).toEqual(answer)
   expect(await meter()).toMatchObject({
@@ -77,16 +79,33 @@ it('sends the supported schemas, unit normalizes batches and reconciles input an
     reported_input: 76,
     reported_output: 25,
     reconciled: 2,
-    charged_micro: 32 * 154 + 44 * 1542 + 25 * 10158,
+    charged_micro: 32 * 1075 + 44 * 1542 + 25 * 10158,
     embed_requests: 1,
     explain_requests: 1,
   })
   expect(run).toHaveBeenCalledTimes(2)
 })
 
+it('keeps the full Qwen reservation when usage is missing or inconsistent', async () => {
+  const text = ['ഒരു സിനിമ', 'Second film']
+  const estimate = new TextEncoder().encode(JSON.stringify({ text })).length + 128 * text.length
+  const data = [vector, vector]
+  const e = service(async () => ({ data }))
+  expect(await embed(e, text)).toHaveLength(2)
+  const inconsistent = service(async () => ({ data, usage: { prompt_tokens: 1, completion_tokens: 3 } }))
+  expect(await embed(inconsistent, text)).toHaveLength(2)
+  expect(await meter()).toMatchObject({
+    estimated_input: 2 * estimate,
+    charged_micro: 2 * estimate * 1075,
+    reconciled: 0,
+    embed_requests: 2,
+    embed_fallbacks: 0,
+  })
+})
+
 it('shares one atomic reservation ceiling between concurrent jobs and both models until UTC midnight', async () => {
   const input = ['a']
-  const reserve = 154 * (JSON.stringify({ input, dimensions: 128, encoding_format: 'float' }).length + 128)
+  const reserve = 1075 * (JSON.stringify({ text: input }).length + 128)
   await sql(env, 'INSERT INTO ai_usage(utc_day,charged_micro) VALUES(?,?)', utc, cap - reserve).run()
   const run = vi.fn(async () => response)
   const workers = Array.from({ length: 8 }, () => service(run))
@@ -126,13 +145,25 @@ it('keeps reservations on an outage and backs off the affected model without sha
   expect((await meter()).estimated_output).toBe(300)
 })
 
-it('rejects partial, out-of-order and non-finite vectors, non-JSON generations and invalid usage refunds', async () => {
+it('rejects the full embedding batch on errors, legacy rows, inconsistent shapes or invalid values', async () => {
   const bad = [
-    { data: [] },
-    { data: [{ index: 1, embedding: vector }] },
-    { data: [{ embedding: [1] }] },
-    { data: [{ embedding: vector.map(() => 0) }] },
-    { data: [{ embedding: vector.map(() => Number.NaN) }] },
+    { error: 'unavailable', data: [vector, vector] },
+    { data: [vector] },
+    { data: [{ index: 0, embedding: vector }, { index: 1, embedding: vector }] },
+    { shape: [1, 1024], data: [vector, vector] },
+    { shape: [2, 128], data: [vector, vector] },
+    { shape: [2, 1024], data: [vector, vector.slice(0, 128)] },
+    { data: [vector, vector.map(() => 0)] },
+    { data: [vector, vector.map(() => Number.NaN)] },
+  ]
+  for (const batch of bad) {
+    expect(await embed(service(async () => batch), ['a', 'b'])).toBeNull()
+  }
+  expect((await meter()).embed_fallbacks).toBe(bad.length)
+})
+
+it('rejects non-JSON generations and invalid usage refunds', async () => {
+  const bad = [
     { response: '<html>' },
     { response: [] },
     { response: 'null' },
@@ -142,14 +173,13 @@ it('rejects partial, out-of-order and non-finite vectors, non-JSON generations a
     { choices: [{ text: '{"reason":"completion"}' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
   ]
   const e = service(async () => bad.shift())
-  for (let i = 0; i < 5; i++) expect(await embed(e, ['a'])).toBeNull()
   for (let i = 0; i < 3; i++) expect(await explain(e, 'a', schema, 15)).toBeNull()
   expect(await explain(e, 'a', schema, 15)).toEqual({ reason: 'ok' })
   expect(await explain(e, 'a', schema, 15)).toEqual({ reason: 'fenced' })
   expect(await explain(e, 'a', schema, 15)).toEqual({ reason: 'openai' })
   expect(await explain(e, 'a', schema, 15)).toEqual({ reason: 'completion' })
   expect(await meter()).toMatchObject({
-    embed_fallbacks: 5,
+    embed_fallbacks: 0,
     explain_fallbacks: 3,
     estimated_output: 60,
     reconciled: 3,

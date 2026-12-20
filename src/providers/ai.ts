@@ -6,15 +6,15 @@ declare global {
   }
 }
 
-export const EMBED_MODEL = '@cf/google/embeddinggemma-2'
+export const EMBED_MODEL = '@cf/qwen/qwen3-embedding-0.6b'
 export const EXPLAIN_MODEL = '@cf/ibm-granite/granite-4.0-h-micro'
-export const EMBED_DIMENSIONS = 128
+export const EMBED_DIMENSIONS = 1024
 export const AI_DAILY_NEURONS = 9500
 const ceiling = AI_DAILY_NEURONS * 1_000_000
 // Cloudflare lists Neurons per million tokens, equivalent to integer
 // micro-Neurons per token. Count all prompt tokens at the uncached rate.
 const price = {
-  embed: { input: 154, output: 0 },
+  embed: { input: 1075, output: 0 },
   explain: { input: 1542, output: 10158 },
 }
 type Kind = keyof typeof price
@@ -105,6 +105,7 @@ function reported(kind: Kind, raw: unknown): Tokens | null {
     typeof output !== 'number' ||
     !Number.isSafeInteger(output) ||
     output < 0 ||
+    (kind === 'embed' && completion !== undefined && completion !== 0) ||
     (kind === 'explain' && output === 0) ||
     (total !== undefined && total !== input + output)
   )
@@ -185,7 +186,9 @@ export async function embed(env: Env, texts: string[]): Promise<number[][] | nul
     await recordFallback(env, 'embed')
     return null
   }
-  const request = { input: texts, dimensions: EMBED_DIMENSIONS, encoding_format: 'float' }
+  // Qwen's text field is an alias for documents. Embed both rated films and
+  // candidates the same way, without the search instruction applied to queries.
+  const request = { text: texts }
   const estimate = { input: bytes(JSON.stringify(request)) + 128 * texts.length, output: 0 }
   return infer(
     env,
@@ -193,13 +196,17 @@ export async function embed(env: Env, texts: string[]): Promise<number[][] | nul
     estimate,
     (ai) => ai.run(EMBED_MODEL, request, { signal: AbortSignal.timeout(20_000) }),
     (raw) => {
-      if (!object(raw) || !Array.isArray(raw.data) || raw.data.length !== texts.length) return null
+      if (!object(raw) || raw.error || !Array.isArray(raw.data) || raw.data.length !== texts.length) return null
+      // Workers AI returns a matrix in input order, with no per-row indices.
+      // Check the optional shape as well as the actual dimensions of every row.
+      const shape = raw.shape
+      if (
+        shape !== undefined &&
+        (!Array.isArray(shape) || shape.length !== 2 || shape[0] !== texts.length || shape[1] !== EMBED_DIMENSIONS)
+      )
+        return null
       const vectors: number[][] = []
-      for (const row of raw.data) {
-        // The model promises input order. Reject partial and shuffled results
-        // so no vector can be associated with another film's metadata.
-        if (!object(row) || (row.index !== undefined && row.index !== vectors.length)) return null
-        const vector = row.embedding
+      for (const vector of raw.data) {
         if (
           !Array.isArray(vector) ||
           vector.length !== EMBED_DIMENSIONS ||

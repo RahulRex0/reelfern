@@ -8,6 +8,7 @@ import {
   emptyTaste,
   includeRating,
   movieSignature,
+  movieText,
   pack,
   semanticAffinity,
   unpack,
@@ -147,7 +148,7 @@ it('improves holdout NDCG and hit rate over metadata-only and semantic-only acro
   }
 })
 
-it('shares movie embeddings across profiles and invalidates only when movie metadata changes', async () => {
+it('replaces legacy embeddings on demand and shares Qwen results until the metadata changes', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(now)
   const m1 = movieWithPlot(1, 'A quiet sailor repairs an old lighthouse on a stormy island.')
   const m2 = movieWithPlot(2, 'Two detectives trace coded letters across rainy coastal towns.')
@@ -182,19 +183,27 @@ it('shares movie embeddings across profiles and invalidates only when movie meta
     JSON.stringify(m1),
   ).run()
 
-  let embedCalls = 0
+  const oldKey = '@cf/google/embeddinggemma-2:128:1'
+  await sql(
+    env,
+    'INSERT INTO movie_embeddings VALUES(?,?,?,?)',
+    m1.id, oldKey, m1.semanticKey, pack(Array(128).fill(1)),
+  ).run()
+  const cached = () => sql(env, 'SELECT model,vector FROM movie_embeddings WHERE id=?', m1.id)
+    .first<{ model: string; vector: string }>()
+  const requests: string[][] = []
   const aiEnv: Env = {
     ...env,
     FIXTURES: undefined,
     AI: {
-      run: async (model: string, body: { input: string[] }) => {
+      run: async (model: string, body: { text: string[] }) => {
         expect(model).toBe(EMBED_MODEL)
-        embedCalls++
+        requests.push(body.text)
         return {
-          data: body.input.map((_, index) => ({
-            index,
-            embedding: Array.from({ length: EMBED_DIMENSIONS }, (__, d) => (d === index ? 1 : 0.1)),
-          })),
+          shape: [body.text.length, EMBED_DIMENSIONS],
+          data: body.text.map((_, index) =>
+            Array.from({ length: EMBED_DIMENSIONS }, (__, d) => (d === index ? 1 : 0.1)),
+          ),
           usage: { prompt_tokens: 40, total_tokens: 40 },
         }
       },
@@ -214,17 +223,28 @@ it('shares movie embeddings across profiles and invalidates only when movie meta
     lease: now + day,
   } as Job
 
+  const failed = await embeddings({
+    ...aiEnv,
+    AI: { run: async () => ({ data: [Array(128).fill(1), Array(128).fill(1)] }) } as unknown as Ai,
+  }, job1)
+  expect(failed.writes).toBeUndefined()
+  expect((await cached())?.model).toBe(oldKey)
   const res1 = await embeddings(aiEnv, job1)
   expect(res1.phase).toBe('taste')
   expect(res1.writes?.length).toBeGreaterThan(0)
   await env.DB.batch(res1.writes ?? [])
-  expect(embedCalls).toBe(1)
+  expect(requests).toEqual([[movieText(m1), movieText(m2)]])
+  const replaced = await cached()
+  expect(replaced?.model).toBe('@cf/qwen/qwen3-embedding-0.6b:1024:1')
+  const vector = unpack(replaced?.vector ?? '')
+  expect(vector).toHaveLength(1024)
+  expect(Math.hypot(...vector)).toBeCloseTo(1, 10)
 
   const job2 = { ...job1, id: 'job-2', profile: 'p2' }
   const res2 = await embeddings(aiEnv, job2)
   expect(res2.phase).toBe('taste')
   expect(res2.writes).toBeUndefined()
-  expect(embedCalls).toBe(1)
+  expect(requests).toHaveLength(1)
 
   const updatedM2 = { ...m2, overview: 'Completely rewritten thriller plot in an alpine observatory.' }
   updatedM2.semanticKey = await movieSignature(updatedM2)
@@ -245,7 +265,7 @@ it('shares movie embeddings across profiles and invalidates only when movie meta
   ).run()
 
   const res3 = await embeddings(aiEnv, job2)
-  expect(embedCalls).toBe(2)
+  expect(requests[1]).toEqual([movieText(updatedM2)])
   await env.DB.batch(res3.writes ?? [])
   const rowCount = await sql(env, 'SELECT count(*) n FROM movie_embeddings').first<number>('n')
   expect(rowCount).toBe(2)
@@ -255,7 +275,53 @@ it('shares movie embeddings across profiles and invalidates only when movie meta
   await env.DB.batch(tasteRes.writes ?? [])
   const savedTaste = await sql(env, 'SELECT taste FROM jobs WHERE id=?', job2.id).first<string>('taste')
   expect(savedTaste).toBeTruthy()
+  expect(JSON.parse(savedTaste ?? '{}').sum).toHaveLength(1024)
   expect(modelKey).toContain(EMBED_MODEL)
+})
+
+it('restarts a legacy score checkpoint and resumes Qwen across embedding and taste pages', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const profile = 'qwen-checkpoint'
+  const payload = { job: 'swap', owner: 'owner' }
+  const films = Array.from({ length: 162 }, (_, i) => ({ ...fixtureMovie(i + 1), semanticKey: String(i) }))
+  const candidate = films.pop() as Movie
+  const ids = JSON.stringify([candidate.tmdb])
+  const oldTaste = JSON.stringify({ ...emptyTaste(), sum: Array(128).fill(1), total: 1, count: 1, mass: 1 })
+  await env.DB.batch([
+    sql(env, 'INSERT INTO profiles(id,recovery,preferences,next_due,active) VALUES(?,?,?,0,?)',
+      profile, profile, JSON.stringify(defaults), 'published'),
+    sql(env, `INSERT INTO movies(id,tmdb,data,expires)
+      SELECT value->>'$.id',value->>'$.tmdb',value,? FROM json_each(?)`, now + day,
+      JSON.stringify([...films, candidate])),
+    sql(env, `INSERT INTO contributions(profile,id,score,movie)
+      SELECT ?,value->>'$.id',9,value FROM json_each(?)`, profile, JSON.stringify(films)),
+    sql(env, `INSERT INTO jobs(id,profile,revision,phase,owner,lease,taste,cursor,candidates)
+      VALUES(?,?,0,'score',?,?,?,'180',?)`, payload.job, profile, payload.owner, now + day, oldTaste, ids),
+  ])
+  const calls: number[] = []
+  const bindings = {
+    ...env, FIXTURES: undefined, TMDB_READ_TOKEN: 'unused',
+    AI: {
+      run: async (_: string, { text }: { text: string[] }) => {
+        calls.push(text.length)
+        return { data: text.map(() => Array(EMBED_DIMENSIONS).fill(0.01)) }
+      },
+    } as unknown as Ai,
+  }
+  const checkpoint = () => sql(env, 'SELECT phase,cursor,taste,candidates FROM jobs WHERE id=?', payload.job)
+    .first<Job>()
+  expect(await advance(bindings, payload)).toBe(true)
+  expect(await checkpoint()).toMatchObject({ phase: 'embed', cursor: '', taste: null, candidates: ids })
+  for (let i = 0; i < 9; i++) expect(await advance(bindings, payload)).toBe(true)
+  expect(calls).toEqual([24, 24, 24, 24, 24, 24, 18])
+  const ready = await checkpoint()
+  expect(ready?.phase).toBe('score')
+  expect(JSON.parse(ready?.taste ?? '{}')).toMatchObject({ model: modelKey, count: 161, total: 161 })
+  expect(await advance(bindings, payload)).toBe(true)
+  const batch = await sql(env, "SELECT picks FROM shelves WHERE profile=? AND version=? AND row='_0'",
+    profile, payload.job).first<string>('picks')
+  expect(JSON.parse(batch ?? '{}').items[0].semantic).toBeCloseTo(1)
+  expect(await sql(env, 'SELECT active FROM profiles WHERE id=?', profile).first('active')).toBe('published')
 })
 
 it('rejects invented facts, unquoted claims and missing stretch qualifiers', async () => {
