@@ -1020,3 +1020,294 @@ it('keeps a Stremio database failure separate from a rejected session and recove
   expect(recovered.stremio).toMatchObject({ watched: 2, lastSync: Date.now(), error: null, retryAt: null })
   expect(await current()).toBeNull()
 })
+
+const traktWatch = (imdb: string | null, date = '2026-03-10', tmdb?: number) => ({
+  plays: 2,
+  last_watched_at: `${date}T15:00:00.000Z`,
+  movie: { ids: { imdb, tmdb } },
+})
+
+async function setupTrakt(history = false, withRating = true) {
+  const h = await setup()
+  h.bindings.TRAKT_CLIENT_ID = 'test-client'
+  h.bindings.TRAKT_ENCRYPTION_KEY = 'ab'.repeat(32)
+  const other = fetch
+  const watchedMovies = vi.fn(async () => Response.json([traktWatch('tt0000001')]))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://auth.trakt.tv/oauth/token')
+      return Response.json({
+        access_token: 'access-private',
+        refresh_token: 'refresh-private',
+        created_at: Math.floor(Date.now() / 1000),
+        expires_in: 86400 * 7,
+      })
+    if (url === 'https://auth.trakt.tv/oauth/revoke') return new Response(null, { status: 204 })
+    if (new URL(url).origin !== 'https://api.trakt.tv') return other(url, init)
+    const headers = new Headers(init.headers)
+    if (
+      init.method !== 'GET' ||
+      headers.get('authorization') !== 'Bearer access-private' ||
+      headers.get('trakt-api-key') !== 'test-client' ||
+      headers.get('trakt-api-version') !== '2'
+    )
+      throw new Error('Unexpected Trakt request')
+    if (url === 'https://api.trakt.tv/users/me/watched/movies') return watchedMovies()
+    if (url !== 'https://api.trakt.tv/users/me/ratings/movies?page=1&limit=100') throw Error('Unknown URL')
+    const ratings = withRating
+      ? [
+          {
+            type: 'movie',
+            rated_at: '2025-02-14T20:31:00Z',
+            rating: 8,
+            movie: { ids: { imdb: 'tt0000001' } },
+          },
+        ]
+      : []
+    return Response.json(ratings, {
+      headers: {
+        'X-Pagination-Page': '1',
+        'X-Pagination-Page-Count': String(ratings.length),
+        'X-Pagination-Item-Count': String(ratings.length),
+        'X-Pagination-Limit': '100',
+      },
+    })
+  })
+  const { url } = (await (await h.api('trakt/connect', history ? { history } : {})).json()) as { url: string }
+  const state = new URL(url).searchParams.get('state')
+  expect((await h.status()).traktHistory.enabled).toBe(false)
+  const callback = await h.api(`trakt/callback?code=c&state=${state}`)
+  expect(callback.headers.get('Location')).toBe('/configure?trakt=connected')
+  return { ...h, watchedMovies }
+}
+
+it('separates the Trakt connection check from completed syncs, retained watches and incomplete data', async () => {
+  const h = await setupTrakt(true, false)
+  const first = await h.finish()
+  expect(first.traktRatings).toEqual({ total: 0, lastSync: Date.now(), syncing: false })
+  expect(first.traktHistory).toMatchObject({ total: 1, watched: 1, lastSync: Date.now() })
+  await h.tick(1)
+  h.watchedMovies.mockResolvedValueOnce(Response.json([], { headers: { 'X-Pagination-Item-Count': '2' } }))
+  const test = await h.api('trakt/test', {})
+  expect(test.status).toBe(200)
+  expect(test.headers.get('Cache-Control')).toContain('no-store')
+  expect(await test.json()).toMatchObject({ signIn: 'ok', ratings: 'empty', history: 'incomplete' })
+  expect(h.queue).toHaveLength(0)
+  expect(await h.status()).toMatchObject({ traktRatings: first.traktRatings, traktHistory: first.traktHistory })
+
+  h.watchedMovies.mockResolvedValueOnce(Response.json([]))
+  const empty = await h.tick(11)
+  expect(empty.traktHistory).toMatchObject({ total: 0, watched: 1, lastSync: Date.now(), error: null })
+  h.watchedMovies.mockResolvedValueOnce(Response.json([], { headers: { 'X-Pagination-Page-Count': '2' } }))
+  const incomplete = await h.tick(12)
+  expect(incomplete.traktRatings.lastSync).toBe(Date.now())
+  expect(incomplete.traktHistory).toMatchObject({
+    total: 0,
+    watched: 1,
+    lastSync: empty.traktHistory.lastSync,
+    error: expect.stringContaining('incomplete'),
+  })
+})
+
+it('drops test results if the user turns off Trakt history during a check', async () => {
+  const h = await setupTrakt(true)
+  await h.finish()
+  h.watchedMovies.mockImplementationOnce(async () => {
+    await h.api('trakt/history', { enabled: false })
+    return Response.json([traktWatch('tt0000002')])
+  })
+  expect((await h.api('trakt/test', {})).status).toBe(409)
+  expect((await h.status()).traktHistory).toMatchObject({ total: null, watched: 0, lastSync: null })
+})
+
+it('personalizes from Trakt watches without ratings, deduplicates rewatches and matches TMDB-only movies', async () => {
+  const h = await setupTrakt(true, false)
+  h.watchedMovies.mockResolvedValueOnce(
+    Response.json([
+      traktWatch('tt0000001'),
+      traktWatch('tt0000001', '2024-01-10'),
+      traktWatch(null, '2026-03-03', 8000002),
+    ]),
+  )
+  const first = await h.finish()
+  expect(first.traktHistory).toMatchObject({
+    enabled: true,
+    watched: 2,
+    pending: 0,
+    lastSync: Date.now(),
+    error: null,
+  })
+  expect(first.counts.movies).toBe(0)
+  expect(first.sourceError).toBeUndefined()
+  expect(first.nextDue).toBe(Date.now() + day / 2)
+  const filtered = await (await h.api('library?filter=trakt&sort=recent')).json()
+  expect(filtered).toMatchObject({
+    total: 2,
+    items: [
+      {
+        id: 'tt0000001',
+        trakt: true,
+        watched: true,
+        score: null,
+        watchedAt: Date.parse('2026-03-10T15:00:00Z'),
+      },
+      { id: 'tt0000002', trakt: true, watched: true, score: null },
+    ],
+  })
+  const dump = await (await h.api('export')).text()
+  expect(dump + JSON.stringify(first)).not.toMatch(/access-private|refresh-private/)
+  expect(JSON.parse(dump).history).toHaveLength(2)
+  const picks = await h.catalog()
+  expect(picks.length).toBeGreaterThan(0)
+  h.watchedMovies.mockResolvedValueOnce(Response.json([traktWatch(picks[0])]))
+  await h.tick(11)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(1)
+  expect((await h.tick(1)).traktHistory.watched).toBe(3)
+  expect(await h.catalog()).not.toContain(picks[0])
+})
+
+it('keeps ratings-only connections private until opt-in and removes only Trakt watches on opt-out', async () => {
+  const h = await setupTrakt()
+  expect((await h.finish()).counts.scored).toBe(1)
+  expect(h.watchedMovies).not.toHaveBeenCalled()
+  expect((await h.api('trakt/history', { enabled: 'false' })).status).toBe(400)
+  expect((await h.api('trakt/history', { enabled: true })).ok).toBe(true)
+  expect((await h.status()).traktHistory.syncing).toBe(true)
+  h.watchedMovies.mockResolvedValueOnce(
+    Response.json([traktWatch('tt0000001'), traktWatch('tt0000002'), traktWatch('tt0000003')]),
+  )
+  expect((await h.finish()).traktHistory.watched).toBe(3)
+  expect((await h.library()).find((item) => item.id === 'tt0000001')).toMatchObject({
+    score: 8,
+    source: 'trakt',
+    trakt: true,
+  })
+  await h.api('edit', { id: 'tt0000002', watched: true })
+  expect((await h.api('trakt/history', { enabled: false })).ok).toBe(true)
+  expect(await h.finish()).toMatchObject({
+    traktConnected: true,
+    traktHistory: { enabled: false, watched: 0, lastSync: null },
+  })
+  expect(await h.library()).toMatchObject([
+    { id: 'tt0000001', score: 8, trakt: false },
+    { id: 'tt0000002', manualWatched: true, trakt: false },
+  ])
+  await h.tick(12)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(1)
+})
+
+it('keeps prior Trakt history on incomplete data, recovers, and fences a disconnect during a read', async () => {
+  const h = await setupTrakt(true)
+  const saved = (await h.finish()).traktHistory
+  expect(saved.watched).toBe(1)
+  h.watchedMovies.mockResolvedValueOnce(
+    Response.json([traktWatch('tt0000003'), traktWatch('tt0000009', '2026-02-30')]),
+  )
+  const paused = await h.tick(12)
+  expect(paused.traktHistory).toMatchObject({
+    watched: 1,
+    lastSync: saved.lastSync,
+    error: expect.any(String),
+  })
+  expect(paused.sourceError).toBeUndefined()
+  expect((await h.tick(12)).traktHistory.error).toBeNull()
+  h.watchedMovies.mockImplementationOnce(async () => {
+    await h.api('trakt/disconnect', {})
+    return Response.json([traktWatch('tt0000005')])
+  })
+  const off = await h.tick(12)
+  expect(off.traktConnected).toBe(false)
+  expect(off.traktHistory).toMatchObject({ enabled: false, watched: 0, lastSync: null })
+  expect(await h.library()).toMatchObject([{ id: 'tt0000001', score: 8, trakt: false }])
+})
+
+it('keeps the initial ratings import when watch history is enabled before the first refresh runs', async () => {
+  const h = await setupTrakt()
+  expect((await h.api('trakt/history', { enabled: true })).ok).toBe(true)
+  const first = await h.finish()
+  expect(first.counts.scored).toBe(1)
+  expect(first.traktHistory.watched).toBe(1)
+})
+
+it('continues other services while Trakt ratings are throttled and resumes both Trakt reads when due', async () => {
+  const h = await setupTrakt(true)
+  await h.finish()
+  await h.api('stremio/connect', stremioSession)
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  const other = fetch
+  const ratings = vi
+    .fn()
+    .mockReturnValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '7200' } }))
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url.includes('/users/me/ratings/')) return ratings() ?? other(url, init)
+    return other(url, init)
+  })
+  const paused = await h.tick(12)
+  expect(paused.stremio.lastSync).toBe(Date.now())
+  expect(paused.nuvio.lastSync).toBe(Date.now())
+  expect(paused.sourceError).toContain('busy')
+  expect(paused.nextDue).toBe(Date.now() + 7200000)
+  await h.tick(1)
+  expect(ratings).toHaveBeenCalledTimes(1)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(1)
+  const resumed = await h.tick(1)
+  expect(resumed.sourceError).toBeUndefined()
+  expect(resumed.traktHistory.lastSync).toBe(Date.now())
+  expect(ratings).toHaveBeenCalledTimes(2)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(2)
+})
+
+it('honors Trakt throttling across refreshes without blocking Stremio, and keeps watches on revoked access', async () => {
+  const h = await setupTrakt(true)
+  await h.finish()
+  expect((await h.api('stremio/connect', stremioSession)).ok).toBe(true)
+  await h.finish()
+  h.watchedMovies.mockResolvedValueOnce(
+    new Response('private', { status: 429, headers: { 'Retry-After': '86400' } }),
+  )
+  const limited = await h.tick(12)
+  expect(limited.traktHistory.error).toContain('paused')
+  expect(limited.traktHistory.error).not.toContain('private')
+  expect(limited.traktHistory.watched).toBe(1)
+  const next = await h.tick(12)
+  expect(next.stremio.lastSync).toBe(Date.now())
+  expect(h.watchedMovies).toHaveBeenCalledTimes(2)
+  h.watchedMovies.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  const expired = await h.tick(12)
+  expect(expired.traktConnected).toBe(false)
+  expect(expired.traktHistory.error).toContain('Reconnect')
+  expect((await h.library()).find((m) => m.id === 'tt0000001')).toMatchObject({ trakt: true, stremio: true })
+  const { url } = (await (await h.api('trakt/connect', { history: true })).json()) as { url: string }
+  expect((await h.api('trakt/history', { enabled: false })).ok).toBe(true)
+  const callback = await h.api(`trakt/callback?code=c&state=${new URL(url).searchParams.get('state')}`)
+  expect(callback.headers.get('Location')).toBe('/configure?trakt=error')
+  expect((await h.library()).find((m) => m.id === 'tt0000001')).toMatchObject({
+    trakt: false,
+    stremio: true,
+    score: 8,
+  })
+})
+
+it('commits 10,000 Trakt watches together and preserves them when a later import exceeds either limit', async () => {
+  const h = await setupTrakt(true)
+  const rows = Array.from({ length: 10_000 }, (_, i) => traktWatch(`tt${1000001 + i}`))
+  h.watchedMovies.mockResolvedValueOnce(Response.json(rows))
+  const job = h.queue.at(-1) as Payload
+  expect(await advance(h.bindings, job)).toBe(true)
+  expect((await h.status()).traktHistory.syncing).toBe(true)
+  expect(await advance(h.bindings, job)).toBe(true)
+  const saved = (await h.status()).traktHistory
+  expect(saved).toMatchObject({ watched: 10_000, pending: 10_000, error: null, lastSync: Date.now() })
+  for (const oversized of [
+    Response.json([...rows, traktWatch('tt0000002')]),
+    new Response('x'.repeat(4194305)),
+  ]) {
+    h.watchedMovies.mockResolvedValueOnce(oversized)
+    await sql(env, "UPDATE jobs SET phase='trakt' WHERE id=?", job.job).run()
+    expect(await advance(h.bindings, job)).toBe(true)
+    expect((await h.status()).traktHistory).toMatchObject({
+      watched: 10_000,
+      error: expect.stringContaining('exceeds'),
+    })
+  }
+})

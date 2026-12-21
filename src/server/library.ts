@@ -342,6 +342,7 @@ const orders = new Map([
 ])
 const fromNuvio = `EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id AND w.source='nuvio')`
 const fromStremio = `EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id AND w.source='stremio')`
+const fromTrakt = `EXISTS(SELECT 1 FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id AND w.source='trakt')`
 const filters = new Map([
   ['all', visible],
   ['movies', `l.kind='movie' AND ${visible}`],
@@ -351,6 +352,7 @@ const filters = new Map([
   ['letterboxd', 'l.letterboxd=1'],
   ['nuvio', fromNuvio],
   ['stremio', fromStremio],
+  ['trakt', fromTrakt],
 ])
 
 export async function library(env: Env, p: string, url: URL) {
@@ -368,12 +370,12 @@ export async function library(env: Env, p: string, url: URL) {
   // Allow pre-1970 diary dates and preserve null when no date is known.
   const unknownTime = -8640000000000000
   // The count and page share one D1 snapshot. Only allowlisted constants reach
-  // SQL syntax. A single IMDb ID can have multiple watches across both services.
+  // SQL syntax. A single IMDb ID can have multiple watches across services.
   const page = sql(
     env,
     `WITH entries AS (
        SELECT l.id,l.kind,l.source,l.date,l.score,l.hidden,i.watched AS manualWatched,l.letterboxd,i.letterboxd_at AS diaryAt,
-              ${fromNuvio} AS nuvio, ${fromStremio} AS stremio,
+              ${fromNuvio} AS nuvio, ${fromStremio} AS stremio, ${fromTrakt} AS trakt,
               nullif(max(coalesce(i.watched_at,${unknownTime}),coalesce(i.letterboxd_at,${unknownTime}),coalesce((
                 SELECT max(w.watched_at) FROM history_watches w WHERE w.profile=l.profile AND w.id=l.id
               ),${unknownTime})),${unknownTime}) AS watchedAt,
@@ -407,11 +409,17 @@ export async function library(env: Env, p: string, url: URL) {
       ...item,
       watched:
         item.kind === 'movie' &&
-        (item.score !== null || !!item.manualWatched || !!item.nuvio || !!item.stremio || !!item.letterboxd),
+        (item.score !== null ||
+          !!item.manualWatched ||
+          !!item.nuvio ||
+          !!item.stremio ||
+          !!item.trakt ||
+          !!item.letterboxd),
       letterboxd: !!item.letterboxd,
       manualWatched: !!item.manualWatched,
       nuvio: !!item.nuvio,
       stremio: !!item.stremio,
+      trakt: !!item.trakt,
       hidden: !!item.hidden,
       pending: !!item.pending,
     })),

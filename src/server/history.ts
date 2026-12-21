@@ -13,6 +13,8 @@ import {
   StremioError,
 } from '../providers/stremio'
 import nuvioDiagnostics from '../shared/nuvio-diagnostics.json'
+import { readTraktHistory, traktEnabled } from '../providers/trakt'
+import { SourceDelay, SourceUnavailable } from '../providers/reconcile'
 import stremioDiagnostics from '../shared/stremio-diagnostics.json'
 import type { Status } from '../shared/types'
 import { ApiError, check, day, digest, sql, tt, type Job } from './common'
@@ -21,6 +23,7 @@ import { resumeSavedNuvio } from './nuvio-save'
 import { dirty } from './library'
 
 type HistorySource = 'nuvio' | 'stremio'
+type WatchSource = HistorySource | 'trakt'
 const enabled = (env: Env, source: HistorySource) =>
   source === 'nuvio' ? nuvioEnabled(env) : stremioEnabled(env)
 const interval = day / 2
@@ -220,7 +223,7 @@ export function historyStatus(
   }
 }
 
-function eventStatements(env: Env, profile: string, source: HistorySource, events: NuvioEvent[]) {
+function eventStatements(env: Env, profile: string, source: WatchSource, events: NuvioEvent[]) {
   const latest = new Map<string, NuvioEvent>()
   for (const event of events) {
     if (!event.movie) continue
@@ -282,7 +285,7 @@ function eventStatements(env: Env, profile: string, source: HistorySource, event
   return { writes, writeCost: latest.size * 7 }
 }
 
-function resolveUnmatched(env: Env, profile: string, keys: string[], source?: HistorySource) {
+function resolveUnmatched(env: Env, profile: string, keys: string[], source?: WatchSource) {
   return sql(
     env,
     `UPDATE history_watches AS w SET id=m.id FROM movies m
@@ -509,6 +512,70 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
   }
 }
 
+// Trakt shares its grant and rate limit with ratings. Like other history
+// stages, the job commits these writes and its checkpoint under one guard.
+export async function traktHistory(env: Env, profile: string) {
+  if (!traktEnabled(env)) return {}
+  let snapshot: Awaited<ReturnType<typeof readTraktHistory>>
+  try {
+    snapshot = await readTraktHistory(env, profile)
+    if (!snapshot) return {}
+  } catch (error) {
+    const reason = error instanceof SourceUnavailable ? error.reason : null
+    const message =
+      reason === 'credentials'
+        ? 'Reconnect Trakt to resume sync. Saved watches are preserved.'
+        : reason === 'size'
+          ? 'Trakt history exceeds 10,000 movies or 4 MiB. Saved watches are preserved.'
+          : reason === 'incomplete'
+            ? 'Trakt returned incomplete watch history. Saved watches are preserved. ReelFern will retry automatically.'
+            : 'Trakt history sync paused. Saved watches are preserved. ReelFern will retry automatically.'
+    const resume = error instanceof SourceDelay ? Date.now() + error.retryAfter : 0
+    return {
+      writes: [
+        sql(
+          env,
+          `UPDATE source_accounts SET history_error=?,resume_at=max(resume_at,?),
+           tokens=CASE WHEN ? THEN NULL ELSE tokens END WHERE profile=?`,
+          message,
+          resume,
+          Number(reason === 'credentials'),
+          profile,
+        ),
+      ],
+    }
+  }
+
+  // The endpoint sends the entire library each time. Only reserve writes
+  // for changed watches. Missing titles are not explicit unwatch events.
+  const { watches, total } = snapshot
+  const saved = await sql(
+    env,
+    "SELECT content_id,watched_at FROM history_watches WHERE profile=? AND source='trakt'",
+    profile,
+  ).all<{ content_id: string; watched_at: number }>()
+  for (const row of saved.results) {
+    if (watches.get(row.content_id) === row.watched_at) watches.delete(row.content_id)
+  }
+  const events = Array.from(watches, ([contentId, watchedAt]) => ({
+    contentId,
+    watchedAt,
+    movie: true,
+    deleted: false,
+  }))
+  const result = eventStatements(env, profile, 'trakt', events)
+  result.writes.push(
+    sql(
+      env,
+      'UPDATE source_accounts SET history_synced_at=?,history_total=?,history_error=NULL WHERE profile=?',
+      Date.now(),
+      total,
+      profile,
+    ),
+  )
+  return result
+}
+
 // Resolve cached aliases in bounded groups. Candidate lookups can supply a
 // match for an old watch even when it is outside the personalization window.
 export async function resolveHistory(env: Env, profile: string, next: string) {
@@ -518,7 +585,7 @@ export async function resolveHistory(env: Env, profile: string, next: string) {
      JOIN movies m ON m.tmdb=w.tmdb WHERE w.profile=? AND w.tmdb IS NOT NULL
        AND m.data IS NOT NULL AND w.id IS NOT m.id LIMIT 100`,
     profile,
-  ).all<{ source: HistorySource; content_id: string; tmdb: number; watched_at: number; id: string | null }>()
+  ).all<{ source: WatchSource; content_id: string; tmdb: number; watched_at: number; id: string | null }>()
   if (!rows.results.length) return { phase: next }
   const writes: D1PreparedStatement[] = []
   const corrected = rows.results.filter((row) => row.id !== null)

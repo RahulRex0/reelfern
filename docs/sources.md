@@ -23,7 +23,9 @@ The ZIP can be up to 25 MiB, with up to 16 MiB of relevant CSVs after extraction
 
 ## Watch history
 
-Installing a ReelFern catalog lets a TV read recommendations. To share watched movies in the other direction, connect the account you actually watch with. You can connect one profile per service. Both services are optional and work independently of Letterboxd, IMDb and Trakt.
+Installing a ReelFern catalog lets a TV read recommendations. To share watched movies in the other direction, connect the account you actually watch with. You can connect one profile per service. For [Trakt watch history](#optional-trakt-sign-in), use the separate option under **Ratings → Trakt**.
+
+### Connect Nuvio or Stremio
 
 1. Open **Ratings** in your existing ReelFern profile. Choose **Nuvio** or **Stremio**.
 2. Sign in with **Use Stremio Link** for Facebook or an existing Stremio sign-in. You can also use a Stremio or Nuvio email and password. Your browser sends credentials directly to the provider. The profile chooser expires after five minutes.
@@ -37,7 +39,7 @@ Installing a ReelFern catalog lets a TV read recommendations. To share watched m
 
 The add-on cannot see activity kept only on a device. Bookmarks and partial playback alone do not count. Both connectors use movie records only. Series and episodes stay out of the model. ReelFern can exclude movies by IMDb ID, and by a TMDB movie ID once it maps to an IMDb ID. Other ID formats can remain unmatched. An IMDb ID can be excluded while the title still lacks details. Some older watches may never need a metadata lookup.
 
-The [ranking model](engine.md#how-watch-history-influences-a-pick) uses up to 40 distinct recent matched watches without a rating or hidden flag. An explicit score always wins for that movie. A movie watched in both services counts once in the model even though both services include it in their individual counts. Marking a movie watched manually excludes it without adding an inferred preference.
+The [ranking model](engine.md#how-watch-history-influences-a-pick) uses up to 40 distinct recent matched watches without a rating or hidden flag. An explicit score always wins for that movie. When several sources report the same movie, only the latest watch counts in the model. Each service still includes the movie in its own count. Marking a movie watched manually excludes it without adding an inferred preference.
 
 ### Check saved add-ons
 
@@ -110,28 +112,46 @@ IMDb's [conditions of use](https://www.imdb.com/conditions/) require written con
 
 ReelFern uses Trakt but is not endorsed or certified by Trakt.
 
-The connector is off unless both operator credentials are present. Local fixture mode always disables it. Core setup, personal exports, manual ratings and catalogs work without Trakt. The connector requests the signed-in user's movie ratings using [Trakt's authenticated user ratings endpoint](https://github.com/trakt/trakt-api/blob/8c538f69119d338abfed8488bad092996db50424/projects/api/src/contracts/users/subroutes/ratings.ts). It never sends ratings, watch events or recommendations to Trakt.
+Save your recovery key and choose **I’ve saved my key** if prompted. Open **Ratings → Trakt** and choose **Connect Trakt** to sync your movie ratings. Sign in on Trakt and approve access. ReelFern never sends ratings, watch events or recommendations to Trakt.
 
-To enable this on an existing, verified Free deployment, first review the [API Use Policy](https://developer.trakt.tv/docs/api-use-policy) and [registration guide](https://developer.trakt.tv/docs/create-an-app). Register a **Standard** application for user sign-in. For the redirect URI, append `/api/trakt/callback` to the public HTTPS origin of your own deployment. Provide the project's privacy notice and attribution. The operator should obtain production sign-in access before inviting other users. Never select Premium.
+Watch history is off by default, including for existing connections. Check **Include movie watch history** before connecting or choose **Enable watch history** later under **Ratings → Trakt**. ReelFern can then skip movies you’ve already watched and use recent unrated watches to [personalize your rows](engine.md#how-watch-history-influences-a-pick). Check the last sync and watched count on the same screen. To see matched movies, filter your library by **Trakt watches**.
+
+After connecting, choose **Test Trakt connection** to check sign-in, the first page of movie ratings and, if enabled, the full watched movies response. You can test once a minute unless Trakt asks ReelFern to wait longer. The test leaves your library and sync times unchanged. A successful first page confirms access. The last ratings sync time advances only when ReelFern accepts all pages.
+
+Ratings and history show their last successful sync separately. An empty history means Trakt returned no watched movies at that sync. Previously saved watches stay in ReelFern. An incomplete response leaves the previous count and time intact.
+
+**Turn off watch history** removes Trakt watches from ReelFern and leaves ratings sync on. **Disconnect Trakt** stops both syncs and removes Trakt watches and local credentials. Either way, imported Trakt ratings and data from other sources stay in your library.
+
+### Enable Trakt on your Worker
+
+Apply [migration 0024](../migrations/0024_trakt_history.sql) with the other D1 migrations before deploying the updated Worker. Ratings and watch history use the same Trakt client ID and encryption key. If you already configured Trakt, keep those credentials. Trakt works independently of `HISTORY_ENCRYPTION_KEY`. Local fixture mode always disables Trakt.
+
+Review the [API Use Policy](https://developer.trakt.tv/docs/api-use-policy) and [registration guide](https://developer.trakt.tv/docs/create-an-app). Start with a **Development** app for testing. Set the redirect URI to the exact HTTPS origin of your deployment followed by `/api/trakt/callback`. Use the same host when you open ReelFern. A second hostname requires its own registered callback.
+
+For public sign-in, request **Production** access with user authentication, the project's privacy notice and attribution. Use the Production app’s separate client ID on the public Worker. Public-data-only access cannot sign users in. ReelFern uses PKCE and needs no client secret or Premium subscription.
 
 From the checkout, verify the Wrangler account and Worker name before setting the operator credentials.
 
 ```sh
 npx wrangler whoami
-npx wrangler secret put TRAKT_CLIENT_ID
-openssl rand -hex 32 | npx wrangler secret put TRAKT_ENCRYPTION_KEY
+npx wrangler secret put TRAKT_CLIENT_ID --config wrangler.live.jsonc
+openssl rand -hex 32 | npx wrangler secret put TRAKT_ENCRYPTION_KEY --config wrangler.live.jsonc
 ```
 
-The second command prompts for the registered client ID. The third sends a randomly generated encryption key directly to Wrangler. Run it once. Changing that key requires every connected profile to reconnect. For disaster recovery, a 64-character hex secret generated and saved in a password manager can instead be entered at the hidden prompt from `npx wrangler secret put TRAKT_ENCRYPTION_KEY`. Never put credentials in source, a shell command argument or a shared chat.
+The second command prompts for the registered client ID. The third sends a randomly generated encryption key directly to Wrangler. Run it once. Changing that key requires every connected profile to reconnect. For disaster recovery, a 64-character hex secret generated and saved in a password manager can instead be entered at the hidden prompt from `npx wrangler secret put TRAKT_ENCRYPTION_KEY --config wrangler.live.jsonc`. Never put credentials in source, a shell command argument or a shared chat.
 
 The [PKCE flow](https://developer.trakt.tv/docs/pkce) uses a fresh S256 challenge. OAuth state expires after ten minutes, belongs to the signed-in profile and can be consumed once. The verifier and tokens are encrypted with AES-256-GCM using per-record random nonces and profile-specific authenticated data. A D1 lease protects [single-use token rotation](https://developer.trakt.tv/docs/authentication-oauth). Revoked credentials require a new sign-in. Disconnect immediately clears local credentials and staged pages, then attempts server-side token revocation. If that fails, remove ReelFern in Trakt settings. Disconnect keeps previously imported personal ratings. Deleting the profile removes all local source data and credentials through D1 cascades. You may also remove the app in Trakt settings.
 
 ### Trakt sync behavior
 
-Connection queues a refresh. The scheduler checks connected profiles every 12 hours by default. A manual refresh is rate limited. The source adapter reads one page at a time, requesting 100 movie ratings and checking the actual [pagination headers](https://developer.trakt.tv/docs/pagination). The free deployment currently accepts a complete snapshot of up to 4,000 ratings. Oversize snapshots, missing IMDb IDs, invalid dates or scores, changed totals, duplicate titles, repeated cursors, empty results and private profiles leave the previous library intact.
+Connecting queues a refresh. ReelFern checks ratings and any enabled watch history about every 12 hours. **Refresh** requests an earlier check with a five-minute cooldown.
+
+**Watch history.** ReelFern reads the full [watched movies](https://github.com/trakt/trakt-api/blob/8c538f69119d338abfed8488bad092996db50424/projects/api/src/contracts/users/subroutes/watched.ts) response from `/users/me/watched/movies`, up to 10,000 entries and 4 MiB. For movies with a positive play count, it saves the latest watch time by IMDb ID, falling back to a TMDB movie ID. A movie can be watched without a rating. If a movie disappears from a later response, ReelFern keeps the earlier watch. To clear imported Trakt watches, turn off history.
+
+**Ratings.** ReelFern requests 100 [movie ratings](https://github.com/trakt/trakt-api/blob/8c538f69119d338abfed8488bad092996db50424/projects/api/src/contracts/users/subroutes/ratings.ts) per page and checks the actual [pagination headers](https://developer.trakt.tv/docs/pagination). ReelFern accepts a complete snapshot of up to 4,000 ratings. An account with no ratings can still sync watch history. Oversize snapshots, missing IMDb IDs, invalid dates or scores, changed totals, duplicate titles, repeated cursors, empty results and private profiles leave previous ratings intact.
 
 D1 records the page and next cursor together. The final transaction verifies the distinct title count before applying edits and additions. It stores missing IDs for review, in groups of up to 50. Only confirmed IDs whose previous score and date still match can be removed. Approval removes the missing source's rating only. The library counts one score per movie, preferring a manual override, then the IMDb CSV, an authorized IMDb feed if one becomes available, Trakt and finally Letterboxd.
 
-[Provider throttling](https://developer.trakt.tv/docs/rate-limits) pauses requests for at least the supplied retry interval. Network errors and missing retry headers use exponential backoff with jitter and at most three retries per page. A profile edit or disconnect invalidates in-flight writes. Sync errors never include provider bodies or credentials.
+[Provider throttling](https://developer.trakt.tv/docs/rate-limits) pauses requests for at least the supplied retry interval. The pause covers both Trakt ratings and watch history. If Nuvio or Stremio is linked, ReelFern continues their syncs and starts a fresh ratings snapshot on a later check. Otherwise a delayed ratings page can retry up to three times with exponential backoff and jitter. A profile edit or disconnect invalidates in-flight writes. Sync errors never include provider bodies or credentials.
 
-The generic `RatingsProvider` interface is in `src/providers/reconcile.ts`. No live IMDb adapter is registered. Run `npm test -- tests/sources.test.ts` for local Workers/D1 checks using simulated IMDb and Trakt responses. These tests do not verify an actual OAuth grant or contact either provider.
+The generic `RatingsProvider` interface is in `src/providers/reconcile.ts`. No live IMDb adapter is registered. Run `npm test -- tests/sources.test.ts tests/history-sync.test.ts` for local Workers/D1 checks using simulated provider responses. These tests do not verify an actual OAuth grant or contact the providers.

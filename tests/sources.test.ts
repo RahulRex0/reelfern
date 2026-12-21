@@ -11,7 +11,8 @@ import {
   type RatingsPage,
 } from '../src/providers/reconcile'
 import { sourceApi, sourceStatus, syncPage } from '../src/providers/sources'
-import type { Rating } from '../src/shared/types'
+import { readTraktHistory } from '../src/providers/trakt'
+import type { Rating, TraktCheck } from '../src/shared/types'
 
 const profile = 'person'
 const db = env.DB
@@ -255,6 +256,142 @@ const connect = async () => {
   return { url, state }
 }
 
+describe('Trakt connection test', () => {
+  const check = () => submit('/api/trakt/test', {}, enabled)
+  const setup = async (watchHistory = false) => {
+    const net = vi.fn<(url: string, init: RequestInit) => Promise<Response>>().mockResolvedValueOnce(token(1))
+    vi.stubGlobal('fetch', net)
+    await connect()
+    if (watchHistory) expect((await submit('/api/trakt/history', { enabled: true }, enabled)).ok).toBe(true)
+    return net.mockClear()
+  }
+  const result = async () => {
+    const response = await check()
+    expect(response.status).toBe(200)
+    const body = await response.text()
+    expect(body).not.toMatch(/private|test-client|tt\d{7}/)
+    return JSON.parse(body) as TraktCheck
+  }
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('rejects disabled, disconnected and paused checks before contacting Trakt', async () => {
+    const net = vi.fn().mockResolvedValueOnce(token(1))
+    vi.stubGlobal('fetch', net)
+    expect((await submit('/api/trakt/test')).status).toBe(503)
+    expect((await check()).status).toBe(409)
+    expect(net).not.toHaveBeenCalled()
+    await connect()
+    await db
+      .prepare('UPDATE source_accounts SET resume_at=? WHERE profile=?')
+      .bind(Date.now() + day, profile)
+      .run()
+    expect((await check()).status).toBe(429)
+    expect(net).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks only the first ratings page without importing or reading watches, once per minute', async () => {
+    const net = await setup()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const before = await sourceStatus(enabled, profile)
+    net.mockResolvedValueOnce(list(1, 2)).mockResolvedValueOnce(list(1))
+    expect(await result()).toMatchObject({
+      signIn: 'ok',
+      ratings: 'ok',
+      history: 'off',
+      checkedAt: now,
+      retryAt: now + 60_000,
+    })
+    expect(net).toHaveBeenCalledTimes(1)
+    const [url, init] = net.mock.calls[0]
+    expect(url).toBe('https://api.trakt.tv/users/me/ratings/movies?page=1&limit=100')
+    expect(init.method).toBe('GET')
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer access-private-1')
+    expect(await history()).toEqual([])
+    expect(await db.prepare('SELECT 1 FROM source_runs').first()).toBeNull()
+    expect((await sourceStatus(enabled, profile)).traktRatings).toEqual(before.traktRatings)
+    clock.mockReturnValue(now + 59_999)
+    expect((await check()).status).toBe(429)
+    expect(net).toHaveBeenCalledTimes(1)
+    clock.mockReturnValue(now + 60_000)
+    expect((await result()).ratings).toBe('ok')
+    expect(net).toHaveBeenCalledTimes(2)
+  })
+
+  it('distinguishes missing pagination headers from an empty library after successful sign-in', async () => {
+    const net = await setup(true)
+    net.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json([]))
+    expect(await result()).toMatchObject({ signIn: 'ok', ratings: 'incomplete', history: 'empty' })
+    expect(net.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.trakt.tv/users/me/ratings/movies?page=1&limit=100',
+      'https://api.trakt.tv/users/me/watched/movies',
+    ])
+    expect((await sourceStatus(enabled, profile)).traktHistory.lastSync).toBeNull()
+  })
+
+  it('rejects ambiguous empty histories and accepts a complete empty response', async () => {
+    const net = await setup(true)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now')
+    const cases: [Record<string, string>, 'empty' | 'incomplete'][] = [
+      [{ 'X-Pagination-Item-Count': '' }, 'incomplete'],
+      [{ 'X-Pagination-Page-Count': 'invalid' }, 'incomplete'],
+      [{ 'X-Pagination-Page': '2' }, 'incomplete'],
+      [{ 'X-Pagination-Page-Count': '0', 'X-Pagination-Item-Count': '0' }, 'empty'],
+    ]
+    for (const [index, [headers, expected]] of cases.entries()) {
+      clock.mockReturnValue(now + index * 60_000)
+      net.mockResolvedValueOnce(list(1)).mockResolvedValueOnce(Response.json([], { headers }))
+      expect((await result()).history).toBe(expected)
+    }
+  })
+
+  it('recognizes confirmed zero ratings and checks opted-in watches without saving them', async () => {
+    const net = await setup(true)
+    const headers = {
+      'X-Pagination-Page': '1',
+      'X-Pagination-Page-Count': '0',
+      'X-Pagination-Item-Count': '0',
+      'X-Pagination-Limit': '100',
+    }
+    const watch = {
+      plays: 1,
+      last_watched_at: '2026-01-01T10:00:00Z',
+      movie: { ids: { imdb: sample(1).id } },
+    }
+    net.mockResolvedValueOnce(Response.json([], { headers })).mockResolvedValueOnce(Response.json([watch]))
+    expect(await result()).toMatchObject({ signIn: 'ok', ratings: 'empty', history: 'ok' })
+    expect((await sourceStatus(enabled, profile)).traktHistory).toMatchObject({ watched: 0, lastSync: null })
+    expect(await db.prepare('SELECT 1 FROM history_watches').first()).toBeNull()
+  })
+
+  it('preserves a longer provider delay for both tests and syncs, skipping the watched request', async () => {
+    const net = await setup(true)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    net.mockResolvedValueOnce(new Response('private', { status: 429, headers: { 'Retry-After': '155' } }))
+    expect(await result()).toMatchObject({
+      signIn: 'unknown',
+      ratings: 'busy',
+      history: 'skipped',
+      retryAt: now + 155_000,
+    })
+    clock.mockReturnValue(now + 61_000)
+    expect((await check()).status).toBe(429)
+    await expect(syncPage(enabled, profile, 'after')).rejects.toMatchObject({ retryAfter: 94_000 })
+    expect(net).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports revoked access without exposing the provider response or reading watches', async () => {
+    const net = await setup(true)
+    net.mockResolvedValueOnce(new Response('private access-private-1', { status: 401 }))
+    expect(await result()).toMatchObject({ signIn: 'reconnect', ratings: 'reconnect', history: 'skipped' })
+    expect(net).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Trakt read-only PKCE', () => {
   it('binds the one-time challenge to the owner, encrypts tokens, rotates before expiry and follows every page', async () => {
     await seed('trakt')
@@ -293,13 +430,20 @@ describe('Trakt read-only PKCE', () => {
     expect(initial).toBeTruthy()
     expect(initial).not.toContain('private')
     await createJob('fresh')
+    const before = (await sourceStatus(enabled, profile)).traktRatings
+    expect(before).toMatchObject({ lastSync: null, total: null })
     expect(await syncPage(enabled, profile, 'fresh')).toBe(false)
+    expect((await sourceStatus(enabled, profile)).traktRatings).toEqual(before)
     expect(JSON.parse(String(net.mock.calls[1][1].body))).toMatchObject({
       refresh_token: 'refresh-private-1',
       grant_type: 'refresh_token',
     })
     expect(await encrypted()).not.toBe(initial)
     expect(await syncPage(enabled, profile, 'fresh')).toBe(true)
+    expect((await sourceStatus(enabled, profile)).traktRatings).toMatchObject({
+      lastSync: expect.any(Number),
+      total: 2,
+    })
     expect(await syncPage(enabled, profile, 'fresh')).toBe(true)
     expect(net).toHaveBeenCalledTimes(4)
     for (let i = 1; i <= 2; i++) {
@@ -330,6 +474,26 @@ describe('Trakt read-only PKCE', () => {
     expect(await syncPage(enabled, profile, 'fresh')).toBe(true)
     expect(net).toHaveBeenCalledTimes(5)
     expect(await history()).toHaveLength(3)
+  })
+
+  it('keeps a renewed ratings grant but skips the watched request when consent changes during renewal', async () => {
+    const net = vi
+      .fn()
+      .mockResolvedValueOnce(token(1, 5))
+      .mockImplementationOnce(async () => {
+        await submit('/api/trakt/history', { enabled: false }, enabled)
+        return token(2)
+      })
+      .mockResolvedValueOnce(list(1))
+    vi.stubGlobal('fetch', net)
+    await connect()
+    await submit('/api/trakt/history', { enabled: true }, enabled)
+    expect(await readTraktHistory(enabled, profile)).toBeNull()
+    expect(net).toHaveBeenCalledTimes(2)
+    await createJob('renewed')
+    expect(await syncPage(enabled, profile, 'renewed')).toBe(true)
+    expect(new Headers(net.mock.calls[2][1].headers).get('authorization')).toBe('Bearer access-private-2')
+    expect(await history()).toHaveLength(1)
   })
 
   it('honors provider throttling without allowing another job to bypass Retry-After', async () => {
@@ -373,6 +537,7 @@ describe('Trakt read-only PKCE', () => {
     expect(await syncPage(enabled, profile, 'after')).toBe(false)
     await expect(syncPage(enabled, profile, 'after')).rejects.toBeInstanceOf(SourceDelay)
     expect(await history()).toHaveLength(1)
+    expect((await sourceStatus(enabled, profile)).traktRatings).toMatchObject({ lastSync: null, total: null })
     expect((await sourceStatus(enabled, profile)).sourceError).toContain('budget')
     expect(await db.prepare('SELECT count(*) AS n FROM source_pages').first('n')).toBe(1)
     expect(await db.prepare('SELECT 1 FROM source_removals').first()).toBeNull()
@@ -422,12 +587,23 @@ describe('Trakt read-only PKCE', () => {
   })
 
   it('rejects incomplete pagination headers and keeps previous ratings', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(token(1)).mockResolvedValueOnce(Response.json([])))
-    await seed('trakt')
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(token(1))
+        .mockResolvedValueOnce(list(1))
+        .mockResolvedValueOnce(Response.json([])),
+    )
     await connect()
     expect(await syncPage(enabled, profile, 'after')).toBe(true)
+    const previous = (await sourceStatus(enabled, profile)).traktRatings
+    expect(previous).toMatchObject({ lastSync: expect.any(Number), total: 1 })
+    await createJob('incomplete')
+    expect(await syncPage(enabled, profile, 'incomplete')).toBe(true)
     expect((await sourceStatus(enabled, profile)).sourceError).toContain('incomplete')
-    expect(await history()).toEqual([{ id: sample(1).id, score: 3 }])
+    expect((await sourceStatus(enabled, profile)).traktRatings).toEqual(previous)
+    expect(await history()).toEqual([{ id: sample(2).id, score: 8 }])
   })
 
   it('cannot reconnect from a stale callback or publish a page after disconnect', async () => {
