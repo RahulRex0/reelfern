@@ -20,6 +20,7 @@ export type Profile = {
   semantic?: number
   nuvio?: number
   stremio?: number
+  trakt_history?: number
   has_contrib?: number
   has_library?: number
   id: string

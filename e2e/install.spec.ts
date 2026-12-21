@@ -50,6 +50,7 @@ async function installPage(page: Page, loading = false) {
     stremio: history,
     traktEnabled: false,
     traktConnected: false,
+    traktHistory: { ...history },
     removals: [],
     hasLink: true,
     linkFingerprint,
@@ -325,6 +326,12 @@ test('Install nudges discovery profiles without ratings or history sync and deep
   await button(page, 'Install').click()
   await banner.getByRole('button', { name: 'Connect Nuvio' }).click()
   await expect(button(page, 'Nuvio')).toHaveAttribute('aria-pressed', 'true')
+
+  status.traktEnabled = true
+  await returning(page)
+  await button(page, 'Install').click()
+  await banner.getByRole('button', { name: 'Connect Trakt' }).click()
+  await expect(button(page, 'Trakt')).toHaveAttribute('aria-pressed', 'true')
 
   // Deep-link to quick movie rating and focus its heading.
   await button(page, 'Install').click()

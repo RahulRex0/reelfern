@@ -1,4 +1,6 @@
 import { SourceDelay, SourceUnavailable, type RatingsPage } from './reconcile'
+import { check, sql, tt } from '../server/common'
+import { validTmdbId } from './tmdb'
 
 const oauth = 'https://auth.trakt.tv/oauth/'
 const ratingsUrl = 'https://api.trakt.tv/users/me/ratings/movies'
@@ -58,6 +60,7 @@ async function open(config: Settings, owner: string, value: string) {
 
 async function request(config: Settings, url: string, params?: Record<string, string>, access?: string) {
   const headers = new Headers({
+    'User-Agent': 'ReelFern/1.0.0',
     'trakt-api-key': config.client,
     'trakt-api-version': '2',
     'content-type': 'application/json',
@@ -81,10 +84,15 @@ async function request(config: Settings, url: string, params?: Record<string, st
   return result
 }
 
-async function boundedJson(response: Response, limit: number): Promise<unknown> {
-  if (!response.body || Number(response.headers.get('content-length')) > limit) {
-    await response.body?.cancel()
-    throw new SourceUnavailable('incomplete')
+async function boundedJson(
+  response: Response,
+  limit: number,
+  oversized: 'incomplete' | 'size' = 'incomplete',
+): Promise<unknown> {
+  if (!response.body) throw new SourceUnavailable('incomplete')
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body.cancel()
+    throw new SourceUnavailable(oversized)
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -96,7 +104,7 @@ async function boundedJson(response: Response, limit: number): Promise<unknown> 
     bytes += chunk.value.byteLength
     if (bytes > limit) {
       await reader.cancel()
-      throw new SourceUnavailable('incomplete')
+      throw new SourceUnavailable(oversized)
     }
     text += decoder.decode(chunk.value, { stream: true })
   }
@@ -132,7 +140,7 @@ async function exchange(config: Settings, callback: string, grant: Record<string
   return { access: access_token, refresh: refresh_token, expires: (created_at + expires_in) * 1000, callback }
 }
 
-export async function beginTrakt(env: Env, profile: string, origin: string) {
+export async function beginTrakt(env: Env, profile: string, origin: string, history = false) {
   const config = await settings(env)
   const callback = `${origin}/api/trakt/callback`
   const state = random()
@@ -145,17 +153,23 @@ export async function beginTrakt(env: Env, profile: string, origin: string) {
     code_challenge_method: 'S256',
     code_challenge: await hash(verifier),
   })
-  await env.DB.prepare(`INSERT INTO source_accounts(profile,state_hash,verifier,state_until,callback) VALUES(?,?,?,?,?)
+  // A cancelled authorization must not change the scope of an existing connection.
+  const result =
+    await env.DB.prepare(`INSERT INTO source_accounts(profile,state_hash,verifier,state_until,callback,pending_history)
+    VALUES(?,?,?,?,?,?)
     ON CONFLICT(profile) DO UPDATE SET state_hash=excluded.state_hash,verifier=excluded.verifier,
-    state_until=excluded.state_until,callback=excluded.callback,exchanging=0`)
-    .bind(
-      profile,
-      await hash(state),
-      await seal(config, `verifier:${profile}`, verifier),
-      Date.now() + 600_000,
-      callback,
-    )
-    .run()
+    state_until=excluded.state_until,callback=excluded.callback,pending_history=excluded.pending_history,exchanging=0
+    WHERE trakt_history=0 OR excluded.pending_history=1`)
+      .bind(
+        profile,
+        await hash(state),
+        await seal(config, `verifier:${profile}`, verifier),
+        Date.now() + 600_000,
+        callback,
+        Number(history),
+      )
+      .run()
+  check(result.meta.changes, 'Turn off Trakt watch history before connecting ratings only.', 409)
   return `${oauth}authorize?${params}`
 }
 
@@ -180,6 +194,7 @@ export async function finishTrakt(env: Env, profile: string, url: URL) {
   })
   const result = await env.DB.batch([
     env.DB.prepare(`UPDATE source_accounts SET tokens=?,verifier=NULL,state_hash=NULL,callback=NULL,state_until=NULL,
+      trakt_history=pending_history,pending_history=0,history_error=NULL,
       exchanging=0,error=NULL,resume_at=0,refreshing_until=0 WHERE profile=? AND state_hash=? AND exchanging=1`).bind(
       await seal(config, `tokens:${profile}`, JSON.stringify(tokens)),
       profile,
@@ -200,7 +215,9 @@ export async function disconnectTrakt(env: Env, profile: string) {
   const result = await env.DB.batch([
     env.DB.prepare('SELECT tokens FROM source_accounts WHERE profile=?').bind(profile),
     env.DB.prepare(`UPDATE source_accounts SET tokens=NULL,state_hash=NULL,verifier=NULL,callback=NULL,state_until=NULL,
+      trakt_history=0,pending_history=0,history_synced_at=NULL,history_error=NULL,
       exchanging=0,refreshing_until=0,resume_at=0,error=NULL WHERE profile=?`).bind(profile),
+    env.DB.prepare("DELETE FROM history_watches WHERE profile=? AND source='trakt'").bind(profile),
     env.DB.prepare("DELETE FROM source_runs WHERE profile=? AND source='trakt'").bind(profile),
     env.DB.prepare(
       'UPDATE profiles SET revision=revision+1,next_due=0,retry_at=NULL,error=NULL WHERE id=?',
@@ -218,11 +235,7 @@ export async function disconnectTrakt(env: Env, profile: string) {
   }
 }
 
-async function accessToken(env: Env, profile: string, config: Settings) {
-  const encrypted = await env.DB.prepare('SELECT tokens FROM source_accounts WHERE profile=?')
-    .bind(profile)
-    .first<string>('tokens')
-  if (!encrypted) throw new SourceUnavailable('credentials')
+async function accessToken(env: Env, profile: string, config: Settings, encrypted: string) {
   let tokens: Tokens
   try {
     tokens = JSON.parse(await open(config, `tokens:${profile}`, encrypted)) as Tokens
@@ -259,14 +272,20 @@ interface TraktItem {
 
 export async function readTrakt(env: Env, profile: string, cursor: string | null): Promise<RatingsPage> {
   const config = await settings(env)
+  const encrypted = await sql(
+    env,
+    'SELECT tokens FROM source_accounts WHERE profile=?',
+    profile,
+  ).first<string>('tokens')
+  if (!encrypted) throw new SourceUnavailable('credentials')
   const page = Number(cursor ?? '1')
   const response = await request(
     config,
     `${ratingsUrl}?page=${page}&limit=100`,
     undefined,
-    await accessToken(env, profile, config),
+    await accessToken(env, profile, config, encrypted),
   )
-  const number = (key: string) => Number(response.headers.get(`X-Pagination-${key}`))
+  const number = (key: string) => Number(response.headers.get(`X-Pagination-${key}`) || NaN)
   const total = number('Item-Count')
   const pages = number('Page-Count')
   const limit = number('Limit')
@@ -277,8 +296,9 @@ export async function readTrakt(env: Env, profile: string, cursor: string | null
     limit > 100 ||
     !Number.isInteger(limit) ||
     page !== number('Page') ||
-    page > pages ||
-    pages !== Math.ceil(total / limit) ||
+    (total === 0
+      ? page !== 1 || ![0, 1].includes(pages)
+      : page > pages || pages !== Math.ceil(total / limit)) ||
     rows.length !== Math.min(limit, total - (page - 1) * limit)
   )
     throw new SourceUnavailable('incomplete')
@@ -297,4 +317,72 @@ export async function readTrakt(env: Env, profile: string, cursor: string | null
       return { id, score: row.rating, date: row.rated_at.slice(0, 10), kind: 'movie' }
     }),
   }
+}
+
+interface WatchedMovie {
+  plays: number
+  last_watched_at: string
+  movie?: { ids?: { imdb?: string | null; tmdb?: number | null; trakt?: number } }
+}
+
+// The full watched endpoint returns one entry per movie. The paginated
+// minimal variant omits the external IDs needed for library matching.
+export async function readTraktHistory(env: Env, profile: string) {
+  // Read consent and the grant together so a new ratings-only grant cannot
+  // be picked up by a history job started under the old connection.
+  const config = await settings(env)
+  const encrypted = await sql(
+    env,
+    'SELECT tokens FROM source_accounts WHERE profile=? AND trakt_history=1 AND resume_at<=?',
+    profile,
+    Date.now(),
+  ).first<string>('tokens')
+  if (!encrypted) return null
+  const response = await request(
+    config,
+    'https://api.trakt.tv/users/me/watched/movies',
+    undefined,
+    await accessToken(env, profile, config, encrypted),
+  )
+  const rows = (await boundedJson(response, 4 * 1024 * 1024, 'size')) as WatchedMovie[]
+  const total = response.headers.get('X-Pagination-Item-Count')
+  if (
+    !Array.isArray(rows) ||
+    response.status !== 200 ||
+    Number(response.headers.get('X-Pagination-Page-Count')) > 1 ||
+    (total !== null && Number(total) !== rows.length)
+  )
+    throw new SourceUnavailable('incomplete')
+  if (rows.length > 10_000) throw new SourceUnavailable('size')
+  const watches = new Map<string, number>()
+  for (const row of rows) {
+    const ids = row?.movie?.ids
+    const date = row?.last_watched_at
+    const watchedAt = Date.parse(date)
+    if (
+      !ids ||
+      !Number.isSafeInteger(row.plays) ||
+      row.plays < 1 ||
+      typeof date !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(date) ||
+      !Number.isFinite(watchedAt) ||
+      new Date(watchedAt).toISOString().slice(0, 10) !== date.slice(0, 10)
+    )
+      throw new SourceUnavailable('incomplete')
+    const contentId =
+      typeof ids.imdb === 'string' && tt.test(ids.imdb)
+        ? ids.imdb
+        : validTmdbId(ids.tmdb)
+          ? `tmdb:${ids.tmdb}`
+          : null
+    if (!contentId) {
+      // Some Trakt titles have no external IDs yet. Recheck on the next sync.
+      if (ids.imdb == null && ids.tmdb == null && Number.isSafeInteger(ids.trakt) && Number(ids.trakt) > 0)
+        continue
+      throw new SourceUnavailable('incomplete')
+    }
+    const previous = watches.get(contentId)
+    if (previous === undefined || watchedAt > previous) watches.set(contentId, watchedAt)
+  }
+  return watches
 }

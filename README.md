@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>ReelFern • Movie Recommendation Rows</strong><br>
-  Get picks for Stremio and Nuvio from your Letterboxd or IMDb ratings and watch history. When you have both, your ratings take priority.
+  Get picks for Stremio and Nuvio from your Letterboxd, IMDb or Trakt ratings and watch history. When you have both, your ratings take priority.
 </p>
 
 <p align="center">
@@ -44,6 +44,8 @@ ReelFern adds movie recommendations to your TV home screen. Your existing provid
 
 **Use Letterboxd?** On a desktop browser, [export your account](https://letterboxd.com/settings/data/) and choose the ZIP in **Ratings → Letterboxd**. Select ratings, unrated watches or both. You can also add your watchlist and selected lists as TV rows. Select **Match movies**, review the results and import. Repeat with a fresh ZIP for updates.
 
+**Use Trakt?** If your server supports it, open **Ratings → Trakt** and choose **Connect Trakt** to sync movie ratings. To include watched movies, check the watch history option before connecting or turn it on later. [How Trakt sync works](docs/sources.md#optional-trakt-sign-in)
+
 **Prefer watch history?** You can skip ratings. Under **Ratings**, choose **Stremio** or **Nuvio**, sign in and select your TV profile. **Connect & sync** shares a session that can grant access beyond watch history. [Review permissions](docs/sources.md#watch-history) and only connect to an operator you trust.
 
 <details>
@@ -75,7 +77,7 @@ Open **Install** in your [ReelFern dashboard](https://reelfern.me/configure). Wh
 
 Reopen the app on your TV with the same account and profile. Return to **Install** to see delivery progress. **TV link opened** means a client fetched the private manifest. A preview can trigger this step. **Movies delivered** means ReelFern served at least one movie through the current link. Any device using that link can trigger it, even through an automatic load. You can select **Check again** to wait for a fresh delivery. If you're still waiting after a minute, follow the troubleshooting steps in Install.
 
-If you linked a history source, **Install → Check saved add-ons (optional)** lets you [verify the current TV link](docs/sources.md#check-saved-add-ons) in that service’s synced add-on list. Each check needs your permission. Connecting watch history alone never installs ReelFern or checks that list.
+If you linked Stremio or Nuvio, **Install → Check saved add-ons (optional)** lets you [verify the current TV link](docs/sources.md#check-saved-add-ons) in that service’s synced add-on list. Each check needs your permission. Connecting watch history alone never installs ReelFern or checks that list.
 
 Your rows refresh automatically through the same link, even when your computer is off.
 
@@ -130,7 +132,8 @@ Rows normally refresh daily. Connected history is checked about every 12 hours. 
 
 - **Letterboxd** · The ZIP and your review text stay on your device. Matching sends selected movie titles and years to ReelFern for TMDB lookups. Importing saves the chosen ratings, watches and lists. [Details and limits](docs/sources.md#letterboxd)
 - **IMDb files** · Your browser reads the CSV locally and sends validated title IDs, personal scores, dates and title types in batches of up to 40. The raw file stays on your device. Use UTF-8 and keep the `Const`, `Your Rating`, `Date Rated` and `Title Type` headers. Split exports over 10 MiB or 4,000 records and repeat the header in each file.
-- **History** · Your browser sends passwords and any Stremio PIN directly to the provider. **Connect & sync** gives ReelFern a session, which it encrypts in D1. ReelFern reads history without posting changes back. Under **Ratings**, disconnect a service to remove its session and imported watches. [Supported profiles and Stremio Link](docs/sources.md#watch-history)
+- **Trakt** · You sign in on Trakt. ReelFern encrypts the access and refresh tokens in D1 and reads movie ratings and any watch history you opt into. Turning off history clears imported Trakt watches. Disconnecting also removes the tokens. Imported ratings stay in your library.
+- **Stremio and Nuvio** · Your browser sends passwords and any Stremio PIN directly to the provider. **Connect & sync** gives ReelFern a session, which it encrypts in D1. ReelFern reads history without posting changes back. Under **Ratings**, disconnect a service to remove its session and imported watches. [Supported profiles and Stremio Link](docs/sources.md#watch-history)
 - **Storage** · Cloudflare hosts the app. D1 stores profile data, saved rows, job progress and the active TV link. ReelFern stores a hash of your recovery key and uses a secure, HttpOnly cookie for settings. A hash of your IP helps limit repeated sign-in and profile creation attempts. TMDB receives movie IDs and discovery queries and serves poster images.
 - **Setup** · ReelFern records the first time you register, open Install, copy the link, use each Open in app button, request a private manifest and receive a nonempty movie row. It also remembers the first time you left or hid Install while the link was loading. Older profiles can lack these timestamps. A hidden page may simply mean you switched apps.
 - **Recommendation activity** · New profiles record when they first reach one and five distinct rated movies. ReelFern also records the first observed preview build, departure while waiting (including switching apps), and personalized preview, plus whether an install signal preceded it. Popular skips and saved ratings are counted separately. Visible preview cards and successful hides are counted by explanation category. These totals contain no movie IDs or titles. Departures and visibility signals are best-effort.
@@ -286,7 +289,7 @@ read -r WORKER_ORIGIN
 npm run smoke -- "$WORKER_ORIGIN"
 ```
 
-- **Watch history** stays off until you [set the history encryption key](docs/sources.md#enable-history-sync-on-your-worker). [Trakt](docs/sources.md#optional-trakt-sign-in) needs separate credentials.
+- **Stremio and Nuvio history** stays off until you [set the history encryption key](docs/sources.md#enable-history-sync-on-your-worker). [Trakt ratings and watch history](docs/sources.md#enable-trakt-on-your-worker) share a separate client ID and encryption key.
 - **Later releases** use `npm run deploy`. Existing Worker secrets remain in place. Use `REELFERN_AI=off npm run deploy` to deploy without the AI binding. Inspect aggregate counters with `npx tsx scripts/admin.ts --remote`.
 - **Fresh checkout of an existing instance.** Restore the trusted `wrangler.live.jsonc`, or verify the existing UUID with `npx wrangler d1 list` and replace the database placeholder in a private copy of `wrangler.jsonc` named `wrangler.live.jsonc`. Never reinitialize an existing database. Keep live configuration, tokens, links and exports out of Git.
 

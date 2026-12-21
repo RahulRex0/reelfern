@@ -54,6 +54,7 @@ export function hasTasteSignal(status: Status) {
   return (
     status.counts.movies > 0 ||
     status.traktConnected ||
+    status.traktHistory.watched > 0 ||
     Boolean(status.stremio.name || status.nuvio.name) ||
     status.stremio.watched > 0 ||
     status.nuvio.watched > 0
@@ -90,15 +91,14 @@ export function Install() {
   const totalRows = status.preferences.rows.length
   const movies = readyCount > 0
   const showSetupPrompt = needsTasteSetup(status)
-  const historyProviders = [status.stremio.enabled && 'Stremio', status.nuvio.enabled && 'Nuvio'].filter(
-    Boolean,
-  ) as ('Stremio' | 'Nuvio')[]
-  const missingSourceText =
-    historyProviders.length === 2
-      ? 'rated any movies or synced Stremio or Nuvio'
-      : historyProviders.length === 1
-        ? `rated any movies or synced ${historyProviders[0]}`
-        : 'rated any movies'
+  const historyProviders = [
+    status.stremio.enabled && 'Stremio',
+    status.nuvio.enabled && 'Nuvio',
+    status.traktEnabled && 'Trakt',
+  ].filter(Boolean) as ('Stremio' | 'Nuvio' | 'Trakt')[]
+  const missingSourceText = historyProviders.length
+    ? `rated any movies or synced ${new Intl.ListFormat('en', { type: 'disjunction' }).format(historyProviders)}`
+    : 'rated any movies'
   const setupAction = historyProviders.length ? 'add ratings or watch history' : 'add ratings'
   const setupTitle =
     readyCount > 0 && readyCount < totalRows
@@ -127,16 +127,11 @@ export function Install() {
               stays the same if you install now.
             </p>
             <div className="line wrapline setup-nudge-actions">
-              {status.stremio.enabled && (
-                <button type="button" disabled={busy} onClick={() => go('Ratings', { source: 'Stremio' })}>
-                  Connect Stremio
+              {historyProviders.map((source) => (
+                <button key={source} type="button" disabled={busy} onClick={() => go('Ratings', { source })}>
+                  Connect {source}
                 </button>
-              )}
-              {status.nuvio.enabled && (
-                <button type="button" disabled={busy} onClick={() => go('Ratings', { source: 'Nuvio' })}>
-                  Connect Nuvio
-                </button>
-              )}
+              ))}
               <button type="button" disabled={busy} onClick={() => go('Ratings', { focus: 'popular' })}>
                 Rate movies
               </button>

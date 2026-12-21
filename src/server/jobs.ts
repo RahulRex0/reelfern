@@ -22,7 +22,7 @@ import { embeddings, modelKey, tastePage } from './semantic'
 import {explainShelves} from './explanations'
 import { applyRatingCaptions } from './references'
 import { DeferredNuvioSave } from './nuvio-save'
-import { historyPage, resolveHistory } from './history'
+import { historyPage, resolveHistory, traktHistory } from './history'
 import { fixtureMovie } from '../engine/fixtures'
 import { SourceDelay, syncPage } from '../providers/sources'
 import { traktEnabled } from '../providers/trakt'
@@ -99,7 +99,9 @@ export async function dispatch(env: Env, profile: string, sync = false) {
       env,
       `INSERT OR IGNORE INTO jobs(id,profile,revision,phase)
    SELECT ?,id,revision,
-    CASE WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL) THEN 'sync'
+    CASE WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL AND s.resume_at<=?) THEN 'sync'
+         WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL
+           AND s.trakt_history=1 AND s.history_synced_at IS NULL AND s.history_error IS NULL AND s.resume_at<=?) THEN 'trakt'
          WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='nuvio' AND (? OR a.next_sync<=?) AND a.retry_at<=?) THEN 'nuvio'
          WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='stremio' AND (? OR a.next_sync<=?) AND a.retry_at<=?) THEN 'stremio'
          WHEN EXISTS(SELECT 1 FROM items i WHERE i.profile=profiles.id) OR EXISTS(SELECT 1 FROM contributions c WHERE c.profile=profiles.id) THEN 'match'
@@ -107,6 +109,9 @@ export async function dispatch(env: Env, profile: string, sync = false) {
     FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,
       job,
       Number(sync && traktEnabled(env)),
+      now,
+      Number(traktEnabled(env)),
+      now,
       Number(sync),
       now,
       now,
@@ -222,7 +227,9 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
   const ids: number[] = JSON.parse(j.candidates)
   const prefs: Preferences = JSON.parse(p.preferences)
   const writes: D1PreparedStatement[] = []
-  const afterHistory = p.has_library || p.has_contrib ? 'match' : p.nuvio || p.stremio ? 'recent' : 'pool'
+  const hasHistory = p.nuvio || p.stremio || p.trakt_history
+  const afterHistory = p.has_library || p.has_contrib ? 'match' : hasHistory ? 'recent' : 'pool'
+  const afterTrakt = p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : 'match'
   const afterDetails = aiEnabled(env) && p.has_contrib ? 'embed' : 'score'
   const taste: (Taste & { model?: string }) | undefined =
     j.taste && (j.phase === 'taste' || j.phase === 'score') ? JSON.parse(j.taste) : undefined
@@ -238,10 +245,12 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       return {
         // syncPage may just have added the profile's first ratings. The
         // library flags were read before that write and cannot skip matching.
-        phase: p.nuvio ? 'nuvio' : p.stremio ? 'stremio' : 'match',
+        phase: p.trakt_history ? 'trakt' : afterTrakt,
         external: traktEnabled(env),
       }
     }
+    case 'trakt':
+      return { ...(await traktHistory(env, p.id)), phase: afterTrakt, external: true }
     case 'nuvio':
       return { ...(await historyPage(env, j, 'nuvio', p.stremio ? 'stremio' : afterHistory)), external: true }
     case 'stremio':
@@ -274,7 +283,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
     case 'aggregate': {
       const delta = await changes(env, j)
       return {
-        phase: delta.more ? 'aggregate' : p.nuvio || p.stremio ? 'recent' : 'pool',
+        phase: delta.more ? 'aggregate' : hasHistory ? 'recent' : 'pool',
         cursor: delta.more ? delta.cursor : '',
         writes: delta.writes,
         writeCost: delta.writeCost,
@@ -415,7 +424,7 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
       const next = missing.length === size ? missing[size - 1].pos + 1 : ids.length
       const more = next < ids.length
       return {
-        phase: more ? 'details' : p.nuvio || p.stremio ? 'resolve' : afterDetails,
+        phase: more ? 'details' : hasHistory ? 'resolve' : afterDetails,
         cursor: more ? String(next) : '',
         writes,
         external: !local && missing.length > 0,
@@ -804,6 +813,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
       env,
       `SELECT *, EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='nuvio') nuvio,
          EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND source='stremio') stremio,
+         (SELECT trakt_history FROM source_accounts s WHERE s.profile=profiles.id) trakt_history,
          EXISTS(SELECT 1 FROM contributions c WHERE c.profile=profiles.id) has_contrib,
          EXISTS(SELECT 1 FROM library l WHERE l.profile=profiles.id AND l.kind='movie' AND (l.score IS NOT NULL OR l.watched=1)) has_library
          FROM profiles WHERE id=? AND revision=?`,
@@ -861,7 +871,7 @@ export async function advance(env: Env, { job, owner }: Payload): Promise<boolea
         Boolean(next.external) ||
         Boolean(next.writes?.length) ||
         Boolean(next.writeCost) ||
-        ['score', 'publish', 'explain', 'nuvio', 'stremio', 'sync'].includes(next.phase)
+        ['score', 'publish', 'explain', 'nuvio', 'stremio', 'sync', 'trakt'].includes(next.phase)
       if (stop) break
       current = { ...current, phase: next.phase, cursor: next.cursor ?? '' }
     }

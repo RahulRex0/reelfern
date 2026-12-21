@@ -2,7 +2,7 @@
 
 [reelfern.me](https://reelfern.me/) · [Set up ReelFern](https://reelfern.me/configure) · [Install on TV](../README.md#install-on-android-tv)
 
-ReelFern uses every matched movie rating. Completed movies from Nuvio or Stremio and dated watches from a [Letterboxd import](sources.md#letterboxd) add a weaker, separate signal. Letterboxd watches without a diary date only exclude the movie from recommendations. A dated manual watch can also anchor the recent-watch row. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
+ReelFern uses every matched movie rating. Completed movies from Nuvio, Stremio or [Trakt](sources.md#optional-trakt-sign-in) and dated watches from a [Letterboxd import](sources.md#letterboxd) add a weaker, separate signal. Letterboxd watches without a diary date only exclude the movie from recommendations. A dated manual watch can also anchor the recent-watch row. Rated, watched and hidden IDs stay excluded even when a movie is waiting for metadata.
 
 ## Model
 

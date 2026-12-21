@@ -28,6 +28,7 @@ async function openRows(page: Page, building = false) {
     counts: { movies: building ? 2 : 0, scored: 0, unresolved: 0, series: 0, episode: 0, other: 0 },
     nuvio: history,
     stremio: history,
+    traktHistory: history,
     removals: [],
   } satisfies Partial<Status>
   await page.route('**/api/status', (route) => route.fulfill({ json: status }))

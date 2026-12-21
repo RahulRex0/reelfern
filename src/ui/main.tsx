@@ -61,7 +61,9 @@ function App() {
   const [key, setKey] = useState('')
   const [manifest, setManifest] = useState('')
   const [view, setView] = useState<View>('Ratings')
-  const [ratingTarget, setRatingTarget] = useState<(GoOptions & { nonce: number }) | null>(null)
+  const [ratingTarget, setRatingTarget] = useState<(GoOptions & { nonce: number }) | null>(
+    initialTrakt === 'connected' || initialTrakt === 'error' ? { source: 'Trakt', nonce: 0 } : null,
+  )
   const [recover, setRecover] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(
@@ -161,7 +163,13 @@ function App() {
     document.addEventListener('visibilitychange', check)
     return () => document.removeEventListener('visibilitychange', check)
   }, [reload, reloadProfile])
-  const polling = !!(status?.progress || status?.nuvio.syncing || status?.stremio.syncing) && !status?.retryAt
+  const polling =
+    !!(
+      status?.progress ||
+      status?.nuvio.syncing ||
+      status?.stremio.syncing ||
+      status?.traktHistory.syncing
+    ) && !status?.retryAt
   useEffect(() => {
     if (!polling) return
     let cancelled = false
@@ -374,6 +382,7 @@ function App() {
             value={{
               status,
               busy,
+              unsavedKey: !!key,
               manifest,
               remember,
               go,
@@ -433,8 +442,8 @@ function App() {
           </p>
           <p>
             History sync is optional. ReelFern encrypts each connected account session and reads watched
-            movies from your chosen Nuvio profile or your Stremio account. To remove a session and its synced
-            watches, open Ratings, select the app and disconnect it.
+            movies from the services you choose. To remove a session and its synced watches, open Ratings,
+            select the service and disconnect it. ReelFern keeps your imported ratings.
           </p>
           {status?.traktEnabled && <p>ReelFern uses Trakt but is not endorsed or certified by Trakt.</p>}
         </details>
@@ -643,7 +652,7 @@ function Dashboard({
   const { status, busy, run, post, go } = useProfile()
   const count = useFeedback()
   const quick = useQuickRatings(count)
-  const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError } = status
+  const { counts, progress, lastUpdate, retryAt, nextDue, error, sourceError, traktHistory } = status
   const preparing = view === 'Install' && preparingLink(status)
   useInstallJourney(view === 'Install', preparing)
   const available = readyRows(status)
@@ -717,6 +726,11 @@ function Dashboard({
                 <b>{status.nuvio.watched}</b> watched on Nuvio
               </span>
             )}
+            {traktHistory.enabled && (
+              <span>
+                <b>{traktHistory.watched}</b> watched on Trakt
+              </span>
+            )}
           </div>
         )}
         <div className="timing">
@@ -730,13 +744,19 @@ function Dashboard({
           </span>
         </div>
       </div>
-      {(error || sourceError || status.nuvio.error || status.stremio.error || !status.tmdb) && (
+      {(error ||
+        sourceError ||
+        status.nuvio.error ||
+        status.stremio.error ||
+        traktHistory.error ||
+        !status.tmdb) && (
         <div role="alert" className="warning stack tight">
           {!status.tmdb && <span>Movie matching is unavailable. The operator needs to configure TMDB.</span>}
           {error && <span>{error}</span>}
           {sourceError && <span>{sourceError}</span>}
           {status.nuvio.error && <span>Nuvio · {status.nuvio.error}</span>}
           {status.stremio.error && <span>Stremio · {status.stremio.error}</span>}
+          {traktHistory.error && <span>{traktHistory.error}</span>}
           {lastUpdate && <span>Previously published rows stay available during retries.</span>}
         </div>
       )}

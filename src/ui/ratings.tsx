@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Search, Star, Upload, X } from 'lucide-react'
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
 import type { LibraryItem, SearchResult } from '../shared/types'
-import { api, ratingSources, RequestError, useProfile, type GoOptions, type RatingSource } from './shared'
+import {
+  api,
+  dateLabel,
+  ratingSources,
+  RequestError,
+  useProfile,
+  type GoOptions,
+  type RatingSource,
+} from './shared'
 import { Letterboxd } from './letterboxd'
 import { HistoryConnection } from './history'
 import { PopularMovies } from './popular'
@@ -632,52 +640,118 @@ function Manual({ changed }: { changed: () => void }) {
 }
 
 function Trakt({ changed }: { changed: () => void }) {
-  const { status, busy, post, run } = useProfile()
+  const { status, busy, post, run, unsavedKey } = useProfile()
+  const { traktConnected, traktEnabled, traktHistory } = status
+  const [includeHistory, setIncludeHistory] = useState(false)
   const [warning, setWarning] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const missing = status.removals
   const activeSelected = selected.filter((id) => missing.includes(id))
+  function toggleHistory() {
+    const enabled = !traktHistory.enabled
+    if (!enabled && !confirm('Remove Trakt watches from ReelFern? Ratings and other watch history will stay.'))
+      return
+    void run(async () => {
+      await post('trakt/history', { enabled })
+      changed()
+    }, enabled ? 'Trakt watch history enabled.' : 'Trakt watch history removed.')
+  }
+  function disconnect() {
+    if (
+      traktHistory.enabled &&
+      !confirm('Disconnect Trakt and remove its watches from ReelFern? Ratings and other watch history will stay.')
+    )
+      return
+    void run(async () => {
+      const result = await post<{ revoked: boolean }>('trakt/disconnect')
+      if (!result.revoked)
+        setWarning('Disconnected locally. Check Trakt settings and remove ReelFern if it is still authorized.')
+      changed()
+    }, 'Trakt sync disconnected.')
+  }
   return (
     <>
-      <h2>Trakt {status.traktConnected ? 'connected' : status.traktEnabled ? '' : 'unavailable'}</h2>
+      <h2>Trakt {traktConnected ? 'connected' : traktEnabled ? '' : 'unavailable'}</h2>
       <p>
-        Optional read-only sync checks for new movie ratings every 12 hours. Manual and CSV ratings take
-        priority.
+        ReelFern checks movie ratings about every 12 hours. Manual and IMDb ratings take priority. ReelFern
+        never changes your ratings or history on Trakt.
       </p>
-      {!status.traktEnabled ? (
+      {!traktEnabled && (
         <p className="warning">
           The operator hasn’t enabled this connector. You can still import a CSV or rate movies manually.
         </p>
-      ) : status.traktConnected ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() =>
-            void run(async () => {
-              const result = await post<{ revoked: boolean }>('trakt/disconnect')
-              if (!result.revoked)
-                setWarning(
-                  'Disconnected locally. Check Trakt settings and remove ReelFern if it is still authorized.',
-                )
-            }, 'Trakt sync disconnected.')
-          }
-        >
+      )}
+      {(traktEnabled || traktHistory.enabled) && (
+        <div className="sync-details stack tight">
+          {traktConnected || traktHistory.enabled ? (
+            <h3>Movie watch history</h3>
+          ) : (
+            <label className="line">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={includeHistory}
+                onChange={(e) => setIncludeHistory(e.target.checked)}
+              />
+              Include movie watch history
+            </label>
+          )}
+          <p className="small">
+            ReelFern can save the latest watch for each movie to skip films you’ve seen and use recent
+            watches to shape your picks. Removing a watch on Trakt won’t remove it here.
+          </p>
+          {traktHistory.enabled && (
+            <div role="status" className="stack tight">
+              <strong>
+                {traktHistory.syncing
+                  ? 'Syncing watch history…'
+                  : !traktConnected || !traktEnabled || traktHistory.error
+                    ? 'History sync paused'
+                    : traktHistory.lastSync
+                      ? 'History sync on'
+                      : 'Waiting for the first sync'}
+              </strong>
+              {traktHistory.lastSync && <span>Last sync · {dateLabel(traktHistory.lastSync)}</span>}
+              <span className="small">
+                {traktHistory.watched} watched · {traktHistory.pending} without movie details
+              </span>
+              {!traktConnected && traktEnabled && <p>Reconnecting will resume watch history sync.</p>}
+            </div>
+          )}
+          {(traktConnected || traktHistory.enabled) && (
+            <button type="button" disabled={busy} onClick={toggleHistory}>
+              {traktHistory.enabled ? 'Turn off watch history' : 'Enable watch history'}
+            </button>
+          )}
+        </div>
+      )}
+      {traktConnected ? (
+        <button type="button" disabled={busy} onClick={disconnect}>
           Disconnect Trakt
         </button>
-      ) : (
-        <button
-          className="primary"
-          type="button"
-          disabled={busy}
-          onClick={() =>
-            void run(async () => {
-              const { url } = await post<{ url: string }>('trakt/connect')
-              location.assign(url)
-            })
-          }
-        >
-          Connect Trakt <ArrowUpRight />
-        </button>
+      ) : traktEnabled && (
+        <>
+          {unsavedKey && (
+            <p className="warning">
+              Save your recovery key above and choose “I’ve saved my key” before leaving for Trakt.
+            </p>
+          )}
+          <button
+            className="primary"
+            type="button"
+            disabled={busy || unsavedKey}
+            onClick={() =>
+              void run(async () => {
+                const { url } = await post<{ url: string }>('trakt/connect', {
+                  history: traktHistory.enabled || includeHistory,
+                })
+                location.assign(url)
+              })
+            }
+          >
+            Connect Trakt <ArrowUpRight />
+          </button>
+        </>
       )}
       {warning && <p className="warning">{warning}</p>}
       {missing.length > 0 && (
@@ -781,7 +855,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
   const [page, setPage] = useState<Page>()
   const [error, setError] = useState('')
   const [retryTick, setRetryTick] = useState(0)
-  const { counts, nuvio, stremio } = status
+  const { counts, nuvio, stremio, traktHistory } = status
   const [sort, setSort] = useState('recent')
   const [filter, setFilter] = useState('all')
   const query = `library?offset=${offset}&sort=${sort}&filter=${filter}`
@@ -798,7 +872,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
     counts.movies,
     counts.scored,
     counts.unresolved,
-    ...[nuvio, stremio].flatMap((connection) => [
+    ...[nuvio, stremio, traktHistory].flatMap((connection) => [
       connection.lastSync,
       connection.watched,
       connection.pending,
@@ -866,6 +940,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
             <option value="letterboxd">Letterboxd</option>
             {(nuvio.name || filter === 'nuvio') && <option value="nuvio">Nuvio</option>}
             {(stremio.name || filter === 'stremio') && <option value="stremio">Stremio</option>}
+            {(traktHistory.enabled || filter === 'trakt') && <option value="trakt">Trakt watches</option>}
           </select>
         </label>
         <span role="status" className="small">
@@ -913,6 +988,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                       item.letterboxd && item.source !== 'letterboxd' && 'Watched on Letterboxd',
                       item.nuvio && 'Watched on Nuvio',
                       item.stremio && 'Watched on Stremio',
+                      item.trakt && 'Watched on Trakt',
                       item.manualWatched && 'Marked manually',
                       item.watchedAt != null &&
                         `Last watched ${(item.diaryAt === item.watchedAt ? diaryDate : watchDate).format(item.watchedAt)}`,
@@ -960,7 +1036,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
                         Undo rating
                       </button>
                     )}
-                    {item.score !== null || item.nuvio || item.stremio || item.letterboxd ? (
+                    {item.score !== null || item.nuvio || item.stremio || item.trakt || item.letterboxd ? (
                       <>
                         <span className="line accent library-watched">
                           <Check aria-hidden="true" /> Watched

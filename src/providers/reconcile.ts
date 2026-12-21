@@ -93,12 +93,23 @@ export async function reconcilePage(
     page = await provider.read(run.cursor || null)
     const { items, total, next } = page
     if (total > 4000) throw new SourceUnavailable('size')
+    // Trakt users can have watches without ever rating a movie. A verified
+    // empty first page must never generate removals for an existing library.
+    const empty =
+      provider.source === 'trakt' &&
+      total === 0 &&
+      !run.received &&
+      next === null &&
+      !(await db
+        .prepare("SELECT 1 FROM ratings WHERE profile=? AND source='trakt' LIMIT 1")
+        .bind(profile)
+        .first())
     if (
       !Number.isInteger(total) ||
-      total < 1 ||
+      (total < 1 && !empty) ||
       (run.total !== null && run.total !== total) ||
       !Array.isArray(items) ||
-      !items.length ||
+      (!items.length && !empty) ||
       items.length > 100 ||
       !items.every(valid) ||
       (next === null ? run.received + items.length !== total : run.received + items.length >= total) ||

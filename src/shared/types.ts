@@ -87,6 +87,7 @@ export interface LibraryItem {
   source: string | null
   nuvio?: boolean
   stremio?: boolean
+  trakt?: boolean
   letterboxd?: boolean
   diaryAt?: number | null
   /** Includes ratings and imported or synced history. Only manualWatched is editable. */
@@ -149,6 +150,7 @@ export interface Status {
   stremio: HistoryStatus
   traktEnabled: boolean
   traktConnected: boolean
+  traktHistory: Omit<HistoryStatus, 'name' | 'retryAt'>
   removals: string[]
   sourceError?: string
   hasLink: boolean

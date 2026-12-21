@@ -56,6 +56,7 @@ export type GoOptions = { source?: RatingSource; focus?: 'popular' }
 interface Context {
   status: Status
   busy: boolean
+  unsavedKey: boolean
   ratingWrites: RefObject<Promise<void>>
   manifest: string
   remember: (value: string) => void

@@ -36,6 +36,7 @@ const cookie = (sid = '') =>
 const manifest = (origin: string, token: string) => `${origin}/a/${token}/manifest.json`
 const stages: Record<string, string> = {
   sync: 'Checking rating sources',
+  trakt: 'Syncing Trakt watch history',
   nuvio: 'Syncing Nuvio watch history',
   stremio: 'Syncing Stremio watch history',
   recent: 'Matching watched movies',
@@ -116,7 +117,7 @@ async function status(env: Env, p: Profile & InstallRecord, csrf: string, origin
     hasLink: !!p.token,
     linkFingerprint: p.token?.slice(0, 16) ?? null,
     manifest: p.link_token ? manifest(origin, p.link_token) : undefined,
-    ...(await sourceStatus(env, p.id)),
+    ...(await sourceStatus(env, p.id, job?.phase === 'trakt' && !p.retry_at)),
   } satisfies Status)
 }
 async function search(env: Env, profileId: string, url: URL) {
@@ -405,8 +406,8 @@ export async function api(req: Request, env: Env, url: URL) {
     )
   } else {
     const result = await sourceApi(path, req, env, p.id, b)
-    if (result.ok && (path === '/api/trakt/disconnect' || path === '/api/removals'))
-      await dispatch(env, p.id, false)
+    if (result.ok && ['/api/trakt/disconnect', '/api/trakt/history', '/api/removals'].includes(path))
+      await dispatch(env, p.id)
     return result
   }
   await dispatch(env, p.id, path === '/api/refresh')
