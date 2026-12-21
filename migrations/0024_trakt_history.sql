@@ -1,8 +1,12 @@
 -- A ratings-only grant stays ratings-only until the profile opts in.
 ALTER TABLE source_accounts ADD COLUMN trakt_history INTEGER NOT NULL DEFAULT 0 CHECK(trakt_history IN (0,1));
 ALTER TABLE source_accounts ADD COLUMN pending_history INTEGER NOT NULL DEFAULT 0 CHECK(pending_history IN (0,1));
+ALTER TABLE source_accounts ADD COLUMN ratings_synced_at INTEGER;
+ALTER TABLE source_accounts ADD COLUMN ratings_total INTEGER;
 ALTER TABLE source_accounts ADD COLUMN history_synced_at INTEGER;
+ALTER TABLE source_accounts ADD COLUMN history_total INTEGER;
 ALTER TABLE source_accounts ADD COLUMN history_error TEXT;
+ALTER TABLE source_accounts ADD COLUMN test_after INTEGER NOT NULL DEFAULT 0;
 
 -- Widen the source constraint without changing existing watches or library items.
 CREATE TABLE history_watches_new (

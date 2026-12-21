@@ -194,7 +194,8 @@ export async function finishTrakt(env: Env, profile: string, url: URL) {
   })
   const result = await env.DB.batch([
     env.DB.prepare(`UPDATE source_accounts SET tokens=?,verifier=NULL,state_hash=NULL,callback=NULL,state_until=NULL,
-      trakt_history=pending_history,pending_history=0,history_error=NULL,
+      trakt_history=pending_history,pending_history=0,history_error=NULL,history_synced_at=NULL,history_total=NULL,
+      ratings_synced_at=NULL,ratings_total=NULL,test_after=0,
       exchanging=0,error=NULL,resume_at=0,refreshing_until=0 WHERE profile=? AND state_hash=? AND exchanging=1`).bind(
       await seal(config, `tokens:${profile}`, JSON.stringify(tokens)),
       profile,
@@ -215,7 +216,8 @@ export async function disconnectTrakt(env: Env, profile: string) {
   const result = await env.DB.batch([
     env.DB.prepare('SELECT tokens FROM source_accounts WHERE profile=?').bind(profile),
     env.DB.prepare(`UPDATE source_accounts SET tokens=NULL,state_hash=NULL,verifier=NULL,callback=NULL,state_until=NULL,
-      trakt_history=0,pending_history=0,history_synced_at=NULL,history_error=NULL,
+      trakt_history=0,pending_history=0,history_synced_at=NULL,history_total=NULL,history_error=NULL,
+      ratings_synced_at=NULL,ratings_total=NULL,test_after=0,
       exchanging=0,refreshing_until=0,resume_at=0,error=NULL WHERE profile=?`).bind(profile),
     env.DB.prepare("DELETE FROM history_watches WHERE profile=? AND source='trakt'").bind(profile),
     env.DB.prepare("DELETE FROM source_runs WHERE profile=? AND source='trakt'").bind(profile),
@@ -271,7 +273,12 @@ interface TraktItem {
   movie?: { ids?: { imdb?: string } }
 }
 
-export async function readTrakt(env: Env, profile: string, cursor: string | null): Promise<RatingsPage> {
+export async function readTrakt(
+  env: Env,
+  profile: string,
+  cursor: string | null,
+  authorized?: () => void,
+): Promise<RatingsPage> {
   const config = await settings(env)
   const encrypted = await sql(
     env,
@@ -286,16 +293,22 @@ export async function readTrakt(env: Env, profile: string, cursor: string | null
     undefined,
     (await accessToken(env, profile, config, encrypted)).access,
   )
-  const number = (key: string) => Number(response.headers.get(`X-Pagination-${key}`) || NaN)
+  const number = (key: string) => {
+    const header = response.headers.get(`X-Pagination-${key}`) ?? ''
+    return /^\d+$/.test(header) ? Number(header) : NaN
+  }
   const total = number('Item-Count')
   const pages = number('Page-Count')
   const limit = number('Limit')
   const rows = (await boundedJson(response, 256 * 1024)) as TraktItem[]
+  if (response.status === 200 && Array.isArray(rows)) authorized?.()
   if (
     !Array.isArray(rows) ||
+    response.status !== 200 ||
     limit < 1 ||
     limit > 100 ||
     !Number.isInteger(limit) ||
+    !Number.isSafeInteger(total) ||
     page !== number('Page') ||
     (total === 0
       ? page !== 1 || ![0, 1].includes(pages)
@@ -328,7 +341,7 @@ interface WatchedMovie {
 
 // The full watched endpoint returns one entry per movie. The paginated
 // minimal variant omits the external IDs needed for library matching.
-export async function readTraktHistory(env: Env, profile: string) {
+export async function readTraktHistory(env: Env, profile: string, authorized?: () => void) {
   // Read consent and the grant together so a new ratings-only grant cannot
   // be picked up by a history job started under the old connection.
   const config = await settings(env)
@@ -357,12 +370,16 @@ export async function readTraktHistory(env: Env, profile: string) {
     grant.access,
   )
   const rows = (await boundedJson(response, 4 * 1024 * 1024, 'size')) as WatchedMovie[]
+  if (response.status === 200 && Array.isArray(rows)) authorized?.()
   const total = response.headers.get('X-Pagination-Item-Count')
+  const page = response.headers.get('X-Pagination-Page')
+  const pages = response.headers.get('X-Pagination-Page-Count')
   if (
     !Array.isArray(rows) ||
     response.status !== 200 ||
-    Number(response.headers.get('X-Pagination-Page-Count')) > 1 ||
-    (total !== null && Number(total) !== rows.length)
+    (page !== null && page !== '1') ||
+    (pages !== null && pages !== '1' && !(pages === '0' && rows.length === 0)) ||
+    (total !== null && total !== String(rows.length))
   )
     throw new SourceUnavailable('incomplete')
   if (rows.length > 10_000) throw new SourceUnavailable('size')
@@ -396,5 +413,5 @@ export async function readTraktHistory(env: Env, profile: string) {
     const previous = watches.get(contentId)
     if (previous === undefined || watchedAt > previous) watches.set(contentId, watchedAt)
   }
-  return watches
+  return { watches, total: rows.length }
 }

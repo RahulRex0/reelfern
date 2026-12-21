@@ -50,6 +50,7 @@ async function installPage(page: Page, loading = false) {
     stremio: history,
     traktEnabled: false,
     traktConnected: false,
+    traktRatings: { lastSync: null, total: null, syncing: false },
     traktHistory: { ...history },
     removals: [],
     hasLink: true,

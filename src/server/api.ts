@@ -117,7 +117,12 @@ async function status(env: Env, p: Profile & InstallRecord, csrf: string, origin
     hasLink: !!p.token,
     linkFingerprint: p.token?.slice(0, 16) ?? null,
     manifest: p.link_token ? manifest(origin, p.link_token) : undefined,
-    ...(await sourceStatus(env, p.id, job?.phase === 'trakt' && !p.retry_at)),
+    ...(await sourceStatus(
+      env,
+      p.id,
+      job?.phase === 'trakt' && !p.retry_at,
+      job?.phase === 'sync' && !p.retry_at,
+    )),
   } satisfies Status)
 }
 async function search(env: Env, profileId: string, url: URL) {

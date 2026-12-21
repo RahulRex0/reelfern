@@ -116,13 +116,19 @@ Save your recovery key and choose **I’ve saved my key** if prompted. Open **Ra
 
 Watch history is off by default, including for existing connections. Check **Include movie watch history** before connecting or choose **Enable watch history** later under **Ratings → Trakt**. ReelFern can then skip movies you’ve already watched and use recent unrated watches to [personalize your rows](engine.md#how-watch-history-influences-a-pick). Check the last sync and watched count on the same screen. To see matched movies, filter your library by **Trakt watches**.
 
+After connecting, choose **Test Trakt connection** to check sign-in, the first page of movie ratings and, if enabled, the full watched movies response. You can test once a minute unless Trakt asks ReelFern to wait longer. The test leaves your library and sync times unchanged. A successful first page confirms access. The last ratings sync time advances only when ReelFern accepts all pages.
+
+Ratings and history show their last successful sync separately. An empty history means Trakt returned no watched movies at that sync. Previously saved watches stay in ReelFern. An incomplete response leaves the previous count and time intact.
+
 **Turn off watch history** removes Trakt watches from ReelFern and leaves ratings sync on. **Disconnect Trakt** stops both syncs and removes Trakt watches and local credentials. Either way, imported Trakt ratings and data from other sources stay in your library.
 
 ### Enable Trakt on your Worker
 
 Apply [migration 0024](../migrations/0024_trakt_history.sql) with the other D1 migrations before deploying the updated Worker. Ratings and watch history use the same Trakt client ID and encryption key. If you already configured Trakt, keep those credentials. Trakt works independently of `HISTORY_ENCRYPTION_KEY`. Local fixture mode always disables Trakt.
 
-To enable this on an existing, verified Free deployment, first review the [API Use Policy](https://developer.trakt.tv/docs/api-use-policy) and [registration guide](https://developer.trakt.tv/docs/create-an-app). Register a **Standard** application for user sign-in. For the redirect URI, append `/api/trakt/callback` to the public HTTPS origin of your own deployment. Provide the project's privacy notice and attribution. The operator should obtain production sign-in access before inviting other users. Never select Premium.
+Review the [API Use Policy](https://developer.trakt.tv/docs/api-use-policy) and [registration guide](https://developer.trakt.tv/docs/create-an-app). Start with a **Development** app for testing. Set the redirect URI to the exact HTTPS origin of your deployment followed by `/api/trakt/callback`. Use the same host when you open ReelFern. A second hostname requires its own registered callback.
+
+For public sign-in, request **Production** access with user authentication, the project's privacy notice and attribution. Use the Production app’s separate client ID on the public Worker. Public-data-only access cannot sign users in. ReelFern uses PKCE and needs no client secret or Premium subscription.
 
 From the checkout, verify the Wrangler account and Worker name before setting the operator credentials.
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ArrowLeft, Check, FileUp, Search, Star, Upload, X } from 'lucide-react'
 import { parseRatings, compareRatings, chunkSize, fileBytes, type CsvResults } from '../shared/csv'
-import type { LibraryItem, SearchResult } from '../shared/types'
+import type { LibraryItem, SearchResult, TraktCheck, TraktCheckResult } from '../shared/types'
 import {
   api,
   dateLabel,
@@ -639,14 +639,102 @@ function Manual({ changed }: { changed: () => void }) {
   )
 }
 
+function checkLabel(result: TraktCheckResult, section: 'ratings' | 'history') {
+  return {
+    ok: section === 'ratings' ? 'First page verified' : 'Complete response',
+    empty: section === 'ratings' ? 'No movies rated' : 'No movies watched',
+    off: 'Off',
+    skipped: 'Not checked',
+    incomplete: 'Incomplete response from Trakt',
+    inaccessible: 'Access denied',
+    tooLarge: 'Over the sync limit',
+    busy: 'Trakt is busy. Try again later.',
+    reconnect: 'Reconnect Trakt',
+    unavailable: 'Couldn’t reach Trakt',
+  }[result]
+}
+
+function TraktTest({ reconnect }: { reconnect: () => void }) {
+  const { status, busy, post, run, unsavedKey } = useProfile()
+  const history = status.traktHistory.enabled
+  const [testing, setTesting] = useState(false)
+  const [check, setCheck] = useState<TraktCheck & { includedHistory: boolean }>()
+  const [wait, setWait] = useState(0)
+  useEffect(() => {
+    // Clear stale results on consent changes while retaining the cooldown.
+    if (check && check.includedHistory !== history) setCheck(undefined)
+  }, [history, check])
+  useEffect(() => {
+    if (!wait) return
+    const timer = window.setTimeout(() => setWait(0), wait)
+    return () => window.clearTimeout(timer)
+  }, [wait])
+  function test() {
+    void run(async () => {
+      setTesting(true)
+      setCheck(undefined)
+      try {
+        const result = await post<TraktCheck>('trakt/test')
+        setCheck({ ...result, includedHistory: history })
+        setWait(Math.max(0, result.retryAt - result.checkedAt))
+      } finally {
+        setTesting(false)
+      }
+    })
+  }
+  return (
+    <div className="stack tight">
+      <button type="button" disabled={busy || wait > 0} onClick={test}>
+        {testing ? 'Testing Trakt connection…' : 'Test Trakt connection'}
+      </button>
+      <p className="small">
+        Checks access without changing your library.{' '}
+        {wait > 60_000 && check
+          ? `Try again from ${dateLabel(check.retryAt)}.`
+          : 'You can test once a minute.'}
+      </p>
+      <div role="status" aria-label="Trakt connection test">
+        {check && (
+          <div className="sync-details stack tight">
+            <span className="small">Tested · {dateLabel(check.checkedAt)}</span>
+            <span>
+              <b>Sign-in</b> ·{' '}
+              {{ ok: 'Verified', reconnect: 'Sign in again', unknown: 'Couldn’t verify' }[check.signIn]}
+            </span>
+            <span>
+              <b>Ratings</b> · {checkLabel(check.ratings, 'ratings')}
+            </span>
+            <span>
+              <b>Watch history</b> · {checkLabel(check.history, 'history')}
+            </span>
+            {check.signIn === 'reconnect' && (
+              <button type="button" disabled={busy || unsavedKey} onClick={reconnect}>
+                Reconnect Trakt
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function Trakt({ changed }: { changed: () => void }) {
   const { status, busy, post, run, unsavedKey } = useProfile()
-  const { traktConnected, traktEnabled, traktHistory } = status
+  const { traktConnected, traktEnabled, traktHistory, traktRatings } = status
   const [includeHistory, setIncludeHistory] = useState(false)
   const [warning, setWarning] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const missing = status.removals
   const activeSelected = selected.filter((id) => missing.includes(id))
+  function connect() {
+    void run(async () => {
+      const { url } = await post<{ url: string }>('trakt/connect', {
+        history: traktHistory.enabled || (!traktConnected && includeHistory),
+      })
+      location.assign(url)
+    })
+  }
   function toggleHistory() {
     const enabled = !traktHistory.enabled
     if (!enabled && !confirm('Remove Trakt watches from ReelFern? Ratings and other watch history will stay.'))
@@ -681,6 +769,28 @@ function Trakt({ changed }: { changed: () => void }) {
           The operator hasn’t enabled this connector. You can still import a CSV or rate movies manually.
         </p>
       )}
+      {traktConnected && (
+        <div className="sync-details stack tight" role="status">
+          <h3>Movie ratings</h3>
+          {traktRatings.syncing ? (
+            <strong>Syncing ratings…</strong>
+          ) : !traktEnabled || status.sourceError ? (
+            <strong>Ratings sync paused</strong>
+          ) : (
+            !traktRatings.lastSync && <strong>Waiting for the first sync</strong>
+          )}
+          {traktRatings.lastSync && (
+            <span className="small">Last ratings sync · {dateLabel(traktRatings.lastSync)}</span>
+          )}
+          {traktRatings.total != null && (
+            <span>
+              {traktRatings.total === 0
+                ? 'No movies rated at the last sync'
+                : `${traktRatings.total} movie rating${traktRatings.total === 1 ? '' : 's'} at the last sync`}
+            </span>
+          )}
+        </div>
+      )}
       {(traktEnabled || traktHistory.enabled) && (
         <div className="sync-details stack tight">
           {traktConnected || traktHistory.enabled ? (
@@ -711,9 +821,12 @@ function Trakt({ changed }: { changed: () => void }) {
                       ? 'History sync on'
                       : 'Waiting for the first sync'}
               </strong>
-              {traktHistory.lastSync && <span>Last sync · {dateLabel(traktHistory.lastSync)}</span>}
+              {traktHistory.lastSync && (
+                <span className="small">Last history sync · {dateLabel(traktHistory.lastSync)}</span>
+              )}
+              {traktHistory.total === 0 && <span>No movies watched on Trakt at the last sync</span>}
               <span className="small">
-                {traktHistory.watched} watched · {traktHistory.pending} without movie details
+                {traktHistory.watched} saved in ReelFern · {traktHistory.pending} without movie details
               </span>
               {!traktConnected && traktEnabled && <p>Reconnecting will resume watch history sync.</p>}
             </div>
@@ -725,6 +838,7 @@ function Trakt({ changed }: { changed: () => void }) {
           )}
         </div>
       )}
+      {traktEnabled && traktConnected && <TraktTest reconnect={connect} />}
       {traktConnected ? (
         <button type="button" disabled={busy} onClick={disconnect}>
           Disconnect Trakt
@@ -736,19 +850,7 @@ function Trakt({ changed }: { changed: () => void }) {
               Save your recovery key above and choose “I’ve saved my key” before leaving for Trakt.
             </p>
           )}
-          <button
-            className="primary"
-            type="button"
-            disabled={busy || unsavedKey}
-            onClick={() =>
-              void run(async () => {
-                const { url } = await post<{ url: string }>('trakt/connect', {
-                  history: traktHistory.enabled || includeHistory,
-                })
-                location.assign(url)
-              })
-            }
-          >
+          <button className="primary" type="button" disabled={busy || unsavedKey} onClick={connect}>
             Connect Trakt <ArrowUpRight />
           </button>
         </>

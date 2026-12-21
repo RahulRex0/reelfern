@@ -135,7 +135,7 @@ export async function reconcilePage(
       provider.source === 'trakt' && error instanceof SourceUnavailable && error.reason === 'credentials'
     await db.batch([
       bind(
-        `UPDATE source_accounts SET error=?5, resume_at=?6, tokens=CASE WHEN ?7 THEN NULL ELSE tokens END
+        `UPDATE source_accounts SET error=?5, resume_at=max(resume_at,?6), tokens=CASE WHEN ?7 THEN NULL ELSE tokens END
         WHERE profile=?1 AND ${active}`,
         message,
         transient ? Date.now() + delay.retryAfter : 0,
@@ -188,7 +188,7 @@ export async function reconcilePage(
         const resume = (Math.floor(Date.now() / day) + 1) * day
         await db.batch([
           bind(
-            `UPDATE source_accounts SET error=?5,resume_at=?6 WHERE profile=?1 AND ${active}`,
+            `UPDATE source_accounts SET error=?5,resume_at=max(resume_at,?6) WHERE profile=?1 AND ${active}`,
             'Daily sync budget reached. Ratings will resume after midnight UTC.',
             resume,
           ),
@@ -215,9 +215,14 @@ export async function reconcilePage(
         WHERE profile=?1 AND source=?2 AND ${complete}
         AND id NOT IN (SELECT json_extract(s.value,'$.id') ${staged})`),
       bind(
-        `UPDATE source_accounts SET resume_at=0, error=CASE WHEN ${complete} THEN NULL ELSE ?5 END
+        `UPDATE source_accounts SET resume_at=CASE WHEN resume_at>?6 THEN resume_at ELSE 0 END,
+        ratings_synced_at=CASE WHEN ?2='trakt' AND ${complete} THEN ?6 ELSE ratings_synced_at END,
+        ratings_total=CASE WHEN ?2='trakt' AND ${complete} THEN ?7 ELSE ratings_total END,
+        error=CASE WHEN ${complete} THEN NULL ELSE ?5 END
         WHERE profile=?1 AND ${active}`,
         new SourceUnavailable('incomplete').message,
+        Date.now(),
+        page.total,
       ),
       bind(`DELETE FROM source_pages WHERE profile=?1 AND source=?2 AND ${active}`),
       ratingMilestones(db, profile),

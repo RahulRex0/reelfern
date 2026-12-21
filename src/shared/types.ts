@@ -120,6 +120,26 @@ export interface InstallStatus {
   now: number
 }
 
+export type TraktCheckResult =
+  | 'ok'
+  | 'empty'
+  | 'off'
+  | 'skipped'
+  | 'incomplete'
+  | 'inaccessible'
+  | 'tooLarge'
+  | 'busy'
+  | 'reconnect'
+  | 'unavailable'
+
+export interface TraktCheck {
+  signIn: 'ok' | 'reconnect' | 'unknown'
+  ratings: TraktCheckResult
+  history: TraktCheckResult
+  checkedAt: number
+  retryAt: number
+}
+
 export interface Status {
   verifyRevision?: number
   install: InstallStatus
@@ -150,7 +170,8 @@ export interface Status {
   stremio: HistoryStatus
   traktEnabled: boolean
   traktConnected: boolean
-  traktHistory: Omit<HistoryStatus, 'name' | 'retryAt'>
+  traktRatings: { lastSync: number | null; total: number | null; syncing: boolean }
+  traktHistory: Omit<HistoryStatus, 'name' | 'retryAt'> & { total?: number | null }
   removals: string[]
   sourceError?: string
   hasLink: boolean

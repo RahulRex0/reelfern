@@ -44,7 +44,7 @@ ReelFern adds movie recommendations to your TV home screen. Your existing provid
 
 **Use Letterboxd?** On a desktop browser, [export your account](https://letterboxd.com/settings/data/) and choose the ZIP in **Ratings → Letterboxd**. Select ratings, unrated watches or both. You can also add your watchlist and selected lists as TV rows. Select **Match movies**, review the results and import. Repeat with a fresh ZIP for updates.
 
-**Use Trakt?** If your server supports it, open **Ratings → Trakt** and choose **Connect Trakt** to sync movie ratings. To include watched movies, check the watch history option before connecting or turn it on later. [How Trakt sync works](docs/sources.md#optional-trakt-sign-in)
+**Use Trakt?** If your server supports it, open **Ratings → Trakt** and choose **Connect Trakt** to sync movie ratings. You can include watched movies when you connect or turn on history later. **Test Trakt connection** checks sign-in, ratings access and any enabled history without changing your library. [How Trakt sync works](docs/sources.md#optional-trakt-sign-in)
 
 **Prefer watch history?** You can skip ratings. Under **Ratings**, choose **Stremio** or **Nuvio**, sign in and select your TV profile. **Connect & sync** shares a session that can grant access beyond watch history. [Review permissions](docs/sources.md#watch-history) and only connect to an operator you trust.
 

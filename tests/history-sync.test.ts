@@ -1080,6 +1080,45 @@ async function setupTrakt(history = false, withRating = true) {
   return { ...h, watchedMovies }
 }
 
+it('separates the Trakt connection check from completed syncs, retained watches and incomplete data', async () => {
+  const h = await setupTrakt(true, false)
+  const first = await h.finish()
+  expect(first.traktRatings).toEqual({ total: 0, lastSync: Date.now(), syncing: false })
+  expect(first.traktHistory).toMatchObject({ total: 1, watched: 1, lastSync: Date.now() })
+  await h.tick(1)
+  h.watchedMovies.mockResolvedValueOnce(Response.json([], { headers: { 'X-Pagination-Item-Count': '2' } }))
+  const test = await h.api('trakt/test', {})
+  expect(test.status).toBe(200)
+  expect(test.headers.get('Cache-Control')).toContain('no-store')
+  expect(await test.json()).toMatchObject({ signIn: 'ok', ratings: 'empty', history: 'incomplete' })
+  expect(h.queue).toHaveLength(0)
+  expect(await h.status()).toMatchObject({ traktRatings: first.traktRatings, traktHistory: first.traktHistory })
+
+  h.watchedMovies.mockResolvedValueOnce(Response.json([]))
+  const empty = await h.tick(11)
+  expect(empty.traktHistory).toMatchObject({ total: 0, watched: 1, lastSync: Date.now(), error: null })
+  h.watchedMovies.mockResolvedValueOnce(Response.json([], { headers: { 'X-Pagination-Page-Count': '2' } }))
+  const incomplete = await h.tick(12)
+  expect(incomplete.traktRatings.lastSync).toBe(Date.now())
+  expect(incomplete.traktHistory).toMatchObject({
+    total: 0,
+    watched: 1,
+    lastSync: empty.traktHistory.lastSync,
+    error: expect.stringContaining('incomplete'),
+  })
+})
+
+it('drops test results if the user turns off Trakt history during a check', async () => {
+  const h = await setupTrakt(true)
+  await h.finish()
+  h.watchedMovies.mockImplementationOnce(async () => {
+    await h.api('trakt/history', { enabled: false })
+    return Response.json([traktWatch('tt0000002')])
+  })
+  expect((await h.api('trakt/test', {})).status).toBe(409)
+  expect((await h.status()).traktHistory).toMatchObject({ total: null, watched: 0, lastSync: null })
+})
+
 it('personalizes from Trakt watches without ratings, deduplicates rewatches and matches TMDB-only movies', async () => {
   const h = await setupTrakt(true, false)
   h.watchedMovies.mockResolvedValueOnce(

@@ -2,6 +2,7 @@ import { day, mutationBudget, spend, sql, tt } from '../server/common'
 import { parseImdbProfile } from './imdb'
 import { confirmRemovals, reconcilePage, SourceDelay } from './reconcile'
 import { beginTrakt, disconnectTrakt, finishTrakt, readTrakt, traktEnabled } from './trakt'
+import { checkTrakt } from './trakt-check'
 
 export { SourceDelay }
 
@@ -51,6 +52,11 @@ export async function sourceApi(
       return json({ error: 'Choose whether to sync movie watch history.' }, 400)
     return json({ url: await beginTrakt(env, profile, url.origin, body.history === true) })
   }
+  if (path === '/api/trakt/test') {
+    if (!traktEnabled(env)) return json({ error: 'Trakt is disabled on this server.' }, 503)
+    const result = await checkTrakt(env, profile)
+    return 'error' in result ? json({ error: result.error }, result.status) : json(result)
+  }
   if (path === '/api/trakt/history') {
     const { enabled } = body
     if (typeof enabled !== 'boolean')
@@ -60,7 +66,7 @@ export async function sourceApi(
     const [updated] = await env.DB.batch([
       sql(
         env,
-        `UPDATE source_accounts SET trakt_history=?1,history_synced_at=NULL,history_error=NULL,
+        `UPDATE source_accounts SET trakt_history=?1,history_synced_at=NULL,history_total=NULL,history_error=NULL,
          pending_history=0,state_hash=NULL,verifier=NULL,callback=NULL,state_until=NULL,exchanging=0
          WHERE profile=?2 AND trakt_history<>?1 AND (?1=0 OR tokens IS NOT NULL)`,
         Number(enabled),
@@ -100,10 +106,16 @@ export async function sourceApi(
   return json({ error: 'Unknown source action.' }, 404)
 }
 
-export async function sourceStatus(env: Env, profile: string, syncingHistory = false) {
+export async function sourceStatus(
+  env: Env,
+  profile: string,
+  syncingHistory = false,
+  syncingRatings = false,
+) {
   const result = await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(
-      `SELECT imdb,tokens IS NOT NULL AS connected,error,trakt_history,history_synced_at,history_error
+      `SELECT imdb,tokens IS NOT NULL AS connected,error,ratings_synced_at,ratings_total,
+       trakt_history,history_synced_at,history_total,history_error
        FROM source_accounts WHERE profile=?`,
     ).bind(profile),
     env.DB.prepare(
@@ -123,8 +135,11 @@ export async function sourceStatus(env: Env, profile: string, syncingHistory = f
         imdb: string | null
         connected: number
         error: string | null
+        ratings_synced_at: number | null
+        ratings_total: number | null
         trakt_history: number
         history_synced_at: number | null
+        history_total: number | null
         history_error: string | null
       }
     | undefined
@@ -132,11 +147,17 @@ export async function sourceStatus(env: Env, profile: string, syncingHistory = f
     imdb: row?.imdb ?? null,
     traktEnabled: traktEnabled(env),
     traktConnected: Boolean(row?.connected),
+    traktRatings: {
+      lastSync: row?.ratings_synced_at ?? null,
+      total: row?.ratings_total ?? null,
+      syncing: syncingRatings,
+    },
     traktHistory: {
       enabled: Boolean(row?.trakt_history),
       watched: Number(result[2].results[0].watched),
       pending: Number(result[2].results[0].pending),
       lastSync: row?.history_synced_at ?? null,
+      total: row?.history_total ?? null,
       error: row?.history_error ?? null,
       syncing: syncingHistory,
     },

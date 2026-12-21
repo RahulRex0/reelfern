@@ -516,10 +516,10 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
 // stages, the job commits these writes and its checkpoint under one guard.
 export async function traktHistory(env: Env, profile: string) {
   if (!traktEnabled(env)) return {}
-  let watches: Map<string, number> | null
+  let snapshot: Awaited<ReturnType<typeof readTraktHistory>>
   try {
-    watches = await readTraktHistory(env, profile)
-    if (!watches) return {}
+    snapshot = await readTraktHistory(env, profile)
+    if (!snapshot) return {}
   } catch (error) {
     const reason = error instanceof SourceUnavailable ? error.reason : null
     const message =
@@ -527,7 +527,9 @@ export async function traktHistory(env: Env, profile: string) {
         ? 'Reconnect Trakt to resume sync. Saved watches are preserved.'
         : reason === 'size'
           ? 'Trakt history exceeds 10,000 movies or 4 MiB. Saved watches are preserved.'
-          : 'Trakt history sync paused. Saved watches are preserved. ReelFern will retry automatically.'
+          : reason === 'incomplete'
+            ? 'Trakt returned incomplete watch history. Saved watches are preserved. ReelFern will retry automatically.'
+            : 'Trakt history sync paused. Saved watches are preserved. ReelFern will retry automatically.'
     const resume = error instanceof SourceDelay ? Date.now() + error.retryAfter : 0
     return {
       writes: [
@@ -546,6 +548,7 @@ export async function traktHistory(env: Env, profile: string) {
 
   // The endpoint sends the entire library each time. Only reserve writes
   // for changed watches. Missing titles are not explicit unwatch events.
+  const { watches, total } = snapshot
   const saved = await sql(
     env,
     "SELECT content_id,watched_at FROM history_watches WHERE profile=? AND source='trakt'",
@@ -564,8 +567,9 @@ export async function traktHistory(env: Env, profile: string) {
   result.writes.push(
     sql(
       env,
-      'UPDATE source_accounts SET history_synced_at=?,history_error=NULL WHERE profile=?',
+      'UPDATE source_accounts SET history_synced_at=?,history_total=?,history_error=NULL WHERE profile=?',
       Date.now(),
+      total,
       profile,
     ),
   )
