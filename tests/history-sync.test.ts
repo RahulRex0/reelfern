@@ -1181,6 +1181,43 @@ it('keeps prior Trakt history on incomplete data, recovers, and fences a disconn
   expect(await h.library()).toMatchObject([{ id: 'tt0000001', score: 8, trakt: false }])
 })
 
+it('keeps the initial ratings import when watch history is enabled before the first refresh runs', async () => {
+  const h = await setupTrakt()
+  expect((await h.api('trakt/history', { enabled: true })).ok).toBe(true)
+  const first = await h.finish()
+  expect(first.counts.scored).toBe(1)
+  expect(first.traktHistory.watched).toBe(1)
+})
+
+it('continues other services while Trakt ratings are throttled and resumes both Trakt reads when due', async () => {
+  const h = await setupTrakt(true)
+  await h.finish()
+  await h.api('stremio/connect', stremioSession)
+  await h.api('nuvio/connect', cred)
+  await h.finish()
+  const other = fetch
+  const ratings = vi
+    .fn()
+    .mockReturnValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '7200' } }))
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url.includes('/users/me/ratings/')) return ratings() ?? other(url, init)
+    return other(url, init)
+  })
+  const paused = await h.tick(12)
+  expect(paused.stremio.lastSync).toBe(Date.now())
+  expect(paused.nuvio.lastSync).toBe(Date.now())
+  expect(paused.sourceError).toContain('busy')
+  expect(paused.nextDue).toBe(Date.now() + 7200000)
+  await h.tick(1)
+  expect(ratings).toHaveBeenCalledTimes(1)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(1)
+  const resumed = await h.tick(1)
+  expect(resumed.sourceError).toBeUndefined()
+  expect(resumed.traktHistory.lastSync).toBe(Date.now())
+  expect(ratings).toHaveBeenCalledTimes(2)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(2)
+})
+
 it('honors Trakt throttling across refreshes without blocking Stremio, and keeps watches on revoked access', async () => {
   const h = await setupTrakt(true)
   await h.finish()

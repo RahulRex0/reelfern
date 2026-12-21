@@ -240,8 +240,14 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
   }
   switch (j.phase) {
     case 'sync': {
-      const done = await syncPage(env, p.id, j.id)
-      if (!done) return { phase: 'sync', external: true }
+      try {
+        if (!(await syncPage(env, p.id, j.id))) return { phase: 'sync', external: true }
+      } catch (error) {
+        // Trakt records its own resume time. Let linked services finish
+        // instead of parking their work behind a delayed ratings page.
+        if (!(error instanceof SourceDelay) || !(p.nuvio || p.stremio)) throw error
+        return { phase: afterTrakt, external: true }
+      }
       return {
         // syncPage may just have added the profile's first ratings. The
         // library flags were read before that write and cannot skip matching.
@@ -742,7 +748,9 @@ function complete(env:Env,j:Job,p:Profile,ranked:{mode:string,favorite?:string,s
           env,
           `UPDATE profiles SET active=?,last_update=?,next_due=min(?+
    CASE WHEN EXISTS(SELECT 1 FROM source_accounts WHERE profile=? AND tokens IS NOT NULL) THEN ? ELSE ? END,
-   coalesce((SELECT min(next_sync) FROM history_accounts WHERE profile=profiles.id),9223372036854775807)),
+   coalesce((SELECT min(next_sync) FROM history_accounts WHERE profile=profiles.id),9223372036854775807),
+   coalesce((SELECT resume_at FROM source_accounts WHERE profile=profiles.id AND tokens IS NOT NULL
+     AND resume_at>?),9223372036854775807)),
    favorite=?,mode=?,semantic=?,error=NULL,retry_at=NULL WHERE id=?`,
           j.id,
           now,
@@ -750,6 +758,7 @@ function complete(env:Env,j:Job,p:Profile,ranked:{mode:string,favorite?:string,s
           p.id,
           day / 2,
           day,
+          now,
           ranked.favorite ?? null,
           ranked.mode,
           Number(ranked.semantic),

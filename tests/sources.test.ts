@@ -11,6 +11,7 @@ import {
   type RatingsPage,
 } from '../src/providers/reconcile'
 import { sourceApi, sourceStatus, syncPage } from '../src/providers/sources'
+import { readTraktHistory } from '../src/providers/trakt'
 import type { Rating } from '../src/shared/types'
 
 const profile = 'person'
@@ -330,6 +331,26 @@ describe('Trakt read-only PKCE', () => {
     expect(await syncPage(enabled, profile, 'fresh')).toBe(true)
     expect(net).toHaveBeenCalledTimes(5)
     expect(await history()).toHaveLength(3)
+  })
+
+  it('keeps a renewed ratings grant but skips the watched request when consent changes during renewal', async () => {
+    const net = vi
+      .fn()
+      .mockResolvedValueOnce(token(1, 5))
+      .mockImplementationOnce(async () => {
+        await submit('/api/trakt/history', { enabled: false }, enabled)
+        return token(2)
+      })
+      .mockResolvedValueOnce(list(1))
+    vi.stubGlobal('fetch', net)
+    await connect()
+    await submit('/api/trakt/history', { enabled: true }, enabled)
+    expect(await readTraktHistory(enabled, profile)).toBeNull()
+    expect(net).toHaveBeenCalledTimes(2)
+    await createJob('renewed')
+    expect(await syncPage(enabled, profile, 'renewed')).toBe(true)
+    expect(new Headers(net.mock.calls[2][1].headers).get('authorization')).toBe('Bearer access-private-2')
+    expect(await history()).toHaveLength(1)
   })
 
   it('honors provider throttling without allowing another job to bypass Retry-After', async () => {

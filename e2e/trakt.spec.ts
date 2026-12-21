@@ -8,6 +8,10 @@ test('phone-sized Trakt sign-in, optional history, library and disconnect', asyn
   let history = false
   const switches: boolean[] = []
 
+  // Isolate this fixture from other tests sharing the local sign-in quota.
+  await page.route('**/api/create', (route) =>
+    route.continue({ headers: { ...route.request().headers(), 'CF-Connecting-IP': '192.0.2.18' } }),
+  )
   await page.route('**/api/status', async (route) => {
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({ response })

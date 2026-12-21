@@ -243,7 +243,7 @@ async function accessToken(env: Env, profile: string, config: Settings, encrypte
     throw new SourceUnavailable('credentials')
   }
   const now = Date.now()
-  if (tokens.expires > now + 60_000) return tokens.access
+  if (tokens.expires > now + 60_000) return { access: tokens.access, encrypted }
   // The provider issues single-use refresh tokens. Only one job may consume a token.
   const lease = await env.DB.prepare(`UPDATE source_accounts SET refreshing_until=?
     WHERE profile=? AND tokens=? AND refreshing_until<=?`)
@@ -254,13 +254,14 @@ async function accessToken(env: Env, profile: string, config: Settings, encrypte
     grant_type: 'refresh_token',
     refresh_token: tokens.refresh,
   })
+  const rotated = await seal(config, `tokens:${profile}`, JSON.stringify(next))
   const saved = await env.DB.prepare(
     'UPDATE source_accounts SET tokens=?,refreshing_until=0 WHERE profile=? AND tokens=?',
   )
-    .bind(await seal(config, `tokens:${profile}`, JSON.stringify(next)), profile, encrypted)
+    .bind(rotated, profile, encrypted)
     .run()
   if (!saved.meta.changes) throw new SourceUnavailable('credentials')
-  return next.access
+  return { access: next.access, encrypted: rotated }
 }
 
 interface TraktItem {
@@ -283,7 +284,7 @@ export async function readTrakt(env: Env, profile: string, cursor: string | null
     config,
     `${ratingsUrl}?page=${page}&limit=100`,
     undefined,
-    await accessToken(env, profile, config, encrypted),
+    (await accessToken(env, profile, config, encrypted)).access,
   )
   const number = (key: string) => Number(response.headers.get(`X-Pagination-${key}`) || NaN)
   const total = number('Item-Count')
@@ -338,11 +339,22 @@ export async function readTraktHistory(env: Env, profile: string) {
     Date.now(),
   ).first<string>('tokens')
   if (!encrypted) return null
+  const grant = await accessToken(env, profile, config, encrypted)
+  // Renewal can outlast an opt-out. Keep the rotated grant for ratings but
+  // only request watches if this same grant still has history enabled.
+  const allowed = await sql(
+    env,
+    'SELECT 1 FROM source_accounts WHERE profile=? AND tokens=? AND trakt_history=1 AND resume_at<=?',
+    profile,
+    grant.encrypted,
+    Date.now(),
+  ).first()
+  if (!allowed) return null
   const response = await request(
     config,
     'https://api.trakt.tv/users/me/watched/movies',
     undefined,
-    await accessToken(env, profile, config, encrypted),
+    grant.access,
   )
   const rows = (await boundedJson(response, 4 * 1024 * 1024, 'size')) as WatchedMovie[]
   const total = response.headers.get('X-Pagination-Item-Count')

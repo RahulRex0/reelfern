@@ -406,8 +406,14 @@ export async function api(req: Request, env: Env, url: URL) {
     )
   } else {
     const result = await sourceApi(path, req, env, p.id, b)
-    if (result.ok && ['/api/trakt/disconnect', '/api/trakt/history', '/api/removals'].includes(path))
-      await dispatch(env, p.id)
+    if (result.ok && ['/api/trakt/disconnect', '/api/trakt/history', '/api/removals'].includes(path)) {
+      // A consent change replaces the job. Restart an interrupted ratings
+      // import without forcing a full ratings read on every toggle.
+      const restartRatings =
+        path === '/api/trakt/history' &&
+        !!(await sql(env, "SELECT 1 FROM jobs WHERE profile=? AND phase='sync'", p.id).first())
+      await dispatch(env, p.id, restartRatings)
+    }
     return result
   }
   await dispatch(env, p.id, path === '/api/refresh')
