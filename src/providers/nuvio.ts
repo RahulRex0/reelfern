@@ -164,9 +164,13 @@ function normalize(id: string) {
 // existing watches. For unfamiliar formats, use a profile-scoped, non-resolvable key
 // that cannot collide with any previous key, including on an explicit deletion.
 async function movieKey(id: unknown, connection: Connection, stage: 'snapshot' | 'delta') {
-  if (typeof id !== 'string' || !id.trim() || id.length > 2048 || /\p{Cc}|:\/\//u.test(id))
-    throw NuvioError.incomplete(`nuvio:${stage}:invalid_id`)
+  if (id == null || (typeof id === 'string' && !id.trim()))
+    throw NuvioError.incomplete(`nuvio:${stage}:missing_id`)
+  if (typeof id !== 'string') throw NuvioError.incomplete(`nuvio:${stage}:invalid_id`)
   if (legacyId.test(id)) return normalize(id)
+  // Even a custom stream URI is just an opaque identifier. The response
+  // reader caps the entire page at 512 KiB. Never parse, open, log or
+  // retain the original value, and use the same key on a later unwatch.
   return `~${await digest(JSON.stringify([connection.user, connection.id, id]))}`
 }
 

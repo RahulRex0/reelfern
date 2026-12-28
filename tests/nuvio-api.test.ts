@@ -413,7 +413,7 @@ describe('Nuvio watch-history reads', () => {
     await expect(session.delta(11)).rejects.toMatchObject({ diagnostic: 'nuvio:delta:invalid_event_id' })
   })
   it('rejects the entire page for unusable movie data with only a fixed stage and reason', async () => {
-    const badIds = [null, 42, ' ', 'private\ntext', 'x'.repeat(2049), 'https://private.example/path']
+    const badIds = [null, undefined, ' ', 42, false, [], {}]
     network(
       [profile],
       [profile],
@@ -426,9 +426,10 @@ describe('Nuvio watch-history reads', () => {
       new Response('private', { status: 400 }),
     )
     const session = await resume((await link()).sealed)
-    for (const _ of badIds) {
+    for (const value of badIds) {
       await expect(session.snapshot(4)).rejects.toMatchObject({
-        diagnostic: 'nuvio:snapshot:invalid_id',
+        diagnostic:
+          value == null || value === ' ' ? 'nuvio:snapshot:missing_id' : 'nuvio:snapshot:invalid_id',
         reason: 'incomplete',
         message: expect.not.stringContaining('private'),
       })
@@ -502,7 +503,7 @@ describe('Nuvio watch-history reads', () => {
       [{ ...snapshot, profile_id: 3 }],
       [{ ...event, user_id: 'other' }],
       [{ ...event, profile_id: 3 }],
-      [{ ...snapshot, content_id: 'https://other.example' }],
+      [{ ...snapshot, content_id: {} }],
       Array(PAGE_SIZE + 1).fill(snapshot),
       [event, event],
       [event],
@@ -526,4 +527,28 @@ describe('Nuvio watch-history reads', () => {
     await expect(session.delta(12)).rejects.toMatchObject({ reason: 'incomplete' })
     await expect(session.delta(11)).rejects.toMatchObject({ reason: 'incomplete' })
   })
+})
+
+it('treats URI-shaped and long Nuvio IDs as opaque references and never follows or saves a link', async () => {
+  const ids = [
+    'https://other.example/private?key=an-example',
+    `stream://${'x'.repeat(4096)}`,
+    'private\ntext',
+  ]
+  const calls = network(
+    [profile],
+    [profile],
+    ids.map((content_id) => ({ ...snapshot, content_id })),
+    ids.map((content_id, i) => ({ ...event, event_id: 12 + i, content_id, operation: 'delete' })),
+  )
+  const session = await resume((await link()).sealed)
+  const added = await session.snapshot(4)
+  const removed = await session.delta(11)
+  const keys = added.map((row) => row.contentId)
+  expect(new Set(keys).size).toBe(3)
+  expect(keys.every((key) => /^~[0-9a-f]{64}$/.test(key))).toBe(true)
+  expect(removed.map((row) => row.contentId)).toEqual(keys)
+  expect(removed.every((row) => row.deleted)).toBe(true)
+  expect(calls).toHaveLength(4)
+  expect(JSON.stringify([calls, added, removed])).not.toMatch(/other\.example|an-example|stream:\/\/|private/)
 })
