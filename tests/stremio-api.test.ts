@@ -218,7 +218,7 @@ describe('Stremio diagnostics', () => {
       [Response.json([detail]), 'invalid_envelope', 'incomplete'],
       [Response.json({ error: detail }), 'invalid_error', 'incomplete'],
       [Response.json({ error: { code: 503, message: detail } }), 'api_503', 'temporary'],
-      [Response.json({ error: { code: detail, message: detail } }), 'api_error', 'credentials'],
+      [Response.json({ error: { code: detail, message: detail } }), 'api_error', 'temporary'],
       [Response.json({ other: detail }), 'missing_result', 'incomplete'],
       [[], 'invalid_user', 'incomplete'],
       [{}, 'missing_id', 'credentials'],
@@ -362,8 +362,6 @@ describe('Stremio read-only library sync', () => {
       response,
       response.slice().reverse(),
       [item, cleared, { ...item, _mtime: modified + 1 }],
-      [item, cleared],
-      [item, item, item],
       [item, other, { ...item, _id: 'tmdb:99' }],
     )
     const session = await connected()
@@ -374,9 +372,85 @@ describe('Stremio read-only library sync', () => {
     expect(await session.get(ids)).toEqual(expected)
     expect(await session.get(ids)).toEqual(expected)
     expect(await session.get([item._id])).toMatchObject([{ modified: modified + 1, watched: true }])
-    await expect(session.get([item._id])).rejects.toMatchObject({ diagnostic: 'stremio:get:duplicate_id' })
+    await expect(session.get(ids)).rejects.toMatchObject({ diagnostic: 'stremio:get:unexpected_id' })
+  })
+  it('uses the latest explicit watch time when tied revisions agree on completion, in either order', async () => {
+    const watchedAt = Date.parse(item.state.lastWatched)
+    const earlier = { ...item, state: { timesWatched: 2, lastWatched: watchedAt - 1000 } }
+    const missing = { ...item, state: { timesWatched: 1 } }
+    const rows = [missing, earlier, item]
+    const requests = mock(user, user, rows, rows.slice().reverse(), [missing, earlier])
+    const session = await connected()
+    for (const at of [watchedAt, watchedAt, watchedAt - 1000]) {
+      expect(await session.get([item._id])).toEqual([
+        { id: item._id, modified: Date.parse(item._mtime), movie: true, watched: true, watchedAt: at },
+      ])
+    }
+    expect(requests).toHaveLength(5)
+  })
+  it('rechecks only omitted and conflicting IDs once and accepts a strictly newer unwatch', async () => {
+    const cleared = { ...item, state: { timesWatched: 0 } }
+    const other = { ...item, _id: 'tt0000002' }
+    const missing = { ...item, _id: 'tmdb:73' }
+    const ids = [other._id, item._id, missing._id]
+    const modified = Date.parse(item._mtime) + 1
+    const requests = mock(user, user, [item, other, cleared], [missing, { ...cleared, _mtime: modified }])
+    const session = await connected()
+    expect(await session.get(ids)).toMatchObject([
+      { id: other._id, watched: true },
+      { id: item._id, watched: false, modified, watchedAt: 0 },
+      { id: missing._id, watched: true },
+    ])
+    expect(requests.slice(2).map((r) => r.body)).toEqual([
+      { authKey, collection: 'libraryItem', ids, all: false },
+      { authKey, collection: 'libraryItem', ids: [item._id, missing._id], all: false },
+    ])
+  })
+  it('preserves the page when an equal-time conflict lacks a newer definitive revision', async () => {
+    const cleared = { ...item, state: { timesWatched: 0 } }
+    const series = { ...item, type: 'series' }
+    const older = { ...item, _mtime: Date.parse(item._mtime) - 1 }
+    const requests = mock(
+      user,
+      user,
+      [item, cleared],
+      [item],
+      [cleared, item],
+      [older],
+      [series, item],
+      [item, series],
+    )
+    const session = await connected()
+    for (let n = 0; n < 3; n++) {
+      await expect(session.get([item._id])).rejects.toMatchObject({
+        reason: 'incomplete',
+        diagnostic: 'stremio:get:conflicting_state',
+      })
+    }
+    expect(requests).toHaveLength(8)
+  })
+  it('requires complete ID coverage on the recovery read and propagates provider rate limits', async () => {
+    const ids = [item._id, 'tt0000002', 'tmdb:73']
+    const repeated = [item, item, item]
+    const other = { ...item, _id: ids[1] }
+    const requests = mock(
+      user,
+      user,
+      repeated,
+      [other, other],
+      repeated,
+      [item, other],
+      repeated,
+      new Response(null, { status: 429, headers: { 'Retry-After': '150' } }),
+    )
+    const session = await connected()
     await expect(session.get(ids)).rejects.toMatchObject({ diagnostic: 'stremio:get:duplicate_id' })
     await expect(session.get(ids)).rejects.toMatchObject({ diagnostic: 'stremio:get:unexpected_id' })
+    await expect(session.get(ids)).rejects.toMatchObject({
+      diagnostic: 'stremio:get:http_429',
+      retryAfter: 150000,
+    })
+    expect(requests).toHaveLength(8)
   })
   it('distinguishes incomplete pages, duplicate or unexpected IDs, missing fields and invalid watched data', async () => {
     const cases = [
@@ -396,7 +470,7 @@ describe('Stremio read-only library sync', () => {
       [[{ ...item, state: { timesWatched: -1 } }], 'invalid_watched_count'],
       [[{ ...item, state: { timesWatched: 1, lastWatched: 'wrong' } }], 'invalid_last_watched'],
     ] as const
-    mock(user, user, ...cases.map(([response]) => response), [item, item])
+    mock(user, user, ...cases.map(([response]) => response), [item, item], [])
     const session = await connected()
     for (const [, check] of cases)
       await expect(session.get([item._id])).rejects.toMatchObject({
@@ -405,7 +479,7 @@ describe('Stremio read-only library sync', () => {
       })
     await expect(session.get([item._id, 'tt0000002'])).rejects.toMatchObject({
       reason: 'incomplete',
-      diagnostic: 'stremio:get:duplicate_id',
+      diagnostic: 'stremio:get:count_mismatch',
     })
   })
   it('prevents unbounded fetches and unsupported identifiers before contacting the provider', async () => {

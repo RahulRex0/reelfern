@@ -21,6 +21,7 @@ interface Connection {
 }
 export type StremioMeta = { id: string; modified: number }
 export type StremioEvent = StremioMeta & { movie: boolean; watched: boolean; watchedAt: number }
+type LibraryItem = Omit<StremioEvent, 'watchedAt'> & { watchedAt: number | null }
 
 export function stremioEnabled(env: Env): boolean {
   return env.FIXTURES !== 'local' && /^[0-9a-f]{64}$/i.test(env.HISTORY_ENCRYPTION_KEY ?? '')
@@ -80,9 +81,20 @@ async function verify(authKey: string, profileId: string) {
   return { name: user.profiles[0].name, parent: user.parent }
 }
 
-export async function connectStremio(env: Env, owner: string, authKey: string, profileId: string) {
+export async function connectStremio(
+  env: Env,
+  owner: string,
+  authKey: string,
+  profileId: string,
+  previousSealed?: string,
+) {
   const secret = await key(env)
   const { name, parent } = await verify(authKey, profileId)
+  if (previousSealed !== undefined) {
+    const prior = await open(secret, owner, previousSealed)
+    if (prior.profileId !== profileId || prior.parent !== parent)
+      throw new StremioError('credentials', 0, 'stremio:link:different_profile')
+  }
   return { name, sealed: await seal(secret, owner, { authKey, profileId, parent }) }
 }
 
@@ -99,7 +111,7 @@ function timestamp(raw: unknown, diagnostic: StremioDiagnostic): number {
 
 // Stremio Core defines watched() as state.timesWatched > 0. Removed and temporary
 // items can still be watched. Progress, a bookmark or a stale flaggedWatched cannot prove completion.
-function parseItem(value: unknown, expected: ReadonlySet<string>): StremioEvent {
+function parseItem(value: unknown, expected: ReadonlySet<string>): LibraryItem {
   const row = stremioRecord(value, 'stremio:get:invalid_item')
   const id = row._id
   if (id == null) throw new StremioError('incomplete', 0, 'stremio:get:missing_id')
@@ -121,7 +133,7 @@ function parseItem(value: unknown, expected: ReadonlySet<string>): StremioEvent 
   const watchedAt = !watched
     ? 0
     : state.lastWatched == null || state.lastWatched === ''
-      ? modified
+      ? null
       : timestamp(state.lastWatched, 'stremio:get:invalid_last_watched')
   return { id, modified, movie: true, watched, watchedAt }
 }
@@ -176,33 +188,41 @@ export async function resumeStremio(env: Env, owner: string, sealed: string) {
       if (expected.size !== ids.length)
         throw new StremioError('incomplete', 0, 'stremio:get:duplicate_request_id')
       if (!ids.every(supported)) throw new StremioError('incomplete', 0, 'stremio:get:unsupported_request_id')
-      const data = await stremioRequest('get', { ...collection, ids, all: false })
-      if (!Array.isArray(data)) throw new StremioError('incomplete', 0, 'stremio:get:invalid_list')
-      if (data.length < ids.length || data.length > maxEntries)
-        throw new StremioError('incomplete', 0, 'stremio:get:count_mismatch')
-      // Stremio can return several revisions for one ID. An older watch must
-      // never undo a newer unwatch, even when records arrive out of order.
-      const latest = new Map<string, StremioEvent>()
+      const latest = new Map<string, LibraryItem>()
       const conflicts = new Set<string>()
-      for (const row of data) {
-        const event = parseItem(row, expected)
-        const prior = latest.get(event.id)
-        if (!prior || event.modified > prior.modified) {
-          latest.set(event.id, event)
-          conflicts.delete(event.id)
-        } else if (
-          event.modified === prior.modified &&
-          (event.movie !== prior.movie || event.watched !== prior.watched || event.watchedAt !== prior.watchedAt)
-        ) {
-          conflicts.add(event.id)
+      const read = async (requested: ReadonlySet<string>) => {
+        const data = await stremioRequest('get', { ...collection, ids: [...requested], all: false })
+        if (!Array.isArray(data)) throw new StremioError('incomplete', 0, 'stremio:get:invalid_list')
+        if (data.length < requested.size || data.length > maxEntries)
+          throw new StremioError('incomplete', 0, 'stremio:get:count_mismatch')
+        for (const row of data) {
+          const event = parseItem(row, requested)
+          const prior = latest.get(event.id)
+          if (!prior || event.modified > prior.modified) {
+            latest.set(event.id, event)
+            conflicts.delete(event.id)
+          } else if (event.modified === prior.modified) {
+            if (event.movie !== prior.movie || event.watched !== prior.watched) {
+              conflicts.add(event.id)
+            } else if ((event.watchedAt ?? -1) > (prior.watchedAt ?? -1)) {
+              // Both revisions confirm a watch. Prefer the latest explicit
+              // watch time, using the modification time only as a fallback.
+              latest.set(event.id, event)
+            }
+          }
         }
       }
-      // Require complete coverage. A duplicate cannot stand in for a missing
-      // item, and conflicting latest revisions cannot safely change a watch.
+      await read(expected)
+      // Duplicate rows can crowd other IDs out of a batch. Recheck only the
+      // unresolved IDs once. A conflicting watch needs a strictly newer
+      // revision, even if the second response omits one side of the tie.
+      const unresolved = new Set(ids.filter((id) => !latest.has(id) || conflicts.has(id)))
+      if (unresolved.size) await read(unresolved)
+      if (conflicts.size) throw new StremioError('incomplete', 0, 'stremio:get:conflicting_state')
       return ids.map((id) => {
         const event = latest.get(id)
-        if (!event || conflicts.has(id)) throw new StremioError('incomplete', 0, 'stremio:get:duplicate_id')
-        return event
+        if (!event) throw new StremioError('incomplete', 0, 'stremio:get:duplicate_id')
+        return { ...event, watchedAt: event.watchedAt ?? event.modified }
       })
     },
   }

@@ -272,6 +272,7 @@ test('phone-sized Nuvio sign-in keeps the password on the provider and waits for
   const password = 'fake-browser-only-password'
   const access = 'synthetic-access'
   const refresh = 'synthetic-refresh'
+  let reconnected = false
   let linked = false
   let attempts = 0
   let leaked = false
@@ -313,14 +314,21 @@ test('phone-sized Nuvio sign-in keeps the password on the provider and waits for
       lastSync: linked ? Date.now() : null,
       watched: linked ? 7 : 0,
       pending: 0,
-      error: linked ? 'Sync paused.' : null,
+      error: linked && !reconnected ? 'Sync paused.' : null,
+      canReconnect: linked && !reconnected,
       retryAt: linked ? Date.now() + 7200000 : null,
       syncing: false,
     }
     await route.fulfill({ response, json: status })
   })
   await page.route('**/api/nuvio/connect', async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ access, refresh, index: 2 })
+    expect(route.request().postDataJSON()).toEqual({
+      access,
+      refresh,
+      index: 2,
+      ...(linked ? { reconnect: true } : {}),
+    })
+    reconnected = linked
     linked = true
     await route.fulfill({ json: { ok: true } })
   })
@@ -361,6 +369,17 @@ test('phone-sized Nuvio sign-in keeps the password on the provider and waits for
   await fits(page)
   const persisted = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
   expect([email, password, access, refresh].some((s) => persisted.includes(s))).toBe(false)
+  await button(page, 'Reconnect Nuvio').click()
+  await button(page, 'Back to Nuvio status').click()
+  await button(page, 'Reconnect Nuvio').click()
+  await login()
+  await page.getByRole('radio', { name: 'Cinema' }).check()
+  await fits(page)
+  await button(page, 'Reconnect & sync').click()
+  await expect(page.getByText('Connected to Cinema')).toBeVisible()
+  await expect(page.getByText('7 watched', { exact: true })).toBeVisible()
+  await expect(button(page, 'Reconnect Nuvio')).toHaveCount(0)
+  expect(reconnected).toBe(true)
   page.once('dialog', (dialog) => dialog.accept())
   await button(page, 'Disconnect Nuvio').click()
   await expect(button(page, 'Sign in to Nuvio')).toBeVisible()

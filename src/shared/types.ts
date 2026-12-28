@@ -99,6 +99,7 @@ export interface LibraryItem {
   pending: boolean
 }
 export interface HistoryStatus {
+  canReconnect?: boolean
   enabled: boolean
   name: string | null
   lastSync: number | null

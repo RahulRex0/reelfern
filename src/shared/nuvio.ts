@@ -15,6 +15,7 @@ const endpoints = {
 
 const messages = {
   credentials: 'Nuvio could not verify this session. Check your email and password and sign in again.',
+  differentProfile: 'Choose the same Nuvio account and profile. Your saved watches are unchanged.',
   locked: 'Nuvio could not confirm that this profile is unlocked. Try again later.',
   temporary: 'Nuvio is temporarily unavailable. Please try again later.',
   incomplete: 'Nuvio returned incomplete data. Please try again later.',
@@ -39,17 +40,22 @@ export class NuvioError extends Error {
   }
 
   get diagnostic() {
-    if (this.reason === 'credentials' && this.sessionCode) return this.sessionCode
+    if (this.sessionCode) return this.sessionCode
     return this.reason === 'locked' ? `nuvio:profile:${this.lockReason}` : `nuvio:${this.reason}`
   }
 
   static session(code: NuvioSessionCode) {
     return new NuvioError('credentials', 0, 'unknown_lock', code)
   }
+
+  static incomplete(code: NuvioSessionCode) {
+    return new NuvioError('incomplete', 0, 'unknown_lock', code)
+  }
 }
 
-export function nuvioRecord(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new NuvioError('incomplete')
+export function nuvioRecord(value: unknown, code?: NuvioSessionCode): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw code ? NuvioError.incomplete(code) : new NuvioError('incomplete')
   return value as Record<string, unknown>
 }
 
@@ -161,9 +167,16 @@ export async function nuvioRequest(
     if (endpoint === 'login') throw new NuvioError('credentials')
     if (result.status === 401 || result.status === 403)
       throw NuvioError.session(`nuvio:${endpoint}:http_${result.status}`)
-    throw new NuvioError('incomplete')
+    throw NuvioError.incomplete(`nuvio:${endpoint}:unexpected_status`)
   } catch (error) {
     // Never propagate provider bodies, session tokens, or network error text to the UI or logs.
+    if (
+      endpoint !== 'login' &&
+      error instanceof NuvioError &&
+      error.reason === 'incomplete' &&
+      !error.sessionCode
+    )
+      throw NuvioError.incomplete(`nuvio:${endpoint}:invalid_response`)
     if (error instanceof NuvioError) throw error
     throw new NuvioError('temporary')
   }
@@ -201,7 +214,8 @@ function profileLock(enabled: unknown, until: unknown) {
 
 export async function readProfiles(access: string) {
   const data = await nuvioRequest('profiles', {}, access)
-  if (!Array.isArray(data) || data.length > 6) throw new NuvioError('incomplete')
+  const invalid = 'nuvio:profiles:invalid_response'
+  if (!Array.isArray(data) || data.length > 6) throw NuvioError.incomplete(invalid)
   const seen = new Set<number>()
   const ids = new Set<string>()
   const rows = data.map((value) => {
@@ -213,7 +227,7 @@ export async function readProfiles(access: string) {
       uses_primary_addons,
       pin_enabled,
       pin_locked_until,
-    } = nuvioRecord(value)
+    } = nuvioRecord(value, invalid)
     if (
       typeof user !== 'string' ||
       !/^[\w-]{1,128}$/.test(user) ||
@@ -229,13 +243,13 @@ export async function readProfiles(access: string) {
       seen.has(index) ||
       ids.has(id)
     )
-      throw new NuvioError('incomplete')
+      throw NuvioError.incomplete(invalid)
     seen.add(index)
     ids.add(id)
     const lock = profileLock(pin_enabled, pin_locked_until)
     return { user, id, index, name, locked: !!lock, lock, usesPrimaryAddons: uses_primary_addons }
   })
-  if (rows.some((row) => row.user !== rows[0].user)) throw new NuvioError('incomplete')
+  if (rows.some((row) => row.user !== rows[0].user)) throw NuvioError.incomplete(invalid)
   return rows
 }
 

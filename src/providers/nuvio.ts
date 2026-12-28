@@ -1,3 +1,4 @@
+import { digest } from '../server/common'
 import {
   NuvioError,
   nuvioRecord,
@@ -109,12 +110,24 @@ async function selected(access: string, index: number) {
   return row
 }
 
-export async function connectNuvio(env: Env, owner: string, access: string, refresh: string, index: number) {
+export async function connectNuvio(
+  env: Env,
+  owner: string,
+  access: string,
+  refresh: string,
+  index: number,
+  previousSealed?: string,
+) {
   if (!validToken(access) || !validToken(refresh) || !Number.isInteger(index) || index < 1 || index > 6)
     throw new NuvioError('credentials')
   const key = await encryptionKey(env)
   const { user, id, name, lock } = await selected(access, index)
   if (lock) throw lock
+  if (previousSealed !== undefined) {
+    const previous = await open(key, owner, previousSealed)
+    if (previous.user !== user || previous.id !== id || previous.index !== index)
+      throw new NuvioError('differentProfile')
+  }
   return {
     sealed: await seal(key, owner, { user, id, index, access, refresh, expires: expiry(access) }),
     name,
@@ -137,9 +150,8 @@ function isCursor(n: unknown): n is number {
   return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 }
 
-function normalize(id: unknown) {
-  if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id))
-    throw new NuvioError('incomplete')
+const legacyId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+function normalize(id: string) {
   const imdb = /^(?:imdb:)?(tt\d{7,10})$/i.exec(id)
   if (imdb) return imdb[1].toLowerCase()
   const tmdb = /^tmdb:(\d{1,10})$/i.exec(id)
@@ -148,13 +160,25 @@ function normalize(id: unknown) {
   return id
 }
 
-function parsePage(data: unknown, connection: Connection, since?: number): NuvioEvent[] {
-  if (!Array.isArray(data) || data.length > PAGE_SIZE) throw new NuvioError('incomplete')
+// Nuvio accepts provider-specific string identifiers. Keep the original mapping for
+// existing watches. For unfamiliar formats, use a profile-scoped, non-resolvable key
+// that cannot collide with any previous key, including on an explicit deletion.
+async function movieKey(id: unknown, connection: Connection, stage: 'snapshot' | 'delta') {
+  if (typeof id !== 'string' || !id.trim() || id.length > 2048 || /\p{Cc}|:\/\//u.test(id))
+    throw NuvioError.incomplete(`nuvio:${stage}:invalid_id`)
+  if (legacyId.test(id)) return normalize(id)
+  return `~${await digest(JSON.stringify([connection.user, connection.id, id]))}`
+}
+
+async function parsePage(data: unknown, connection: Connection, since?: number): Promise<NuvioEvent[]> {
+  const delta = since !== undefined
+  const stage = delta ? 'delta' : 'snapshot'
+  if (!Array.isArray(data) || data.length > PAGE_SIZE)
+    throw NuvioError.incomplete(`nuvio:${stage}:invalid_response`)
   let last = since ?? 0
-  return data.map((item) => {
-    const row = nuvioRecord(item)
-    const delta = since !== undefined
-    const stage = delta ? 'delta' : 'snapshot'
+  const events: NuvioEvent[] = []
+  for (const item of data) {
+    const row = nuvioRecord(item, `nuvio:${stage}:invalid_row`)
     if (row.user_id !== undefined && row.user_id !== connection.user)
       throw NuvioError.session(`nuvio:${stage}:account_mismatch`)
     if (row.profile_id !== undefined && row.profile_id !== connection.index)
@@ -162,24 +186,36 @@ function parsePage(data: unknown, connection: Connection, since?: number): Nuvio
     const { event_id: eventId, content_type: type, operation } = row
     const deleted = delta && operation === 'delete'
     if (delta) {
-      if (!isCursor(eventId) || eventId <= last || (!deleted && operation !== 'upsert'))
-        throw new NuvioError('incomplete')
+      if (!isCursor(eventId) || eventId <= last) throw NuvioError.incomplete('nuvio:delta:invalid_event_id')
+      if (!deleted && operation !== 'upsert') throw NuvioError.incomplete('nuvio:delta:invalid_operation')
       last = eventId
-    } else if (operation !== undefined || eventId !== undefined) throw new NuvioError('incomplete')
-    const watchedAt = deleted && row.watched_at == null ? 0 : row.watched_at
-    if (typeof type !== 'string' || !type.trim() || !isCursor(watchedAt) || watchedAt > 8.64e15)
-      throw new NuvioError('incomplete')
+    } else if (operation !== undefined || eventId !== undefined)
+      throw NuvioError.incomplete('nuvio:snapshot:invalid_row')
+    if (typeof type !== 'string' || !type.trim()) throw NuvioError.incomplete(`nuvio:${stage}:invalid_row`)
     const movie = type === 'movie' && row.season == null && row.episode == null
-    return {
-      contentId: !movie && typeof row.content_id==='string' && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(row.content_id) ? 'other' : normalize(row.content_id),
+    // Episodes contribute only to paging. Never apply a series change to a movie,
+    // even if the provider omits its episode metadata or reuses a movie ID.
+    const validTime = isCursor(row.watched_at) && row.watched_at <= 8.64e15
+    if (movie && !validTime && !(deleted && row.watched_at == null))
+      throw NuvioError.incomplete(`nuvio:${stage}:invalid_watched_at`)
+    const contentId = movie
+      ? await movieKey(row.content_id, connection, stage)
+      : typeof row.content_id === 'string' && legacyId.test(row.content_id)
+        ? normalize(row.content_id)
+        : 'other'
+    events.push({
+      contentId,
       movie,
-      watchedAt,
+      watchedAt: validTime ? Number(row.watched_at) : 0,
       deleted,
       // Distinguish full pages of episodes marked together. Only the digest is persisted.
-      ...(!movie && !delta ? { episodeKey: JSON.stringify([row.season, row.episode]) } : {}),
+      ...(!movie && !delta
+        ? { episodeKey: await digest(JSON.stringify([row.id, row.content_id, row.season, row.episode])) }
+        : {}),
       ...(delta ? { eventId: last } : {}),
-    }
-  })
+    })
+  }
+  return events
 }
 
 /** Call with an exclusive connection lease. Save rotated tokens before the next network read. */
@@ -195,11 +231,14 @@ export async function resumeNuvio(
   const { index, user, id } = connection
   async function refreshSession() {
     await beforeRefresh?.()
-    const response = nuvioRecord(await nuvioRequest('refresh', { refresh_token: connection.refresh }))
+    const response = nuvioRecord(
+      await nuvioRequest('refresh', { refresh_token: connection.refresh }),
+      'nuvio:refresh:invalid_response',
+    )
     const { access_token: access, refresh_token: refresh } = response
     if (!validToken(access)) throw NuvioError.session('nuvio:refresh:invalid_access_token')
     if (!validToken(refresh)) throw NuvioError.session('nuvio:refresh:invalid_refresh_token')
-    if (response.user && nuvioRecord(response.user).id !== user)
+    if (response.user && nuvioRecord(response.user, 'nuvio:refresh:invalid_response').id !== user)
       throw NuvioError.session('nuvio:refresh:account_mismatch')
     connection.access = access
     connection.refresh = refresh
@@ -209,7 +248,14 @@ export async function resumeNuvio(
   const expired = connection.expires <= Date.now() + 60_000
   if (expired) await refreshSession()
   const current = await selected(connection.access, index).catch(async (error) => {
-    if (expired || !(error instanceof NuvioError) || error.reason !== 'credentials') throw error
+    // A successful profile listing with a missing slot is not an auth failure.
+    // Do not consume a single-use grant for that response.
+    if (
+      expired ||
+      !(error instanceof NuvioError) ||
+      (error.diagnostic !== 'nuvio:profiles:http_401' && error.diagnostic !== 'nuvio:profiles:http_403')
+    )
+      throw error
     await refreshSession()
     return selected(connection.access, index)
   })
@@ -221,7 +267,7 @@ export async function resumeNuvio(
   return {
     async cursor() {
       const cursor = await nuvioRequest('cursor', profile, connection.access)
-      if (!isCursor(cursor)) throw new NuvioError('incomplete')
+      if (!isCursor(cursor)) throw NuvioError.incomplete('nuvio:cursor:invalid_response')
       return cursor
     },
     async snapshot(page: number) {

@@ -48,6 +48,7 @@ export function HistoryConnection({ source, changed }: Props) {
   const { status, busy, post, run } = useProfile()
   const key = source === 'Nuvio' ? 'nuvio' : 'stremio'
   const account: HistoryStatus = status[key]
+  const [reconnecting, setReconnecting] = useState(false)
   if (!account.name) {
     if (!account.enabled)
       return (
@@ -62,6 +63,23 @@ export function HistoryConnection({ source, changed }: Props) {
         </div>
       )
     return <Connect source={source} changed={changed} />
+  }
+  if (reconnecting && account.canReconnect && account.enabled) {
+    return (
+      <>
+        <button type="button" className="plain" disabled={busy} onClick={() => setReconnecting(false)}>
+          Back to {source} status
+        </button>
+        <Connect
+          source={source}
+          reconnect={account.name}
+          changed={() => {
+            setReconnecting(false)
+            changed()
+          }}
+        />
+      </>
+    )
   }
   function disconnect() {
     if (
@@ -96,6 +114,7 @@ export function HistoryConnection({ source, changed }: Props) {
                   : 'Waiting for the first sync'}
           </strong>
         </span>
+        {account.error && !account.syncing && <span className="small">{account.error}</span>}
         {account.lastSync && (
           <span className="small">
             {account.syncing || account.error ? 'Last sync · ' : ''}
@@ -114,6 +133,11 @@ export function HistoryConnection({ source, changed }: Props) {
           </span>
         </div>
       </div>
+      {account.canReconnect && account.enabled && !account.syncing && (
+        <button type="button" className="primary" disabled={busy} onClick={() => setReconnecting(true)}>
+          <RefreshCw /> Reconnect {source}
+        </button>
+      )}
       {account.pending > 0 && (
         <p className="small">
           Matching prioritizes recent watches. Movies with a known ID stay excluded even before their details
@@ -145,7 +169,7 @@ async function signInTo(source: Source, email: string, password: string): Promis
     : { app: source, login: await loginStremio(email, password) }
 }
 
-function Connect({ source, changed }: Props) {
+function Connect({ source, changed, reconnect }: Props & { reconnect?: string }) {
   const { busy, post, run } = useProfile()
   const email = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
@@ -265,22 +289,28 @@ function Connect({ source, changed }: Props) {
   function connect() {
     const session = credentials.current
     if (!selected || !session || session.app !== source) return
-    void run(async () => {
-      if (session.app === 'Stremio') {
-        const selection = selectStremio(session.login, selected.id, pin.current?.value ?? '')
-        if (pin.current) pin.current.value = ''
-        const authKey = await selection.catch(() => {
-          throw new Error('Stremio couldn’t verify that profile. Check the selected profile and try again.')
-        })
-        if (session !== credentials.current) throw new Error('Session expired. Sign in again.')
-        await post('stremio/connect', { authKey, profileId: selected.id })
-      } else {
-        const { access, refresh } = session.login
-        await post('nuvio/connect', { access, refresh, index: Number(selected.id) })
-      }
-      clearSession()
-      changed()
-    }, `${source} connected. ReelFern will check for watched movies in the background.`)
+    const mode = reconnect ? { reconnect: true } : {}
+    void run(
+      async () => {
+        if (session.app === 'Stremio') {
+          const selection = selectStremio(session.login, selected.id, pin.current?.value ?? '')
+          if (pin.current) pin.current.value = ''
+          const authKey = await selection.catch(() => {
+            throw new Error('Stremio couldn’t verify that profile. Check the selected profile and try again.')
+          })
+          if (session !== credentials.current) throw new Error('Session expired. Sign in again.')
+          await post('stremio/connect', { authKey, profileId: selected.id, ...mode })
+        } else {
+          const { access, refresh } = session.login
+          await post('nuvio/connect', { access, refresh, index: Number(selected.id), ...mode })
+        }
+        clearSession()
+        changed()
+      },
+      reconnect
+        ? `${source} reconnected. Your watches are saved and sync will resume in the background.`
+        : `${source} connected. ReelFern will check for watched movies in the background.`,
+    )
   }
   if (pairing)
     return (
@@ -303,7 +333,7 @@ function Connect({ source, changed }: Props) {
         </a>
         <p className="small">
           This private link works here for three minutes. Don’t share it. Approval gives this browser a
-          Stremio session. Only Connect &amp; sync saves it to ReelFern.
+          Stremio session. Only {reconnect ? 'Reconnect & sync' : 'Connect & sync'} saves it to ReelFern.
         </p>
         {error && (
           <p role="alert" className="warning">
@@ -340,6 +370,11 @@ function Connect({ source, changed }: Props) {
         {hint && (
           <p className="small">
             Check that <b>{hint}</b> is your Stremio account before connecting.
+          </p>
+        )}
+        {reconnect && (
+          <p>
+            Choose the original profile, <b>{reconnect}</b>, to keep its saved watches.
           </p>
         )}
         <fieldset className="history-profiles">
@@ -397,7 +432,7 @@ function Connect({ source, changed }: Props) {
               permission in Install.
             </p>
             <button type="submit" className="primary" disabled={busy || !selected}>
-              <RefreshCw /> Connect &amp; sync
+              <RefreshCw /> {reconnect ? 'Reconnect & sync' : 'Connect & sync'}
             </button>
           </>
         )}
@@ -410,7 +445,14 @@ function Connect({ source, changed }: Props) {
     <>
       <div>
         <h2>{source} watch history</h2>
-        <p>Sign in to choose which {source} profile to sync. You’ll confirm before sharing a session.</p>
+        {reconnect ? (
+          <p>
+            Sign in to the same account and choose <b>{reconnect}</b>. This replaces the session and keeps
+            your saved watches.
+          </p>
+        ) : (
+          <p>Sign in to choose which {source} profile to sync. You’ll confirm before sharing a session.</p>
+        )}
       </div>
       {source === 'Stremio' && (
         <div className="stack tight">

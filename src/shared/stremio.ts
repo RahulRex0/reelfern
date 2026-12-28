@@ -89,6 +89,12 @@ function httpDiagnostic(stage: RequestStage, status: number): StremioDiagnostic 
   return `stremio:${stage}:http_other`
 }
 
+function retryDelay(response: Response) {
+  const after = response.headers.get('retry-after') ?? ''
+  const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
+  return Number.isSafeInteger(delay) && delay > 0 ? delay : 0
+}
+
 export async function stremioRequest(
   method: keyof typeof methods,
   body: Record<string, unknown>,
@@ -121,13 +127,11 @@ export async function stremioRequest(
         diagnostic = (await inspectProfileFailure(response).catch(() => undefined)) ?? diagnostic
       else await response.body?.cancel().catch(() => {})
       if (refused || response.status === 429 || response.status >= 500 || response.status === 408) {
-        const after = response.headers.get('retry-after') ?? ''
-        const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
         const reason =
           diagnostic === 'stremio:user:http_540_session' || diagnostic === 'stremio:user:http_403_session'
             ? 'credentials'
             : 'temporary'
-        throw new StremioError(reason, Number.isSafeInteger(delay) && delay > 0 ? delay : 0, diagnostic)
+        throw new StremioError(reason, retryDelay(response), diagnostic)
       }
       throw new StremioError(method === 'profile' ? 'locked' : 'credentials', 0, diagnostic)
     }
@@ -137,8 +141,19 @@ export async function stremioRequest(
       stage,
     )
     if (data.error) {
-      const { code } = stremioRecord(data.error, `stremio:${stage}:invalid_error`)
-      if (code === 429 || code === 503) throw new StremioError('temporary', 0, `stremio:${stage}:api_${code}`)
+      const { code, message } = stremioRecord(data.error, `stremio:${stage}:invalid_error`)
+      // Browser pairing also calls GetUser, but only the Worker checks a saved session.
+      const profileCheck = method === 'user' && !!inspectProfileFailure
+      const delay = profileCheck ? retryDelay(response) : 0
+      if (code === 429 || code === 503)
+        throw new StremioError('temporary', delay, `stremio:${stage}:api_${code}`)
+      if (profileCheck) {
+        // Match the server's 403/540 checks. Only a standalone GetUser
+        // error with numeric code 1 confirms a rejected session.
+        if (Object.keys(data).length === 1 && code === 1 && typeof message === 'string')
+          throw new StremioError('credentials', delay, 'stremio:user:api_session')
+        throw new StremioError('temporary', delay, 'stremio:user:api_error')
+      }
       throw new StremioError(
         method === 'profile'
           ? 'locked'

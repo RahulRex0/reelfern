@@ -1,10 +1,4 @@
-import {
-  connectNuvio,
-  nuvioEnabled,
-  NuvioError,
-  PAGE_SIZE,
-  type NuvioEvent,
-} from '../providers/nuvio'
+import { connectNuvio, nuvioEnabled, NuvioError, PAGE_SIZE, type NuvioEvent } from '../providers/nuvio'
 import {
   connectStremio,
   resumeStremio,
@@ -41,6 +35,21 @@ type HistoryAccount = {
 
 const refusedProfile =
   'Stremio refused the profile check. Saved watches are preserved. ReelFern will retry automatically.'
+const unknownProfileError =
+  'Stremio could not verify this profile. Saved watches are preserved. ReelFern will retry automatically.'
+const missingProfile =
+  'Nuvio could not find the linked profile. Check that the original profile still exists before reconnecting. Saved watches are preserved.'
+
+// A fresh sign-in can repair these links. Never offer it to override a PIN,
+// provider throttle, pending token save, or ambiguous service failure.
+function canReconnect(source: HistorySource, error: unknown) {
+  if (typeof error !== 'string') return false
+  return source === 'nuvio'
+    ? /\[nuvio:(?:refresh:(?:refresh_token_not_found|refresh_token_already_used|session_expired|session_not_found|invalid_credentials|http_401)|profiles:(?:missing|profile_mismatch|http_401))\]$/.test(
+        error,
+      )
+    : /\[stremio:user:(?:api_session|http_403_session|http_540_session|http_401)\]$/.test(error)
+}
 
 // Never record a provider body, header, status text or thrown message.
 const stremioChecks = {
@@ -99,10 +108,12 @@ function nuvioPause(error: NuvioError, backoff: number) {
   const retry = `${preserved} ReelFern will retry automatically.`
   if (error.sessionCode === 'nuvio:refresh:save_failed')
     return { message: `Sync paused while ReelFern saves the renewed session. ${retry}`, wait: backoff }
+  if (error.sessionCode === 'nuvio:profiles:missing') return { message: missingProfile, wait: interval }
   // Operator diagnostics are more specific than the user-facing recovery policy.
   if (error.reason === 'credentials')
     return {
-      message: 'Reconnect your Nuvio profile to verify the session. Saved watches stay until you disconnect.',
+      message:
+        'Reconnect your Nuvio profile to verify the session. Your saved watches will stay in ReelFern.',
       wait: interval,
     }
   switch (error.diagnostic) {
@@ -130,6 +141,22 @@ export async function linkHistory(
 ) {
   check(enabled(env, source), 'This history source is disabled.', 503)
   const { access, refresh, index, authKey, profileId } = body
+  const conflict = 'The connection changed or a sync is running. Refresh the page and try again.'
+  let previous: { sealed: string; error: string } | undefined
+  if (body.reconnect === true) {
+    const existing = await sql(
+      env,
+      `SELECT sealed,error FROM history_accounts WHERE profile=? AND source=? AND claim IS NULL
+       AND nuvio_rotation IS NULL AND nuvio_pending_sealed IS NULL
+       AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?)`,
+      profile,
+      source,
+      profile,
+      Date.now(),
+    ).first<{ sealed: string; error: string }>()
+    check(existing?.sealed && canReconnect(source, existing.error), conflict, 409)
+    previous = existing
+  }
   let connection: { name: string; sealed: string }
   try {
     if (source === 'nuvio') {
@@ -137,26 +164,51 @@ export async function linkHistory(
         typeof access === 'string' && typeof refresh === 'string' && typeof index === 'number',
         'Choose a Nuvio profile.',
       )
-      connection = await connectNuvio(env, profile, access, refresh, index)
+      connection = await connectNuvio(env, profile, access, refresh, index, previous?.sealed)
     } else {
       check(typeof authKey === 'string' && typeof profileId === 'string', 'Choose a Stremio profile.')
-      connection = await connectStremio(env, profile, authKey, profileId)
+      connection = await connectStremio(env, profile, authKey, profileId, previous?.sealed)
     }
   } catch (error) {
+    if (error instanceof StremioError && error.diagnostic === 'stremio:link:different_profile')
+      throw new ApiError(
+        'Choose the same Stremio account and profile. Your saved watches are unchanged.',
+        422,
+      )
     if (error instanceof StremioError) await logStremio(env, 'stremio:link', error)
     if (error instanceof NuvioError || error instanceof StremioError)
       throw new ApiError(error.message, error.reason === 'temporary' ? 503 : 422)
     throw error
   }
+  // Compare the exact old session again after the provider round trip. Keep
+  // watches, page progress, the provider index and the last successful sync.
+  const link = previous
+    ? sql(
+        env,
+        `UPDATE history_accounts SET sealed=?,name=?,error=NULL,attempts=0,retry_at=0,next_sync=0,
+          nuvio_save_state=NULL,nuvio_saved_at=NULL
+         WHERE profile=? AND source=? AND sealed=? AND error=? AND claim IS NULL
+          AND nuvio_rotation IS NULL AND nuvio_pending_sealed IS NULL
+          AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?)`,
+        connection.sealed,
+        connection.name,
+        profile,
+        source,
+        previous.sealed,
+        previous.error,
+        profile,
+        Date.now(),
+      )
+    : sql(
+        env,
+        'INSERT OR IGNORE INTO history_accounts(profile,source,sealed,name) VALUES(?,?,?,?)',
+        profile,
+        source,
+        connection.sealed,
+        connection.name,
+      )
   const result = await env.DB.batch([
-    sql(
-      env,
-      'INSERT OR IGNORE INTO history_accounts(profile,source,sealed,name) VALUES(?,?,?,?)',
-      profile,
-      source,
-      connection.sealed,
-      connection.name,
-    ),
+    link,
     sql(
       env,
       'UPDATE profiles SET revision=revision+1,next_due=0,error=NULL,retry_at=NULL WHERE id=? AND changes()=1',
@@ -165,7 +217,7 @@ export async function linkHistory(
   ])
   check(
     result[0].meta.changes === 1,
-    'Disconnect the current profile for this service before linking another.',
+    previous ? conflict : 'Disconnect the current profile for this service before linking another.',
     409,
   )
 }
@@ -202,17 +254,25 @@ export function historyStatus(
   data: Record<string, unknown> | undefined,
   active: boolean,
 ): Status['nuvio'] {
-  // Older Stremio 403s did not record the cause. Do not advise disconnecting
-  // (which removes imported watches) based on an ambiguous status alone.
+  // Old HTTP 403s and unclassified API failures do not establish a session rejection.
   let error = data?.error
   if (source === 'stremio' && typeof error === 'string' && error.endsWith(' [stremio:user:http_403]'))
     error = refusedProfile
+  if (source === 'stremio' && typeof error === 'string') {
+    if (error.endsWith(' [stremio:user:api_error]')) error = unknownProfileError
+    else if (error.endsWith(' [stremio:user:http_540_database]'))
+      error =
+        'Stremio reported a database error during the profile check. Your watches are saved. ReelFern will retry automatically.'
+  }
+  if (source === 'nuvio' && typeof error === 'string' && error.endsWith(' [nuvio:profiles:missing]'))
+    error = missingProfile
   // Older Nuvio pauses used the same message for a lock and a failed session check.
   if (source === 'nuvio' && error === 'Reconnect your profile to resume sync. Saved watches are preserved.')
     error =
       'Nuvio sync paused. ReelFern will check the profile and session again automatically. Saved watches are preserved.'
   return {
     enabled: enabled(env, source),
+    canReconnect: canReconnect(source, data?.error),
     name: typeof data?.name === 'string' ? data.name : null,
     watched: Number(data?.watched ?? 0),
     pending: Number(data?.pending ?? 0),
@@ -309,7 +369,8 @@ async function nuvioPage(env: Env, profile: string, account: HistoryAccount, cla
   const events = snapshot ? await source.snapshot(account.page) : await source.delta(cursor)
   const full = events.length === PAGE_SIZE
   const fingerprint = snapshot && full ? await digest(JSON.stringify(events)) : null
-  if (fingerprint && fingerprint === account.previous_page) throw new NuvioError('incomplete')
+  if (fingerprint && fingerprint === account.previous_page)
+    throw NuvioError.incomplete('nuvio:snapshot:repeated_page')
   const nextCursor = snapshot ? cursor : (events.at(-1)?.eventId ?? cursor)
   const nextPage = snapshot && full ? account.page + 1 : 0
   const finished = !snapshot && !full
@@ -328,7 +389,12 @@ async function stremioPage(env: Env, profile: string, account: HistoryAccount) {
   } catch {
     throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_json')
   }
-  if (!index || typeof index !== 'object' || Array.isArray(index) || !Object.values(index).every(Number.isFinite))
+  if (
+    !index ||
+    typeof index !== 'object' ||
+    Array.isArray(index) ||
+    !Object.values(index).every(Number.isFinite)
+  )
     throw new StremioError('incomplete', 0, 'stremio:queue:invalid_index_shape')
   const queue = await sql(
     env,
@@ -470,13 +536,15 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
         ? nuvioPause(error, backoff)
         : error.reason === 'locked' || error.reason === 'credentials'
           ? { wait: interval, message: 'Reconnect your profile to resume sync. Saved watches are preserved.' }
-          : code?.startsWith('stremio:user:http_403')
-            ? // Keep the normal 12-hour interval. A refusal should not increase request frequency.
-              { wait: interval, message: refusedProfile }
-            : {
-                wait: backoff,
-                message: 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.',
-              }
+          : code === 'stremio:user:api_error'
+            ? { wait: interval, message: unknownProfileError }
+            : code?.startsWith('stremio:user:http_403')
+              ? // Keep the normal 12-hour interval. A refusal should not increase request frequency.
+                { wait: interval, message: refusedProfile }
+              : {
+                  wait: backoff,
+                  message: 'Sync paused. Saved watches are preserved. ReelFern will retry automatically.',
+                }
     const retry = Date.now() + Math.max(wait, error.retryAfter)
     const writes = guardedUpdate(
       env,
@@ -495,7 +563,8 @@ export async function historyPage(env: Env, job: Job, source: HistorySource, fol
     // An item can disappear between the index and a queued read. Rebuild the
     // queue from a fresh index next time, retaining all confirmed watches.
     if (error instanceof StremioError && error.reason === 'incomplete') {
-      const badIndex = code === 'stremio:queue:invalid_index_json' || code === 'stremio:queue:invalid_index_shape'
+      const badIndex =
+        code === 'stremio:queue:invalid_index_json' || code === 'stremio:queue:invalid_index_shape'
       writes.push(
         sql(
           env,

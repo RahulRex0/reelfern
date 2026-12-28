@@ -141,6 +141,32 @@ describe('Nuvio private connection', () => {
     await expect(resume(sealed)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:account_mismatch' })
     expect(calls.every((c) => c.url === `${rpc}sync_pull_profiles`)).toBe(true)
   })
+  it('accepts new credentials only for the original unlocked account, profile and slot when reconnecting', async () => {
+    const calls = network(
+      [profile],
+      [{ ...profile, name: 'Renamed' }],
+      [{ ...profile, user_id: 'different-account' }],
+      [{ ...profile, id: 'replacement' }],
+      [{ ...profile, profile_index: 1 }],
+      [{ ...profile, pin_enabled: true }],
+      [profile],
+    )
+    const { sealed } = await link(expired)
+    const reconnect = (index = 2, previous = sealed) =>
+      connectNuvio(enabled, owner, 'new-access', 'new-refresh', index, previous)
+    const updated = await reconnect()
+    expect(updated.name).toBe('Renamed')
+    expect(updated.sealed).not.toBe(sealed)
+    for (const index of [2, 2, 1]) {
+      await expect(reconnect(index)).rejects.toMatchObject({
+        reason: 'differentProfile',
+        message: 'Choose the same Nuvio account and profile. Your saved watches are unchanged.',
+      })
+    }
+    await expect(reconnect()).rejects.toMatchObject({ reason: 'locked' })
+    await expect(reconnect(2, '')).rejects.toMatchObject({ reason: 'credentials' })
+    expect(calls.every((c) => c.url === `${rpc}sync_pull_profiles`)).toBe(true)
+  })
   it('keeps unverified lock metadata closed and accepts an elapsed provider lock', async () => {
     const malformed = [false, 1, '', '0', '2020-02-30T11:00:00Z', '2020-01-01T11:00:00', 'not a date']
     network(
@@ -221,6 +247,30 @@ describe('Nuvio private connection', () => {
     await expect(resume(sealed, save)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:http_403' })
     expect(save).toHaveBeenCalledTimes(4)
     expect(calls).toHaveLength(13)
+  })
+  it('does not rotate a valid token for a missing slot and still renews on expiry or HTTP 403', async () => {
+    const calls = network(
+      [profile],
+      [],
+      new Response(null, { status: 403 }),
+      login,
+      [profile],
+      [profile],
+      login,
+      [],
+    )
+    const { sealed } = await link()
+    const save = vi.fn(async () => {})
+    await expect(resume(sealed, save)).rejects.toMatchObject({ diagnostic: 'nuvio:profiles:missing' })
+    expect(save).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(2)
+    await expect(resume(sealed, save)).resolves.toBeDefined()
+    expect(save).toHaveBeenCalledTimes(1)
+    await expect(resume((await link(expired)).sealed, save)).rejects.toMatchObject({
+      diagnostic: 'nuvio:profiles:missing',
+    })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(calls.filter((c) => c.url === `${tokens}refresh_token`)).toHaveLength(2)
   })
   it.each([
     ['error_code', 'refresh_token_not_found'],
@@ -309,6 +359,92 @@ describe('Nuvio private connection', () => {
   })
 })
 describe('Nuvio watch-history reads', () => {
+  it('retains opaque movie keys across snapshots and deletions without exposing unfamiliar IDs', async () => {
+    const raw = 'catalog:private series/映画 #2'
+    const other = { ...profile, id: 'different-profile' }
+    network(
+      [profile],
+      [profile],
+      [raw, 'tmdb:00042', 'tt0000001', 'trakt:22', '7', 'x'.repeat(129)].map((content_id) => ({
+        ...snapshot,
+        content_id,
+      })),
+      [{ ...event, content_id: raw, operation: 'delete', watched_at: null }],
+      [other],
+      [other],
+      [{ ...snapshot, content_id: raw }],
+    )
+    const session = await resume((await link()).sealed)
+    const rows = await session.snapshot(4)
+    const key = rows[0].contentId
+    expect(key).toMatch(/^~[0-9a-f]{64}$/)
+    expect(rows.slice(1, 5).map((r) => r.contentId)).toEqual(['tmdb:42', 'tt0000001', 'trakt:22', '7'])
+    expect(rows[5].contentId).toMatch(/^~[0-9a-f]{64}$/)
+    expect(rows[5].contentId).not.toBe(key)
+    expect(JSON.stringify(rows)).not.toContain('private')
+    expect(await session.delta(11)).toEqual([{ ...rows[0], eventId: 12, watchedAt: 0, deleted: true }])
+    const another = await resume((await link()).sealed)
+    expect((await another.snapshot(4))[0].contentId).not.toBe(key)
+  })
+  it('counts series rows for paging even without movie metadata and still guards identity and cursor order', async () => {
+    const episode = { ...snapshot, content_type: 'series', content_id: null, watched_at: null }
+    const change = { ...episode, event_id: 14, operation: 'delete' }
+    const full = (prefix: string) =>
+      Array.from({ length: PAGE_SIZE }, (_, i) => ({ ...episode, id: prefix + i }))
+    network(
+      [profile],
+      [profile],
+      full('private-a'),
+      full('private-b'),
+      [episode, snapshot],
+      [event, change],
+      [{ ...episode, profile_id: 1 }],
+      [change, change],
+    )
+    const session = await resume((await link()).sealed)
+    const first = await session.snapshot(3)
+    expect(first).toHaveLength(PAGE_SIZE)
+    expect(first.every((e) => !e.movie)).toBe(true)
+    expect(JSON.stringify(first)).not.toContain('private')
+    expect(await session.snapshot(4)).not.toEqual(first)
+    expect((await session.snapshot(5)).map((e) => e.movie)).toEqual([false, true])
+    expect((await session.delta(11))[1]).toMatchObject({ eventId: 14, movie: false, deleted: true })
+    await expect(session.snapshot(4)).rejects.toMatchObject({ diagnostic: 'nuvio:snapshot:profile_mismatch' })
+    await expect(session.delta(11)).rejects.toMatchObject({ diagnostic: 'nuvio:delta:invalid_event_id' })
+  })
+  it('rejects the entire page for unusable movie data with only a fixed stage and reason', async () => {
+    const badIds = [null, 42, ' ', 'private\ntext', 'x'.repeat(2049), 'https://private.example/path']
+    network(
+      [profile],
+      [profile],
+      ...badIds.map((content_id) => [snapshot, { ...snapshot, content_id }]),
+      [{ ...snapshot, watched_at: null }],
+      [{ ...event, watched_at: Number.MAX_SAFE_INTEGER }],
+      [{ ...event, content_type: null }],
+      [{ ...event, operation: 'private' }],
+      new Response('private'),
+      new Response('private', { status: 400 }),
+    )
+    const session = await resume((await link()).sealed)
+    for (const _ of badIds) {
+      await expect(session.snapshot(4)).rejects.toMatchObject({
+        diagnostic: 'nuvio:snapshot:invalid_id',
+        reason: 'incomplete',
+        message: expect.not.stringContaining('private'),
+      })
+    }
+    await expect(session.snapshot(4)).rejects.toMatchObject({
+      diagnostic: 'nuvio:snapshot:invalid_watched_at',
+    })
+    for (const code of [
+      'invalid_watched_at',
+      'invalid_row',
+      'invalid_operation',
+      'invalid_response',
+      'unexpected_status',
+    ])
+      await expect(session.delta(11)).rejects.toMatchObject({ diagnostic: `nuvio:delta:${code}` })
+  })
   it.each([401, 403])('identifies which history read returned HTTP %i', async (status) => {
     const denied = () => new Response('private detail', { status })
     network([profile], [profile], denied(), denied(), denied())

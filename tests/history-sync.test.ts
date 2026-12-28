@@ -1311,3 +1311,109 @@ it('commits 10,000 Trakt watches together and preserves them when a later import
     })
   }
 })
+
+it('resumes a rejected Nuvio session at the saved cursor without removing watches or switching profiles', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const first = (await h.finish()).nuvio
+  h.provider.refreshFailure = Response.json({ error_code: 'refresh_token_not_found' }, { status: 400 })
+  const paused = (await h.tick(13)).nuvio
+  expect(paused).toMatchObject({ canReconnect: true, watched: first.watched, lastSync: first.lastSync })
+  const saved = await nuvioSealed()
+  const reconnect = () =>
+    h.api('nuvio/connect', { ...cred, reconnect: true, refresh: 'new.synthetic.refresh' })
+  h.provider.nuvioId = 'reused-slot'
+  expect((await reconnect()).status).toBe(422)
+  h.provider.nuvioId = 'slot'
+  await sql(env, "UPDATE history_accounts SET claim='in-flight' WHERE source='nuvio'").run()
+  expect((await reconnect()).status).toBe(409)
+  await sql(env, "UPDATE history_accounts SET claim=NULL,nuvio_rotation='saving' WHERE source='nuvio'").run()
+  expect((await reconnect()).status).toBe(409)
+  await sql(env, "UPDATE history_accounts SET nuvio_rotation=NULL WHERE source='nuvio'").run()
+  expect(await nuvioSealed()).toBe(saved)
+  expect((await h.status()).nuvio).toMatchObject({ watched: first.watched, error: paused.error })
+  h.provider.refreshFailure = null
+  h.provider.delta = [event(9, 'tt0000005')]
+  expect((await reconnect()).ok).toBe(true)
+  expect(await nuvioSealed()).not.toBe(saved)
+  expect((await h.status()).nuvio).toMatchObject({ watched: first.watched, lastSync: first.lastSync })
+  expect((await h.finish()).nuvio).toMatchObject({
+    canReconnect: false,
+    watched: first.watched + 1,
+    error: null,
+    lastSync: Date.now(),
+  })
+  expect(h.provider.cursors).toEqual([7, 8])
+  expect(h.provider.calls.filter((call) => call === 'sync_pull_watched_items')).toHaveLength(1)
+})
+
+it('rejects stale or unrelated Stremio sign-ins and preserves the existing library index on reconnect', async () => {
+  const h = await setup()
+  await h.api('stremio/connect', stremioSession)
+  const first = (await h.finish()).stremio
+  const reconnect = () => h.api('stremio/connect', { ...stremioSession, reconnect: true })
+  expect((await reconnect()).status).toBe(409)
+  h.provider.stremioFailure = Response.json({ error: { code: 1, message: 'private' } })
+  const paused = (await h.tick(13)).stremio
+  expect(paused).toMatchObject({ watched: 2, lastSync: first.lastSync, canReconnect: true })
+  expect(paused.error).not.toContain('private')
+  h.provider.stremioFailure = Response.json({ result: { _id: stremioSession.profileId, parent_id: 'other' } })
+  expect((await reconnect()).status).toBe(422)
+  h.provider.stremioFailure = null
+  const before = h.provider.fetched.length
+  expect((await reconnect()).ok).toBe(true)
+  expect((await h.status()).stremio).toMatchObject({ watched: 2, lastSync: first.lastSync })
+  expect((await h.finish()).stremio).toMatchObject({
+    watched: 2,
+    lastSync: Date.now(),
+    canReconnect: false,
+    error: null,
+  })
+  expect(h.provider.fetched).toHaveLength(before)
+})
+
+it('keeps unclassified GetUser errors on automatic retry, including legacy reconnect advice', async () => {
+  const h = await setup()
+  await h.api('stremio/connect', stremioSession)
+  const first = (await h.finish()).stremio
+  const legacy =
+    'Reconnect your profile to resume sync. Saved watches are preserved. [stremio:user:api_error]'
+  await sql(env, "UPDATE history_accounts SET error=? WHERE source='stremio'", legacy).run()
+  const old = (await h.status()).stremio
+  expect(old.canReconnect).toBe(false)
+  expect(old.error).not.toMatch(/reconnect/i)
+  h.provider.stremioFailure = Response.json({ error: { code: 777, message: 'private' } })
+  h.provider.stremioCalls.length = 0
+  const paused = (await h.tick(12)).stremio
+  expect(paused).toMatchObject({
+    error: old.error,
+    canReconnect: false,
+    watched: 2,
+    lastSync: first.lastSync,
+    retryAt: Date.now() + day / 2,
+  })
+  expect(h.provider.stremioCalls).toEqual(['/api/getUser'])
+  h.provider.stremioFailure = null
+  expect((await h.tick(12)).stremio).toMatchObject({ watched: 2, error: null, lastSync: Date.now() })
+})
+
+it('does not overwrite a connection claimed during a provider check', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const first = (await h.finish()).nuvio
+  h.provider.refreshFailure = Response.json({ error_code: 'refresh_token_not_found' }, { status: 400 })
+  const paused = (await h.tick(13)).nuvio
+  const sealed = await nuvioSealed()
+  const network = fetch
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const response = await network(url, init)
+    if (url.endsWith('/sync_pull_profiles'))
+      await sql(env, "UPDATE history_accounts SET claim='other-reader' WHERE source='nuvio'").run()
+    return response
+  })
+  const r = await h.api('nuvio/connect', { ...cred, reconnect: true })
+  expect(r.status).toBe(409)
+  expect(await nuvioSealed()).toBe(sealed)
+  expect((await h.status()).nuvio).toMatchObject({ watched: first.watched, error: paused.error })
+  expect(h.queue).toHaveLength(0)
+})
