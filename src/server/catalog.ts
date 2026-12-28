@@ -17,10 +17,17 @@ import { ApiError, check, digest, excluded, fixture, sql, type Profile } from '.
 import { letterboxdLists, letterboxdPage } from './letterboxd-lists'
 
 const pageSize = 20
-const addon = {
-  id: 'io.github.rahulrex0.reelfern',
-  version: '1.1.1',
-  name: 'ReelFern • Movie Recommendation Rows',
+function addon(origin: string) {
+  return {
+    id: 'io.github.rahulrex0.reelfern',
+    version: '1.1.2',
+    name: 'ReelFern • Movie Recommendation Rows',
+    contactEmail: 'rahulrex551@gmail.com',
+    logo: `${origin}/stremio.png`,
+    types: ['movie'],
+    resources: ['catalog'],
+    idPrefixes: ['tt'],
+  }
 }
 function label(row: RowId, p: Profile, prefs: Preferences) {
   if (row === 'for-you' && p.mode !== 'personalized')
@@ -81,12 +88,8 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
   check(request.method === 'GET', 'Read only.', 405)
   if (url.pathname === '/manifest.json') {
     return Response.json({
-      ...addon,
+      ...addon(url.origin),
       description: `Personal movie recommendations from IMDb and Letterboxd ratings, Stremio and Nuvio watch history (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
-      logo: `${url.origin}/icon.svg`,
-      types: ['movie'],
-      resources: ['catalog'],
-      idPrefixes: ['tt'],
       catalogs: [],
       behaviorHints: { configurable: true, configurationRequired: true },
     })
@@ -124,12 +127,8 @@ export async function tv(request: Request, env: Env, url: URL, ctx?: Pick<Execut
     const prefs: Preferences = JSON.parse(profile.preferences)
     const lists = await letterboxdLists(env, profile.id)
     const response = Response.json({
-      ...addon,
+      ...addon(url.origin),
       description: `Your personal movie recommendation rows (movies only — TV series are not included yet). Configure at ${url.origin}/configure`,
-      logo: `${url.origin}/icon.svg`,
-      types: ['movie'],
-      resources: ['catalog'],
-      idPrefixes: ['tt'],
       behaviorHints: { configurable: true, configurationRequired: false },
       catalogs: [
         ...prefs.rows.map((row) => ({ id: row, name: label(row, profile, prefs) })),

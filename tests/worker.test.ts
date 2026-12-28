@@ -117,6 +117,18 @@ it('serves a public configurable root manifest with CORS for Stremio directories
   expect(qrMatrix('x'.repeat(300))).toBeNull()
 })
 
+it('uses the same support email and a same-origin PNG in both Stremio manifests', async () => {
+  const { request, user } = harness()
+  const directory = await request('https://localhost:8787/manifest.json')
+  const { contactEmail, logo } = (await directory.json()) as { contactEmail: string; logo: string }
+  expect(contactEmail).toMatch(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)
+  expect(logo).toBe('https://localhost:8787/stremio.png')
+
+  const profile = await user()
+  const personal = await request(profile.manifest)
+  expect(await personal.json()).toMatchObject({ contactEmail, logo: `${origin}/stremio.png` })
+})
+
 it('keeps a digest-only TV credential separate from settings, rejects CSRF and deletes pending data', async () => {
   const { request, user, finish } = harness()
   const a = await user()
