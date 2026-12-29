@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { popularFixtureMovies } from '../src/engine/fixtures'
 import { defaults, type Status, type TraktCheck } from '../src/shared/types'
 
 test('phone-sized Trakt sign-in, optional history, library and disconnect', async ({ page }) => {
@@ -126,11 +127,7 @@ test('phone-sized Trakt sign-in, optional history, library and disconnect', asyn
   await expect(button('Create profile')).toBeVisible()
 })
 
-test('phone-sized Trakt distinguishes an empty history, disabled history and expired access', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.clock.install()
+function traktStatus() {
   const history = { enabled: false, lastSync: null, watched: 0, pending: 0, syncing: false, error: null }
   const status = {
     csrf: 'test-csrf',
@@ -146,6 +143,70 @@ test('phone-sized Trakt distinguishes an empty history, disabled history and exp
     removals: [],
     preview: {},
   } satisfies Partial<Status>
+  return { status, history }
+}
+
+test('background sync refreshes revised scores, popular movies and skipped films', async ({ page }) => {
+  await page.clock.install()
+  const { status } = traktStatus()
+  status.traktRatings.total = 1
+  status.counts.movies = 1
+  status.counts.unresolved = 1
+  status.traktHistory.watched = 0
+  const [skipped, watched, next, final] = popularFixtureMovies()
+  const firstSync = Date.now()
+  const nuvio = { ...status.nuvio, enabled: true, name: 'Home', watched: 1, lastSync: firstSync }
+  const refreshAt = Date.now() + 86_400_000
+  let score = 6
+  const item = { id: 'tt0000999', kind: 'movie', watched: true, source: 'trakt' }
+  await page.route('**/api/status', (route) =>
+    route.fulfill({ json: { ...status, nuvio, fixture: true, progress: 'Checking rating sources' } }),
+  )
+  await page.route('**/api/library?*', (route) =>
+    route.fulfill({ json: { items: [{ ...item, score }], total: 1 } }),
+  )
+  await page.route('**/api/popular?*', (route) => {
+    const synced = status.traktHistory.watched > 0
+    const check = new URL(route.request().url()).searchParams.get('check')?.split(',').map(Number) ?? []
+    const seen = synced ? [skipped.tmdb, watched.tmdb] : []
+    if (nuvio.lastSync > firstSync) seen.push(next.tmdb)
+    const excluded = check.filter((id) => seen.includes(id))
+    const movies = [skipped, watched, next, final].filter((m) => !seen.includes(m.tmdb))
+    return route.fulfill({ json: { movies, refreshAt, excluded, nextCursor: 1, hasMore: false } })
+  })
+  await page.goto('/configure')
+  const rating = page.getByLabel(`Score for ${item.id}`)
+  const card = page.locator('.popular-card strong')
+  await expect(rating).toHaveValue('6')
+  await page.getByRole('button', { name: `Skip ${skipped.name}` }).click()
+  await expect(card).toHaveText(watched.name)
+
+  // The rating changed without affecting the number of rated titles.
+  score = 9
+  status.traktRatings.lastSync += 1000
+  await page.clock.fastForward(3001)
+  await expect(rating).toHaveValue('9')
+
+  // History can finish on a later poll without another ratings update.
+  status.traktHistory.watched = 2
+  status.traktHistory.lastSync += 2000
+  await page.clock.fastForward(3001)
+  await expect(page.getByText('2 watched on Trakt')).toBeVisible()
+  await expect(card).toHaveText(next.name)
+  await expect(page.getByRole('button', { name: /Show skipped/ })).toHaveCount(0)
+
+  // Nuvio can add one watch and remove another in the same sync.
+  nuvio.lastSync += 3000
+  await page.clock.fastForward(3001)
+  await expect(card).toHaveText(final.name)
+})
+
+test('phone-sized Trakt distinguishes an empty history, disabled history and expired access', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.clock.install()
+  const { status, history } = traktStatus()
   await page.route('**/api/status', (route) => route.fulfill({ json: status }))
   await page.route('**/api/library?*', (route) => route.fulfill({ json: { items: [], total: 0 } }))
   await page.route('**/api/popular?*', (route) =>

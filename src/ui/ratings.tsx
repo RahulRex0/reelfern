@@ -5,6 +5,7 @@ import type { LibraryItem, SearchResult, TraktCheck, TraktCheckResult } from '..
 import {
   api,
   dateLabel,
+  librarySyncKey,
   ratingSources,
   RequestError,
   useProfile,
@@ -974,11 +975,7 @@ function Library({ revision, changed }: { revision: number; changed: () => void 
     counts.movies,
     counts.scored,
     counts.unresolved,
-    ...[nuvio, stremio, traktHistory].flatMap((connection) => [
-      connection.lastSync,
-      connection.watched,
-      connection.pending,
-    ]),
+    librarySyncKey(status),
   ].join('-')
   // biome-ignore lint/correctness/useExhaustiveDependencies: changes to the remote library invalidate the displayed page.
   useEffect(() => {

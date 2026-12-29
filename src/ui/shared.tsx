@@ -40,6 +40,15 @@ export async function api<T>(path: string, payload?: unknown, csrf?: string): Pr
   return json as T
 }
 
+// A sync can replace a rating or swap one watched movie for another
+// without changing any totals. Matching pending watches also changes eligibility.
+export function librarySyncKey({ nuvio, stremio, traktHistory, traktRatings }: Status) {
+  return [
+    traktRatings.lastSync,
+    ...[nuvio, stremio, traktHistory].flatMap(({ lastSync, watched, pending }) => [lastSync, watched, pending]),
+  ].join('-')
+}
+
 export const views = ['Ratings', 'My rows', 'Install', 'Account'] as const
 export type View = (typeof views)[number]
 export const ratingSources = [

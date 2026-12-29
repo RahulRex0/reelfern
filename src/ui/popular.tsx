@@ -3,7 +3,7 @@ import { Check, LoaderCircle, RotateCcw, SkipForward, Star, X } from 'lucide-rea
 import type { PopularResponse, SearchResult } from '../shared/types'
 import { Feedback } from './feedback'
 import type { QuickRatings } from './quick-ratings'
-import { api, RequestError, useProfile } from './shared'
+import { api, librarySyncKey, RequestError, useProfile } from './shared'
 
 const previewCount = 5
 const refillAt = previewCount + 4
@@ -98,6 +98,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
     [display, excluded, signOut, status.tmdb],
   )
 
+  const syncKey = librarySyncKey(status)
   // biome-ignore lint/correctness/useExhaustiveDependencies: these values invalidate existing picks, unlike our own score confirmations.
   useEffect(() => {
     void load(true)
@@ -111,7 +112,7 @@ function useMovieQueue(externalRevision: number, excluded: RefObject<Set<number>
       generation.current++
       fetching.current = false
     }
-  }, [load, externalRevision, status.nuvio.watched, status.stremio.watched])
+  }, [load, externalRevision, syncKey])
 
   function advance(movie: SearchResult, skip = false) {
     if (current.current[0] !== movie) return
