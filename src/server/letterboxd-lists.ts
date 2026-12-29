@@ -58,7 +58,8 @@ export async function updateLetterboxdList(env: Env, profile: string, body: Reco
      SELECT ?1,?2,?3,?4,?5,?6
      WHERE (SELECT count(*) FROM letterboxd_lists WHERE profile=?1 AND id<>?2) < ?7
        AND NOT EXISTS (
-         SELECT 1 FROM json_each(?5) j LEFT JOIN movies m ON m.id=j.value WHERE m.data IS NULL
+         SELECT 1 FROM json_each(?5) j LEFT JOIN movies m ON m.id=j.value
+         WHERE m.data IS NULL OR (m.data->>'tmdbMissing') IS 1
        )
      ON CONFLICT(profile,id) DO UPDATE SET ids=excluded.ids
      RETURNING id`,

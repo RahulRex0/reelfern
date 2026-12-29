@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { expect, it } from 'vitest'
 import { fixtureMovie } from '../src/engine/fixtures'
-import { digest, random, sql, storeMovie } from '../src/server/common'
+import { digest, markMovieMissing, random, sql, storeMovie } from '../src/server/common'
 import { exportLetterboxdLists, letterboxdLists, updateLetterboxdList } from '../src/server/letterboxd-lists'
 import { defaults } from '../src/shared/types'
 import worker from '../src/worker'
@@ -141,6 +141,18 @@ it('protects list changes with CSRF and handles the full 4,000-film limit on the
   expect(await a.films(saved.id, 3980)).toEqual(ids.slice(-20))
   expect(await (await a.request('/api/export')).json()).toMatchObject({ letterboxdLists: [list] })
   expect(await (await a.request(path, { remove: saved.id })).json()).toEqual({ lists: [] })
+})
+
+it('preserves the saved list if TMDB removes a match between preview and confirmation', async () => {
+  await account('a')
+  const ids = await seed(3)
+  const list = { name: 'Favourites', watchlist: false, ids: ids.slice(0, 2) }
+  await updateLetterboxdList(env, 'a', list)
+  await markMovieMissing(env, fixtureMovie(3).tmdb).run()
+  await expect(updateLetterboxdList(env, 'a', { ...list, ids: ids.slice(1) })).rejects.toMatchObject({
+    status: 409,
+  })
+  expect(await exportLetterboxdLists(env, 'a')).toEqual([list])
 })
 
 it('rejects invalid or unmatched lists without replacing saved titles and enforces the cap on new rows only', async () => {

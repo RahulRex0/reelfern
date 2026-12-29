@@ -5,7 +5,8 @@ import { fixtureMovie } from '../src/engine/fixtures'
 import { changes, recentQuery, score } from '../src/server/aggregate'
 import { digest, random, sql, storeMovie, type Job } from '../src/server/common'
 import { importLetterboxd } from '../src/server/letterboxd'
-import { edit, library } from '../src/server/library'
+import { edit, ingest, library } from '../src/server/library'
+import { compareRatings } from '../src/shared/csv'
 import { defaults, type Movie } from '../src/shared/types'
 import worker from '../src/worker'
 
@@ -145,6 +146,23 @@ it('keeps the latest rating and diary date independently, exports both, and remo
     ratings: [],
     history: [{ id: watched.id }],
   })
+})
+
+it('previews first IMDb CSV ratings over Letterboxd scores exactly as the import applies them', async () => {
+  await account()
+  const ids = [film.id, diary.id, watched.id]
+  await importLetterboxd(env, profile, { films: ids.map((id) => ({ ...rating, id })) })
+  const ratings = ['2026-03-04', date, '2026-03-06'].map((date, index) => ({
+    id: ids[index],
+    date,
+    score: 5,
+    kind: 'movie' as const,
+  }))
+  const preview = compareRatings(ratings, await lookup())
+  const { result } = await ingest(env, profile, { batch: crypto.randomUUID(), index: 0, total: 1, ratings })
+  expect(result.added).toBe(3)
+  expect(result).toMatchObject(preview)
+  expect((await lookup()).map(({ source, score }) => [source, score])).toEqual(ids.map(() => ['csv', 5]))
 })
 
 it('preserves manual and external scores, manual marks, hidden flags and linked watches independently', async () => {

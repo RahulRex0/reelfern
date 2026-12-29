@@ -124,7 +124,7 @@ async function candidates(env: Env, films: Film[]) {
 }
 
 async function moviesById(env: Env, ids: number[]) {
-  const movies = new Map<number, Movie>()
+  const movies = new Map<number, Movie | null>()
   if (!ids.length) return movies
   const rows = await sql(
     env,
@@ -134,8 +134,10 @@ async function moviesById(env: Env, ids: number[]) {
     Date.now(),
   ).all<{ id: string; tmdb: number; data: string }>()
   for (const { id, tmdb, data } of rows.results) {
-    const movie = JSON.parse(data) as Movie
-    if (tt.test(id) && movie.id === id && movie.tmdb === tmdb) movies.set(tmdb, movie)
+    const movie = JSON.parse(data) as Movie & { tmdbMissing?: number }
+    // A cached 404 retains metadata for existing ratings. Wait for expiry before retrying it.
+    if (movie.tmdbMissing === 1) movies.set(tmdb, null)
+    else if (tt.test(id) && movie.id === id && movie.tmdb === tmdb) movies.set(tmdb, movie)
   }
   const fresh = await lookups(
     env,

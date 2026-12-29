@@ -111,6 +111,29 @@ describe('Letterboxd matching', () => {
     expect(fetcher).toHaveBeenCalledTimes(6)
   })
 
+  it('keeps a 404 unmatched on retry even when old details remain for prior ratings', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ results: [film] }))
+      .mockResolvedValueOnce(Response.json(film))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(film))
+    vi.stubGlobal('fetch', fetcher)
+    const original = await match([query])
+    expect(original.matches[0][0].id).toBe(film.imdb_id)
+    const expire = () => sql(env, 'UPDATE movies SET expires=0 WHERE tmdb=?', film.id).run()
+    for (const attempts of [3, 4]) {
+      await expire()
+      expect(await match([query])).toEqual({ matches: [[]] })
+      expect(await match([query, { ...query, tmdb: film.id }])).toEqual({ matches: [[], []] })
+      expect(fetcher).toHaveBeenCalledTimes(attempts)
+    }
+    await expire()
+    expect(await match([query])).toEqual(original)
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
   it('stores explicit selections without changing automatic title matches', async () => {
     const fetcher = vi.fn(async (url: string) =>
       new URL(url).pathname.endsWith('/501') ? Response.json(film) : Response.json({ results: [] }),

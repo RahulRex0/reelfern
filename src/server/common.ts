@@ -131,12 +131,14 @@ export const excluded = (id: string) =>
 // Keep historical metadata for ratings and watch history. A successful
 // storeMovie replaces the entire JSON document, clearing the missing flag.
 export function markMovieMissing(env: Env, tmdb: number) {
+  const now = Date.now()
   return sql(
     env,
     `UPDATE movies SET data=json_set(data,'$.tmdbMissing',1),expires=?
-     WHERE tmdb=? AND data IS NOT NULL AND (data->>'tmdbMissing') IS NOT 1`,
-    Date.now() + day,
+     WHERE tmdb=? AND data IS NOT NULL AND ((data->>'tmdbMissing') IS NOT 1 OR expires<=?)`,
+    now + day,
     tmdb,
+    now,
   )
 }
 
