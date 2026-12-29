@@ -217,7 +217,15 @@ describe('Conservative day-to-day recommendation rotation', () => {
   it.each([
     { favorites: [6, 7, 8], size: 60 },
     { favorites: [1, 2], size: 25 },
-  ])('limits swaps and returns to one film every three days with $size candidates', ({ favorites, size }) => {
+    // A diversity change can introduce an entirely new film during cooldown.
+    { favorites: [2, 3], size: 24 },
+    // A returning film can displace a recently introduced, still protected pick.
+    { favorites: [4], size: 24, expected: 22 },
+    // A resting penalty can also reorder the page and admit two fresh films.
+    { favorites: [6], size: 40 },
+    // The last resting penalty expires on day 43. Its expiry must not reset the whole page.
+    { favorites: [2, 3, 4, 5, 6], size: 120 },
+  ])('limits rotation with $size candidates and favorites $favorites', ({ favorites, size, expected }) => {
     const agg = emptyAggregate()
     const rated = favorites.map((n) => ({ movie: fixtureMovie(n), score: 10 }))
     for (const r of rated) update(agg, r.movie, r.score)
@@ -231,14 +239,17 @@ describe('Conservative day-to-day recommendation rotation', () => {
     const seen = new Set<string>()
     const changes: number[] = []
     let returns = 0
-    for (let today = start; today < start + 40; today++) {
+    for (let today = start; today < start + 60; today++) {
       const picks = rank(today)
       const page = picks.slice(0, 20).map((m) => m.id)
-      expect(new Set(picks.map((m) => m.id)).size).toBe(24)
+      expect(new Set(picks.map((m) => m.id)).size).toBe(expected ?? 24)
       const added = page.filter((id) => !previous.includes(id))
       if (previous.length && added.length) {
         expect(added).toHaveLength(1)
         expect(today - (changes.at(-1) ?? start)).toBeGreaterThanOrEqual(3)
+        const context = buildRowRotationContext(history.get('for-you'), today)
+        const dropped = previous.filter((id) => !page.includes(id))
+        expect(dropped.every((id) => context.activePenalties.has(id))).toBe(true)
         if (seen.has(added[0])) returns++
         changes.push(today)
       }
@@ -249,6 +260,30 @@ describe('Conservative day-to-day recommendation rotation', () => {
     }
     expect(changes[0]).toBe(start + 9)
     expect(returns).toBeGreaterThan(0)
+  })
+
+  it('keeps exclusions and stronger new matches effective during the cooldown', () => {
+    const agg = emptyAggregate()
+    const rated = [2, 3].map((n) => ({ movie: fixtureMovie(n), score: 10 }))
+    for (const r of rated) update(agg, r.movie, r.score)
+    const batch = scoreBatch(agg, Array.from({ length: 24 }, (_, i) => fixtureMovie(2001 + i)), rated)
+    const prefs: Preferences = { ...defaults, rows: ['for-you'] }
+    const history = new Map<string, RowRotationHistory>()
+    const rank = (today: number) =>
+      selectSpecificRows(batch, prefs, baseNow, ['for-you'], undefined, history, today).rows['for-you'] ?? []
+    for (let day = 1; day <= 10; day++) applyUpdates(history, 'for-you', rank(day), day)
+    const row = history.get('for-you')?.row
+    expect(row?.lastRotatedDay).toBe(10)
+    const previous = row?.latestPage ?? []
+    const promoted = batch.items.filter((item) => !previous.includes(item.movie.id)).slice(0, 2)
+    expect(promoted).toHaveLength(2)
+    for (const item of promoted) item.affinity = 0.9
+    const top = rank(11).slice(0, 20).map((movie) => movie.id)
+    for (const item of promoted) expect(top).toContain(item.movie.id)
+    batch.items = batch.items.filter((item) => !previous.slice(0, 2).includes(item.movie.id))
+    const updated = rank(11).slice(0, 20).map((movie) => movie.id)
+    expect(updated).toHaveLength(20)
+    for (const id of previous.slice(0, 2)) expect(updated).not.toContain(id)
   })
 
   it('never forces poor-quality replacements and keeps limited regional catalogs intact', () => {

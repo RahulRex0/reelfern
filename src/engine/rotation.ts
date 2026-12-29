@@ -41,6 +41,8 @@ export interface ResolvedFilmHistory {
 
 export interface RowRotationContext {
   canRotate: boolean
+  /** Keep the one-swap limit when the last resting penalty expires. */
+  hasRotated: boolean
   previousPage: ReadonlySet<string>
   /** Resting penalty for films NOT on the previous first page (gradually recovering). */
   restingPenalties: ReadonlyMap<string, number>
@@ -137,7 +139,7 @@ export function buildRowRotationContext(
   const activePenalties = new Map<string, number>()
   const daysShown = new Map<string, number>()
   if (!history?.films.size) {
-    return { canRotate: false, previousPage, restingPenalties, activePenalties, daysShown }
+    return { canRotate: false, hasRotated: false, previousPage, restingPenalties, activePenalties, daysShown }
   }
   const priorRow = resolveRowBeforeDay(history.row, today)
   let lastPublishDay = priorRow?.lastPublishDay ?? -Infinity
@@ -149,7 +151,7 @@ export function buildRowRotationContext(
     if (priorRow === null && state.lastDay > lastPublishDay) lastPublishDay = state.lastDay
   }
   if (!resolved.size || !Number.isFinite(lastPublishDay)) {
-    return { canRotate: false, previousPage, restingPenalties, activePenalties, daysShown }
+    return { canRotate: false, hasRotated: false, previousPage, restingPenalties, activePenalties, daysShown }
   }
 
   let startedDay = priorRow?.startedDay ?? lastPublishDay
@@ -186,7 +188,8 @@ export function buildRowRotationContext(
       daysShown.set(id, state.daysShown * factor)
     }
   }
-  return { canRotate, previousPage, restingPenalties, activePenalties, daysShown }
+  const hasRotated = priorRow?.lastRotatedDay != null
+  return { canRotate, hasRotated, previousPage, restingPenalties, activePenalties, daysShown }
 }
 
 export interface FilmHistoryUpdate {
