@@ -929,6 +929,38 @@ it('does not replay an unresolved renewal after expiry or restore a disconnected
   expect(await nuvioSave()).toEqual({ state: null, savedAt: null })
 })
 
+it('reconnects after an expired Nuvio renewal without losing the cursor or accepting a late save', async () => {
+  const h = await setup()
+  await h.api('nuvio/connect', cred)
+  const first = (await h.finish()).nuvio
+  await blockSaves(true)
+  const error = await h.tick(13).catch((e) => e)
+  expect(error).toBeInstanceOf(DeferredNuvioSave)
+  await allowSaves()
+  const reconnect = () => h.api('nuvio/connect', { ...cred, refresh: 'replacement', reconnect: true })
+  await h.tick(1)
+  expect((await reconnect()).status).toBe(409)
+  const expired = (await h.tick(3)).nuvio
+  expect(expired).toMatchObject({ canReconnect: true, lastSync: first.lastSync, watched: first.watched })
+  h.provider.nuvioId = 'reused-slot'
+  expect((await reconnect()).status).toBe(422)
+  h.provider.nuvioId = 'slot'
+  expect((await reconnect()).ok).toBe(true)
+  const fresh = await nuvioSealed()
+  await recoverNuvioSave(h.bindings, error.recovery)
+  expect(await nuvioSealed()).toBe(fresh)
+  expect(await nuvioSave()).toEqual({ state: null, savedAt: null })
+  h.provider.delta = [event(9, 'tt0000005')]
+  expect((await h.finish()).nuvio).toMatchObject({
+    canReconnect: false,
+    error: null,
+    watched: first.watched + 1,
+    lastSync: Date.now(),
+  })
+  expect(h.provider.cursors).toEqual([7, 8])
+  expect(h.provider.refreshes).toEqual([cred.refresh])
+})
+
 it('verifies a committed lock and token write when D1 loses each first acknowledgement', async () => {
   const h = await setup()
   await h.api('nuvio/connect', cred)
@@ -1226,6 +1258,40 @@ it('keeps the initial ratings import when watch history is enabled before the fi
   const first = await h.finish()
   expect(first.counts.scored).toBe(1)
   expect(first.traktHistory.watched).toBe(1)
+})
+
+it.each([false, true])('keeps initial Trakt ratings across profile edits (history %s)', async (history) => {
+  const h = await setupTrakt(history)
+  expect((await h.api('edit', { id: 'tt0000002', watched: true })).ok).toBe(true)
+  const first = await h.finish()
+  expect(first.traktRatings).toMatchObject({ total: 1, lastSync: Date.now() })
+  expect(first.counts.scored).toBe(1)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(Number(history))
+  await h.tick(11)
+  await h.api('edit', { id: 'tt0000003', watched: true })
+  expect((await h.finish()).traktRatings).toEqual(first.traktRatings)
+  expect(h.watchedMovies).toHaveBeenCalledTimes(Number(history))
+  const due = await h.tick(1)
+  expect(due.traktRatings.lastSync).toBe(Date.now())
+  expect(h.watchedMovies).toHaveBeenCalledTimes(2 * Number(history))
+})
+
+it('keeps edits from starting the first Trakt import while paused or after disconnect', async () => {
+  const h = await setupTrakt(true)
+  const other = fetch
+  const ratings = vi.fn(() => new Response(null, { status: 429, headers: { 'Retry-After': '7200' } }))
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
+    url.includes('/users/me/ratings/') ? ratings() : other(url, init),
+  )
+  expect(await (await h.api('trakt/test', {})).json()).toMatchObject({ ratings: 'busy' })
+  await h.api('edit', { id: 'tt0000002', watched: true })
+  expect((await h.finish()).nextDue).toBe(Date.now() + 7_200_000)
+  expect((await h.api('trakt/disconnect', {})).ok).toBe(true)
+  await h.api('edit', { id: 'tt0000003', watched: true })
+  expect((await h.finish()).traktConnected).toBe(false)
+  await h.tick(2)
+  expect(ratings).toHaveBeenCalledTimes(1)
+  expect(h.watchedMovies).not.toHaveBeenCalled()
 })
 
 it('continues other services while Trakt ratings are throttled and resumes both Trakt reads when due', async () => {

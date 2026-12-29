@@ -99,7 +99,8 @@ export async function dispatch(env: Env, profile: string, sync = false) {
       env,
       `INSERT OR IGNORE INTO jobs(id,profile,revision,phase)
    SELECT ?,id,revision,
-    CASE WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL AND s.resume_at<=?) THEN 'sync'
+    CASE WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL
+           AND s.resume_at<=? AND (? OR (s.ratings_synced_at IS NULL AND s.error IS NULL))) THEN 'sync'
          WHEN ? AND EXISTS(SELECT 1 FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL
            AND s.trakt_history=1 AND s.history_synced_at IS NULL AND s.history_error IS NULL AND s.resume_at<=?) THEN 'trakt'
          WHEN EXISTS(SELECT 1 FROM history_accounts a WHERE a.profile=profiles.id AND a.source='nuvio' AND (? OR a.next_sync<=?) AND a.retry_at<=?) THEN 'nuvio'
@@ -108,8 +109,9 @@ export async function dispatch(env: Env, profile: string, sync = false) {
          ELSE 'pool' END
     FROM profiles WHERE id=? AND next_due<=? AND fixture=?`,
       job,
-      Number(sync && traktEnabled(env)),
+      Number(traktEnabled(env)),
       now,
+      Number(sync),
       Number(traktEnabled(env)),
       now,
       Number(sync),
@@ -743,14 +745,17 @@ async function nextStage(env: Env, j: Job, p: Profile): Promise<Stage> {
 }
 function complete(env:Env,j:Job,p:Profile,ranked:{mode:string,favorite?:string,semantic:boolean},writes:D1PreparedStatement[]):Stage{
   const now=Date.now()
+  // Rebuilding rows after an edit must not restart Trakt's 12-hour clock.
+  // Keep the existing retry schedule for failed or throttled imports.
       writes.push(
         sql(
           env,
           `UPDATE profiles SET active=?,last_update=?,next_due=min(?+
    CASE WHEN EXISTS(SELECT 1 FROM source_accounts WHERE profile=? AND tokens IS NOT NULL) THEN ? ELSE ? END,
    coalesce((SELECT min(next_sync) FROM history_accounts WHERE profile=profiles.id),9223372036854775807),
-   coalesce((SELECT resume_at FROM source_accounts WHERE profile=profiles.id AND tokens IS NOT NULL
-     AND resume_at>?),9223372036854775807)),
+   coalesce((SELECT CASE WHEN resume_at>? THEN resume_at
+     WHEN ? AND s.error IS NULL THEN ratings_synced_at+? END
+     FROM source_accounts s WHERE s.profile=profiles.id AND s.tokens IS NOT NULL),9223372036854775807)),
    favorite=?,mode=?,semantic=?,error=NULL,retry_at=NULL WHERE id=?`,
           j.id,
           now,
@@ -759,6 +764,8 @@ function complete(env:Env,j:Job,p:Profile,ranked:{mode:string,favorite?:string,s
           day / 2,
           day,
           now,
+          Number(traktEnabled(env)),
+          day / 2,
           ranked.favorite ?? null,
           ranked.mode,
           Number(ranked.semantic),

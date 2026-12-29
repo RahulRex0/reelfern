@@ -39,11 +39,13 @@ const unknownProfileError =
   'Stremio could not verify this profile. Saved watches are preserved. ReelFern will retry automatically.'
 const missingProfile =
   'Nuvio could not find the linked profile. Check that the original profile still exists before reconnecting. Saved watches are preserved.'
+const expiredRecovery = '[nuvio:refresh:recovery_expired]'
 
 // A fresh sign-in can repair these links. Never offer it to override a PIN,
 // provider throttle, pending token save, or ambiguous service failure.
 function canReconnect(source: HistorySource, error: unknown) {
   if (typeof error !== 'string') return false
+  if (source === 'nuvio' && error.endsWith(expiredRecovery)) return true
   return source === 'nuvio'
     ? /\[nuvio:(?:refresh:(?:refresh_token_not_found|refresh_token_already_used|session_expired|session_not_found|invalid_credentials|http_401)|profiles:(?:missing|profile_mismatch|http_401))\]$/.test(
         error,
@@ -142,19 +144,22 @@ export async function linkHistory(
   check(enabled(env, source), 'This history source is disabled.', 503)
   const { access, refresh, index, authKey, profileId } = body
   const conflict = 'The connection changed or a sync is running. Refresh the page and try again.'
-  let previous: { sealed: string; error: string } | undefined
+  type Previous = { sealed: string; error: string | null; rotation: string | null }
+  let previous: Previous | undefined
   if (body.reconnect === true) {
     const existing = await sql(
       env,
-      `SELECT sealed,error FROM history_accounts WHERE profile=? AND source=? AND claim IS NULL
-       AND nuvio_rotation IS NULL AND nuvio_pending_sealed IS NULL
+      `SELECT sealed,error,nuvio_rotation AS rotation FROM history_accounts WHERE profile=? AND source=? AND claim IS NULL
+       AND (nuvio_rotation IS NULL OR nuvio_save_state='failed') AND nuvio_pending_sealed IS NULL
        AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?)`,
       profile,
       source,
       profile,
       Date.now(),
-    ).first<{ sealed: string; error: string }>()
+    ).first<Previous>()
     check(existing?.sealed && canReconnect(source, existing.error), conflict, 409)
+    // Keep the failed renewal recoverable until a verified replacement wins the update below.
+    check(existing.rotation === null || existing.error?.endsWith(expiredRecovery), conflict, 409)
     previous = existing
   }
   let connection: { name: string; sealed: string }
@@ -186,9 +191,9 @@ export async function linkHistory(
     ? sql(
         env,
         `UPDATE history_accounts SET sealed=?,name=?,error=NULL,attempts=0,retry_at=0,next_sync=0,
-          nuvio_save_state=NULL,nuvio_saved_at=NULL
+          nuvio_save_state=NULL,nuvio_saved_at=NULL,nuvio_rotation=NULL
          WHERE profile=? AND source=? AND sealed=? AND error=? AND claim IS NULL
-          AND nuvio_rotation IS NULL AND nuvio_pending_sealed IS NULL
+          AND nuvio_rotation IS ? AND nuvio_pending_sealed IS NULL
           AND NOT EXISTS(SELECT 1 FROM jobs WHERE profile=? AND lease>?)`,
         connection.sealed,
         connection.name,
@@ -196,6 +201,7 @@ export async function linkHistory(
         source,
         previous.sealed,
         previous.error,
+        previous.rotation,
         profile,
         Date.now(),
       )
